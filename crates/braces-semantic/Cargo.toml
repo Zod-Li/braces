@@ -1,0 +1,21 @@
+[package]
+name = "braces-semantic"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Cross-file symbol graph, layered architecture DAG firewall, entrypoint reachability, and polyglot contract IR."
+
+[lints]
+workspace = true
+
+[dependencies]
+ast-grep-core.workspace = true
+blake3.workspace = true
+braces-ir = { path = "../braces-ir" }
+braces-syntax = { path = "../braces-syntax" }
+globset.workspace = true
+petgraph.workspace = true
+sqlparser.workspace = true
+thiserror.workspace = true

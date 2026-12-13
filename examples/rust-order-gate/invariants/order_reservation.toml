@@ -1,0 +1,53 @@
+[invariants.order_reservation]
+name = "order_reservation"
+projections = ["tla", "proptest", "runtime-monitor"]
+
+[[invariants.order_reservation.variables]]
+name = "status"
+ty = "string"
+init = "OPEN"
+
+[[invariants.order_reservation.variables]]
+name = "reserved_qty"
+ty = "int"
+init = 0
+
+[[invariants.order_reservation.variables]]
+name = "filled_qty"
+ty = "int"
+init = 0
+
+[[invariants.order_reservation.variables]]
+name = "approved_qty_cap"
+ty = "int"
+init = 10
+
+[[invariants.order_reservation.variables]]
+name = "broker_terminal_ack_seen"
+ty = "bool"
+init = false
+
+[[invariants.order_reservation.transitions]]
+name = "Reserve"
+guard = "status == 'OPEN' && reserved_qty + 5 + filled_qty <= approved_qty_cap"
+updates = { status = "'RESERVED'", reserved_qty = "reserved_qty + 5" }
+
+[[invariants.order_reservation.transitions]]
+name = "Fill"
+guard = "status == 'RESERVED' && reserved_qty >= 5"
+updates = { reserved_qty = "reserved_qty - 5", filled_qty = "filled_qty + 5" }
+
+[[invariants.order_reservation.transitions]]
+name = "BrokerAckClose"
+guard = "status == 'RESERVED'"
+updates = { status = "'CLOSED'", broker_terminal_ack_seen = "true" }
+
+[[invariants.order_reservation.rules]]
+id = "NoOverReservation"
+expr = "reserved_qty >= 0 && filled_qty >= 0 && reserved_qty + filled_qty <= approved_qty_cap"
+severity = "fatal"
+
+[[invariants.order_reservation.rules]]
+id = "NeverCloseWithoutBrokerAck"
+expr = "status == 'CLOSED' => broker_terminal_ack_seen"
+severity = "fatal"

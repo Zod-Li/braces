@@ -1,0 +1,4 @@
+{"status": "OPEN", "reserved_qty": 0, "filled_qty": 0, "approved_qty_cap": 10, "broker_terminal_ack_seen": false}
+{"status": "RESERVED", "reserved_qty": 5, "filled_qty": 0, "approved_qty_cap": 10, "broker_terminal_ack_seen": false}
+{"status": "RESERVED", "reserved_qty": 0, "filled_qty": 5, "approved_qty_cap": 10, "broker_terminal_ack_seen": false}
+{"status": "CLOSED", "reserved_qty": 0, "filled_qty": 5, "approved_qty_cap": 10, "broker_terminal_ack_seen": true}

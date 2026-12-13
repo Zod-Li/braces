@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Deterministic multi-language quality ratchet and agent governance CLI."
+description = "Deterministic multi-language quality ratchet, incremental bracesd daemon, and agent governance CLI."
 
 [[bin]]
 name = "braces"
@@ -15,8 +15,18 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
+blake3.workspace = true
+braces-attest = { path = "../braces-attest" }
+braces-db = { path = "../braces-db" }
+braces-formal = { path = "../braces-formal" }
 braces-ir = { path = "../braces-ir" }
+braces-learn = { path = "../braces-learn" }
+braces-mutate = { path = "../braces-mutate" }
 braces-ratchet = { path = "../braces-ratchet" }
+braces-sandbox = { path = "../braces-sandbox" }
+braces-semantic = { path = "../braces-semantic" }
 braces-syntax = { path = "../braces-syntax" }
+braces-wasm-host = { path = "../braces-wasm-host" }
 clap.workspace = true
+rayon.workspace = true
 serde_json.workspace = true

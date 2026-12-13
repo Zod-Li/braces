@@ -22,6 +22,7 @@ rayon.workspace = true
 regex.workspace = true
 serde.workspace = true
 serde-saphyr.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 tree-sitter.workspace = true
 tree-sitter-sequel.workspace = true

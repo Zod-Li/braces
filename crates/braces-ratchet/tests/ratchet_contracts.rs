@@ -106,6 +106,8 @@ fn baseline_save_and_load_roundtrip() -> TestResult {
         }],
         scanned_files_count: 2,
         duration_ms: 5,
+        cache_hits: 0,
+        cache_misses: 0,
     };
 
     let baseline = init_baseline(&report, &cfg.entropy);
@@ -130,7 +132,7 @@ fn baseline_save_and_load_roundtrip() -> TestResult {
 
     let verdict = evaluate_ratchet(&loaded, &report, &cfg)?;
     assert!(verdict.passed);
-    assert!(verdict.violations.is_empty());
+    assert_eq!(verdict.violations.len(), 0);
     Ok(())
 }
 
@@ -168,6 +170,8 @@ fn relocation_invariant_preserves_identity_across_file_split() -> TestResult {
         }],
         scanned_files_count: 2,
         duration_ms: 3,
+        cache_hits: 0,
+        cache_misses: 0,
     };
 
     let baseline = init_baseline(&initial_report, &cfg.entropy);
@@ -212,6 +216,8 @@ fn relocation_invariant_preserves_identity_across_file_split() -> TestResult {
         }],
         scanned_files_count: 3,
         duration_ms: 4,
+        cache_hits: 0,
+        cache_misses: 0,
     };
 
     let verdict = evaluate_ratchet(&baseline, &split_report, &cfg)?;
@@ -220,7 +226,7 @@ fn relocation_invariant_preserves_identity_across_file_split() -> TestResult {
         "relocating baselined function across files must pass with 0 violations, got: {:?}",
         verdict.violations
     );
-    assert!(verdict.violations.is_empty());
+    assert_eq!(verdict.violations.len(), 0);
     Ok(())
 }
 
@@ -241,6 +247,8 @@ fn same_file_swap_invariant_catches_new_debt() -> TestResult {
         test_assertions: Vec::new(),
         scanned_files_count: 1,
         duration_ms: 1,
+        cache_hits: 0,
+        cache_misses: 0,
     };
 
     let baseline = init_baseline(&initial_report, &cfg.entropy);
@@ -260,6 +268,8 @@ fn same_file_swap_invariant_catches_new_debt() -> TestResult {
         test_assertions: Vec::new(),
         scanned_files_count: 1,
         duration_ms: 1,
+        cache_hits: 0,
+        cache_misses: 0,
     };
 
     let verdict = evaluate_ratchet(&baseline, &swapped_report, &cfg)?;
@@ -293,6 +303,8 @@ fn multiplicity_breach_fails_when_count_exceeds_baseline() -> TestResult {
         test_assertions: Vec::new(),
         scanned_files_count: 1,
         duration_ms: 1,
+        cache_hits: 0,
+        cache_misses: 0,
     };
     let baseline = init_baseline(&initial_report, &cfg.entropy);
 
@@ -303,6 +315,8 @@ fn multiplicity_breach_fails_when_count_exceeds_baseline() -> TestResult {
         test_assertions: Vec::new(),
         scanned_files_count: 1,
         duration_ms: 1,
+        cache_hits: 0,
+        cache_misses: 0,
     };
 
     let verdict = evaluate_ratchet(&baseline, &doubled_report, &cfg)?;
@@ -347,6 +361,8 @@ fn monotonic_tighten_and_tombstone_cleanup_and_regression_block() -> TestResult 
         }],
         scanned_files_count: 3,
         duration_ms: 2,
+        cache_hits: 0,
+        cache_misses: 0,
     };
 
     let baseline0 = init_baseline(&initial_report, &cfg.entropy);
@@ -369,6 +385,8 @@ fn monotonic_tighten_and_tombstone_cleanup_and_regression_block() -> TestResult 
         }],
         scanned_files_count: 3,
         duration_ms: 2,
+        cache_hits: 0,
+        cache_misses: 0,
     };
 
     let (baseline1, summary) = tighten_baseline(&baseline0, &improved_report, &cfg)?;
@@ -406,6 +424,8 @@ fn monotonic_tighten_and_tombstone_cleanup_and_regression_block() -> TestResult 
         }],
         scanned_files_count: 4,
         duration_ms: 2,
+        cache_hits: 0,
+        cache_misses: 0,
     };
 
     let err = tighten_baseline(&baseline1, &regressed_report, &cfg)
@@ -440,6 +460,8 @@ fn escape_hatch_reason_zero_tolerance_and_assertion_drop_invariants() -> TestRes
         }],
         scanned_files_count: 2,
         duration_ms: 1,
+        cache_hits: 0,
+        cache_misses: 0,
     };
 
     let baseline = init_baseline(&baseline_report, &cfg.entropy);
@@ -464,6 +486,8 @@ fn escape_hatch_reason_zero_tolerance_and_assertion_drop_invariants() -> TestRes
         }],
         scanned_files_count: 2,
         duration_ms: 1,
+        cache_hits: 0,
+        cache_misses: 0,
     };
     let clean_baseline = init_baseline(&clean_report, &cfg.entropy);
 
@@ -485,6 +509,8 @@ fn escape_hatch_reason_zero_tolerance_and_assertion_drop_invariants() -> TestRes
         }],
         scanned_files_count: 2,
         duration_ms: 1,
+        cache_hits: 0,
+        cache_misses: 0,
     };
     let unreasoned_verdict = evaluate_ratchet(&clean_baseline, &unreasoned_report, &cfg)?;
     assert!(!unreasoned_verdict.passed);
@@ -515,6 +541,8 @@ fn escape_hatch_reason_zero_tolerance_and_assertion_drop_invariants() -> TestRes
         }],
         scanned_files_count: 2,
         duration_ms: 1,
+        cache_hits: 0,
+        cache_misses: 0,
     };
     let reasoned_verdict = evaluate_ratchet(&clean_baseline, &reasoned_report, &cfg)?;
     assert!(
@@ -536,6 +564,8 @@ fn escape_hatch_reason_zero_tolerance_and_assertion_drop_invariants() -> TestRes
         }],
         scanned_files_count: 2,
         duration_ms: 1,
+        cache_hits: 0,
+        cache_misses: 0,
     };
     let drop_verdict = evaluate_ratchet(&clean_baseline, &dropped_assertions_report, &cfg)?;
     assert!(!drop_verdict.passed);
@@ -582,6 +612,8 @@ fn entropy_regressions_detect_file_loc_and_function_complexity() -> TestResult {
         test_assertions: Vec::new(),
         scanned_files_count: 1,
         duration_ms: 1,
+        cache_hits: 0,
+        cache_misses: 0,
     };
 
     let baseline = init_baseline(&clean, &limits);
@@ -606,6 +638,8 @@ fn entropy_regressions_detect_file_loc_and_function_complexity() -> TestResult {
         test_assertions: Vec::new(),
         scanned_files_count: 1,
         duration_ms: 1,
+        cache_hits: 0,
+        cache_misses: 0,
     };
 
     let verdict = evaluate_ratchet(&baseline, &bloated, &cfg)?;

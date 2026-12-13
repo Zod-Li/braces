@@ -170,11 +170,11 @@ use_builtin_packs = true
     tmp.write("AGENTS.md", "# Project Guide\nKeep modules deep.\n")?;
     tmp.write(
         "src/pricing.py",
-        r#"from datetime import datetime, timezone
+        r"from datetime import datetime, timezone
 
 def quote_now(as_of):
     return datetime.now(timezone.utc)
-"#,
+",
     )?;
     tmp.write(
         "tests/test_pricing.py",
@@ -205,6 +205,50 @@ def quote_now(as_of):
     assert_eq!(check0.status.code(), Some(0));
 
     // 5. `braces scan --sarif <file> --format json` exits 0, outputs JSON report & SARIF 2.1.0.
+    verify_sarif_scan(&tmp, root, cfg)?;
+
+    // 6. Introduce a new regression -> `check` exits 1, `ratchet tighten` exits 1.
+    tmp.write(
+        "src/pricing.py",
+        r"from datetime import datetime, timezone
+
+def quote_now(as_of):
+    return datetime.now(timezone.utc)
+
+def new_leak(as_of):
+    return datetime.now(timezone.utc)
+",
+    )?;
+    let check_reg = run_braces(&[
+        "check", "--path", root, "--config", cfg, "--format", "json",
+    ])?;
+    assert_eq!(check_reg.status.code(), Some(1));
+    let verdict_json: serde_json::Value = serde_json::from_slice(&check_reg.stdout)?;
+    assert_eq!(
+        verdict_json
+            .get("passed")
+            .and_then(serde_json::Value::as_bool),
+        Some(false)
+    );
+
+    let tighten_fail = run_braces(&["ratchet", "--path", root, "--config", cfg, "tighten"])?;
+    assert_eq!(tighten_fail.status.code(), Some(1));
+
+    // 7. Fix all violations -> `ratchet tighten` exits 0, `check` exits 0.
+    tmp.write(
+        "src/pricing.py",
+        "def quote_now(as_of):\n    return as_of\n\ndef new_leak(as_of):\n    return as_of\n",
+    )?;
+    let tighten_ok = run_braces(&["ratchet", "--path", root, "--config", cfg, "tighten"])?;
+    assert_eq!(tighten_ok.status.code(), Some(0));
+
+    let check_clean = run_braces(&["check", "--path", root, "--config", cfg])?;
+    assert_eq!(check_clean.status.code(), Some(0));
+
+    verify_prompt_budget_gate(&tmp, root, cfg)
+}
+
+fn verify_sarif_scan(tmp: &TempDir, root: &str, cfg: &str) -> TestResult {
     let sarif_path = tmp.path.join("out.sarif");
     let sarif_arg = sarif_path.to_str().ok_or("non-utf8 sarif path")?;
     let scan_out = run_braces(&[
@@ -234,59 +278,23 @@ def quote_now(as_of):
     );
     assert!(sarif_raw.contains("bracesStableFingerprint/v2"));
     let roundtrip = from_sarif_json(&sarif_raw)?;
-    assert!(!roundtrip.is_empty());
+    assert_ne!(roundtrip.len(), 0);
+    Ok(())
+}
 
-    // 6. Introduce a new regression -> `check` exits 1, `ratchet tighten` exits 1.
-    tmp.write(
-        "src/pricing.py",
-        r#"from datetime import datetime, timezone
-
-def quote_now(as_of):
-    return datetime.now(timezone.utc)
-
-def new_leak(as_of):
-    return datetime.now(timezone.utc)
-"#,
-    )?;
-    let check_reg = run_braces(&[
-        "check", "--path", root, "--config", cfg, "--format", "json",
-    ])?;
-    assert_eq!(check_reg.status.code(), Some(1));
-    let verdict_json: serde_json::Value = serde_json::from_slice(&check_reg.stdout)?;
-    assert_eq!(
-        verdict_json.get("passed").and_then(|v| v.as_bool()),
-        Some(false)
-    );
-
-    let tighten_fail = run_braces(&["ratchet", "--path", root, "--config", cfg, "tighten"])?;
-    assert_eq!(tighten_fail.status.code(), Some(1));
-
-    // 7. Fix all violations -> `ratchet tighten` exits 0, `check` exits 0.
-    tmp.write(
-        "src/pricing.py",
-        "def quote_now(as_of):\n    return as_of\n\ndef new_leak(as_of):\n    return as_of\n",
-    )?;
-    let tighten_ok = run_braces(&["ratchet", "--path", root, "--config", cfg, "tighten"])?;
-    assert_eq!(tighten_ok.status.code(), Some(0));
-
-    let check_clean = run_braces(&["check", "--path", root, "--config", cfg])?;
-    assert_eq!(check_clean.status.code(), Some(0));
-
-    // 8. Exceed AGENTS.md > 80 lines -> triggers PromptBudget violation and `check` exits 1.
+fn verify_prompt_budget_gate(tmp: &TempDir, root: &str, cfg: &str) -> TestResult {
+    // Exceed AGENTS.md > 80 lines -> triggers PromptBudget violation and `check` exits 1.
     let bloated_agents = (1..=85)
         .map(|i| format!("Line {i}: prompt instruction"))
         .collect::<Vec<_>>()
         .join("\n");
     tmp.write("AGENTS.md", &bloated_agents)?;
 
-    let scan_prompt = run_braces(&[
-        "scan", "--path", root, "--config", cfg, "--format", "json",
-    ])?;
+    let scan_prompt = run_braces(&["scan", "--path", root, "--config", cfg, "--format", "json"])?;
     assert_eq!(scan_prompt.status.code(), Some(0));
     let scan_prompt_str = String::from_utf8(scan_prompt.stdout)?;
     assert!(
-        scan_prompt_str.contains("AGENTS.md")
-            && scan_prompt_str.contains("prompt-budget"),
+        scan_prompt_str.contains("AGENTS.md") && scan_prompt_str.contains("prompt-budget"),
         "expected PromptBudget violation for AGENTS.md > 80 lines in scan output: {scan_prompt_str}"
     );
 

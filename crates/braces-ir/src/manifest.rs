@@ -4,6 +4,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::IrError;
+use crate::manifest_ext::{
+    AttestationConfig, FormalConfig, MutationConfig, PluginsConfig, SandboxConfig,
+};
 
 /// Orthogonal engineering strictness profiles activated in `braces.toml`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
@@ -24,6 +27,14 @@ pub struct BracesManifest {
     pub ratchet: RatchetConfig,
     pub rules: RulesConfig,
     pub languages: BTreeMap<String, LanguagePackConfig>,
+    pub daemon: DaemonConfig,
+    pub architecture: ArchitectureConfig,
+    pub contracts: ContractsConfig,
+    pub sandbox: SandboxConfig,
+    pub attestation: AttestationConfig,
+    pub mutation: MutationConfig,
+    pub formal: FormalConfig,
+    pub plugins: PluginsConfig,
 }
 
 impl Default for BracesManifest {
@@ -34,6 +45,14 @@ impl Default for BracesManifest {
             ratchet: RatchetConfig::default(),
             rules: RulesConfig::default(),
             languages: BTreeMap::new(),
+            daemon: DaemonConfig::default(),
+            architecture: ArchitectureConfig::default(),
+            contracts: ContractsConfig::default(),
+            sandbox: SandboxConfig::default(),
+            attestation: AttestationConfig::default(),
+            mutation: MutationConfig::default(),
+            formal: FormalConfig::default(),
+            plugins: PluginsConfig::default(),
         }
     }
 }
@@ -50,30 +69,32 @@ impl BracesManifest {
     pub fn resolved(&self) -> Self {
         let mut out = self.clone();
         for profile in &self.project.profiles {
-            match profile {
-                ProfileKind::Starter => {}
-                ProfileKind::StrictArchitecture => {
-                    out.ratchet.entropy.enforce_shallow_wrappers = true;
-                    out.ratchet.entropy.enforce_boolean_traps = true;
-                }
-                ProfileKind::BlindTdd => {
-                    if out.ratchet.escape_hatches.max_assertion_net_drop.is_none() {
-                        out.ratchet.escape_hatches.max_assertion_net_drop = Some(0);
-                    }
-                }
-                ProfileKind::MissionCritical => {
-                    out.ratchet.entropy.enforce_shallow_wrappers = true;
-                    out.ratchet.entropy.enforce_boolean_traps = true;
-                    if out.ratchet.escape_hatches.forbid_new_without_reason.is_none() {
-                        out.ratchet.escape_hatches.forbid_new_without_reason = Some(true);
-                    }
-                    if out.ratchet.escape_hatches.max_assertion_net_drop.is_none() {
-                        out.ratchet.escape_hatches.max_assertion_net_drop = Some(0);
-                    }
-                }
-            }
+            apply_profile_defaults(&mut out, *profile);
         }
         out
+    }
+}
+
+fn apply_profile_defaults(out: &mut BracesManifest, profile: ProfileKind) {
+    match profile {
+        ProfileKind::Starter => {}
+        ProfileKind::StrictArchitecture => apply_arch_defaults(out),
+        ProfileKind::BlindTdd => {
+            out.ratchet.escape_hatches.max_assertion_net_drop.get_or_insert(0);
+        }
+        ProfileKind::MissionCritical => {
+            apply_arch_defaults(out);
+            out.ratchet.escape_hatches.forbid_new_without_reason.get_or_insert(true);
+            out.ratchet.escape_hatches.max_assertion_net_drop.get_or_insert(0);
+        }
+    }
+}
+
+fn apply_arch_defaults(out: &mut BracesManifest) {
+    out.ratchet.entropy.enforce_shallow_wrappers = true;
+    out.ratchet.entropy.enforce_boolean_traps = true;
+    if out.architecture.dag.enabled.is_none() && !out.architecture.dag.layers.is_empty() {
+        out.architecture.dag.enabled = Some(true);
     }
 }
 
@@ -249,6 +270,119 @@ impl Default for LanguagePackConfig {
             traits: BTreeMap::new(),
         }
     }
+}
+
+/// Incremental `redb` cache and `bracesd` daemon settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct DaemonConfig {
+    pub enabled: bool,
+    pub idle_timeout_secs: u64,
+    pub cache_dir: Option<String>,
+}
+
+impl Default for DaemonConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            idle_timeout_secs: 300,
+            cache_dir: None,
+        }
+    }
+}
+
+/// Top-level architecture verification settings.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct ArchitectureConfig {
+    pub dag: DagConfig,
+}
+
+/// Cross-language unidirectional layer DAG and entrypoint reachability settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct DagConfig {
+    pub enabled: Option<bool>,
+    pub public_seam_names: Vec<String>,
+    pub layers: Vec<LayerSpec>,
+    pub entrypoints: Vec<String>,
+    pub enforce_entrypoint_reachability: bool,
+}
+
+impl DagConfig {
+    /// Returns whether DAG / reachability enforcement is active.
+    #[must_use]
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+            .unwrap_or(!self.layers.is_empty() || self.enforce_entrypoint_reachability)
+    }
+}
+
+impl Default for DagConfig {
+    fn default() -> Self {
+        Self {
+            enabled: None,
+            public_seam_names: vec![
+                "contracts".to_string(),
+                "ports".to_string(),
+                "api".to_string(),
+                "spi".to_string(),
+                "models".to_string(),
+                "schemas".to_string(),
+                "manifest".to_string(),
+                "lib".to_string(),
+                "mod".to_string(),
+            ],
+            layers: Vec::new(),
+            entrypoints: Vec::new(),
+            enforce_entrypoint_reachability: false,
+        }
+    }
+}
+
+/// Architectural layer rank assignment (`rank 0` is deepest foundation layer).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LayerSpec {
+    pub name: String,
+    pub rank: u32,
+    pub packages: Vec<String>,
+}
+
+/// Polyglot algebraic contract binding configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct ContractsConfig {
+    pub bindings: Vec<ContractBindingSpec>,
+}
+
+/// Structural invariants enforced across bound multi-language contracts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ContractInvariantKind {
+    BijectiveEnums,
+    LosslessNumericPrecision,
+    AlignedNullability,
+    CompleteFields,
+    UnixNanosOnly,
+}
+
+/// Concrete source declaration bound into a polyglot contract.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ContractSourceSpec {
+    pub lang: String,
+    pub path: String,
+    pub symbol: String,
+}
+
+/// Polyglot algebraic contract binding across SQL / Rust / Python / Go / Java / TS.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ContractBindingSpec {
+    pub name: String,
+    #[serde(default)]
+    pub invariants: Vec<ContractInvariantKind>,
+    pub sources: Vec<ContractSourceSpec>,
+    #[serde(default)]
+    pub field_aliases: BTreeMap<String, String>,
 }
 
 /// Generates the JSON Schema document for `braces.toml`.

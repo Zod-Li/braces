@@ -116,7 +116,7 @@ fn stable_fingerprint_is_deterministic_and_path_independent() {
     assert_eq!(fp1, fp2);
     assert_eq!(fp1.symbol_qualname, "risk::compute_var");
     assert_eq!(fp1.normalized_ast_blake3, "abcdef0123456789");
-    assert!(!fp1.exact_id.is_empty());
+    assert_ne!(fp1.exact_id, "");
 
     let diff_tool = StableFingerprint::compute(
         "escape-hatch",
@@ -149,9 +149,8 @@ fn stable_fingerprint_is_deterministic_and_path_independent() {
     assert_ne!(fp1.exact_id, diff_ast.exact_id);
 }
 
-#[test]
-fn sarif_2_1_0_lossless_roundtrip_and_fingerprint_tag() -> TestResult {
-    let findings = vec![
+fn sample_sarif_findings() -> Vec<DiagnosticFinding> {
+    vec![
         DiagnosticFinding {
             tool: "ast-grep".to_owned(),
             rule_id: "py-no-wallclock-in-domain".to_owned(),
@@ -218,7 +217,12 @@ fn sarif_2_1_0_lossless_roundtrip_and_fingerprint_tag() -> TestResult {
             suppression_reason: None,
             fix_suggestion: None,
         },
-    ];
+    ]
+}
+
+#[test]
+fn sarif_2_1_0_lossless_roundtrip_and_fingerprint_tag() -> TestResult {
+    let findings = sample_sarif_findings();
 
     let report = ScanReport {
         findings: findings.clone(),
@@ -243,6 +247,8 @@ fn sarif_2_1_0_lossless_roundtrip_and_fingerprint_tag() -> TestResult {
         }],
         scanned_files_count: 3,
         duration_ms: 17,
+        cache_hits: 0,
+        cache_misses: 0,
     };
 
     let sarif_raw = to_sarif_json(&report)?;
@@ -267,10 +273,12 @@ fn sarif_2_1_0_lossless_roundtrip_and_fingerprint_tag() -> TestResult {
         test_assertions: Vec::new(),
         scanned_files_count: 0,
         duration_ms: 0,
+        cache_hits: 0,
+        cache_misses: 0,
     };
     let empty_sarif = to_sarif_json(&empty_report)?;
     let empty_restored = from_sarif_json(&empty_sarif)?;
-    assert!(empty_restored.is_empty());
+    assert_eq!(empty_restored.len(), 0);
 
     // Malformed SARIF must fail cleanly.
     assert!(from_sarif_json("{not valid sarif").is_err());

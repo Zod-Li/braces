@@ -199,7 +199,7 @@ fn extract_suppression_reason(tail: &str) -> Option<String> {
         .trim()
         .trim_end_matches("*/")
         .trim()
-        .trim_start_matches(|c: char| matches!(c, ')' | ']' | '}' | '"' | '\''))
+        .trim_start_matches([')', ']', '}', '"', '\''])
         .trim();
     let candidate = cleaned
         .split_once("--")

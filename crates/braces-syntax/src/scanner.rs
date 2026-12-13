@@ -16,10 +16,11 @@ use crate::escape_hatches::{count_test_assertions, is_test_path, scan_escape_hat
 use crate::rules::{LoadedRuleSuite, load_rule_suite, scan_file_rules};
 use crate::{BracesLang, SyntaxError};
 
-struct FileScanOutput {
-    findings: Vec<DiagnosticFinding>,
-    entropy: Option<FileEntropyReport>,
-    assertions: Option<TestAssertionFileCount>,
+/// Per-file syntactic scan output returned before cross-file semantic aggregation.
+pub struct FileScanOutput {
+    pub findings: Vec<DiagnosticFinding>,
+    pub entropy: Option<FileEntropyReport>,
+    pub assertions: Option<TestAssertionFileCount>,
 }
 
 /// Scans an entire repository deterministically using AST rules, escape-hatch detectors, and entropy metrics.
@@ -29,12 +30,14 @@ pub fn scan_repository(
 ) -> Result<ScanReport, SyntaxError> {
     let started = Instant::now();
     let suite = load_rule_suite(repo_root, manifest)?;
-    let ignore_set = build_glob_set(&manifest.project.ignores)?;
-    let files = collect_target_files(repo_root, &ignore_set)?;
+    let files = collect_target_files(repo_root, &manifest.project.ignores)?;
 
     let per_file: Vec<Result<FileScanOutput, SyntaxError>> = files
         .par_iter()
-        .map(|(abs, rel, lang)| scan_single_file(abs, rel, *lang, manifest, &suite))
+        .map(|(abs, rel, lang)| {
+            let source = fs::read_to_string(abs)?;
+            Ok(scan_source_unit(rel, *lang, &source, manifest, &suite))
+        })
         .collect();
 
     let mut report = ScanReport {
@@ -57,15 +60,16 @@ pub fn scan_repository(
     Ok(report)
 }
 
-fn scan_single_file(
-    abs_path: &Path,
+/// Runs single-file AST rules, escape-hatch detection, entropy, and assertion counting on `source`.
+#[must_use]
+pub fn scan_source_unit(
     rel_path: &str,
     lang: BracesLang,
+    source: &str,
     manifest: &BracesManifest,
     suite: &LoadedRuleSuite,
-) -> Result<FileScanOutput, SyntaxError> {
-    let source = fs::read_to_string(abs_path)?;
-    let root = AstGrep::new(&source, lang);
+) -> FileScanOutput {
+    let root = AstGrep::new(source, lang);
     let mut findings = scan_file_rules(rel_path, lang, &root, suite);
     findings.extend(scan_escape_hatches(
         rel_path,
@@ -73,7 +77,7 @@ fn scan_single_file(
         &root,
         &manifest.ratchet.escape_hatches,
     ));
-    let entropy = analyze_file_entropy(rel_path, lang, &source, &root, &manifest.ratchet.entropy);
+    let entropy = analyze_file_entropy(rel_path, lang, source, &root, &manifest.ratchet.entropy);
     let assertions = if is_test_path(rel_path) {
         Some(TestAssertionFileCount {
             file_path: rel_path.to_string(),
@@ -82,14 +86,15 @@ fn scan_single_file(
     } else {
         None
     };
-    Ok(FileScanOutput {
+    FileScanOutput {
         findings,
         entropy,
         assertions,
-    })
+    }
 }
 
-fn check_prompt_budgets(
+/// Checks `AGENTS.md` and configured prompt line-budget ceilings.
+pub fn check_prompt_budgets(
     repo_root: &Path,
     manifest: &BracesManifest,
 ) -> Result<Vec<DiagnosticFinding>, SyntaxError> {
@@ -133,10 +138,12 @@ fn check_prompt_budgets(
     Ok(out)
 }
 
-fn collect_target_files(
+/// Walks `repo_root` respecting `.gitignore` and `ignores` globs, returning deterministic sorted file paths.
+pub fn collect_target_files(
     repo_root: &Path,
-    ignore_set: &GlobSet,
+    ignores: &[String],
 ) -> Result<Vec<(PathBuf, String, BracesLang)>, SyntaxError> {
+    let ignore_set = build_glob_set(ignores)?;
     let mut files = Vec::new();
     let walker = WalkBuilder::new(repo_root).hidden(false).git_ignore(true).build();
     for entry in walker {
@@ -168,7 +175,8 @@ fn build_glob_set(patterns: &[String]) -> Result<GlobSet, SyntaxError> {
     Ok(builder.build()?)
 }
 
-fn sort_report(report: &mut ScanReport) {
+/// Deterministically sorts all findings, entropy reports, and test assertions in a `ScanReport`.
+pub fn sort_report(report: &mut ScanReport) {
     report.findings.sort_by(|a, b| {
         a.file_path
             .cmp(&b.file_path)

@@ -1,0 +1,23 @@
+schema_version = "2.0"
+
+[project]
+name = "polyglot-service"
+profiles = ["strict-architecture", "mission-critical"]
+
+[[contracts.bindings]]
+name = "OrderRecordContract"
+invariants = ["bijective_enums", "lossless_numeric_precision", "aligned_nullability", "complete_fields", "unix_nanos_only"]
+sources = [
+  { lang = "sql",    path = "db/001_orders.sql", symbol = "order_records" },
+  { lang = "rust",   path = "rust/src/models.rs", symbol = "OrderRecord" },
+  { lang = "python", path = "python/contracts.py", symbol = "OrderRecord" },
+  { lang = "go",     path = "go/models.go", symbol = "OrderRecord" },
+]
+
+[[contracts.bindings]]
+name = "OrderUiDtoContract"
+invariants = ["aligned_nullability", "complete_fields"]
+sources = [
+  { lang = "rust",   path = "rust/src/models.rs", symbol = "OrderUiDto" },
+  { lang = "ts",     path = "web/types.ts", symbol = "OrderUiDto" },
+]

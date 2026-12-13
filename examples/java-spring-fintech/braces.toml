@@ -1,0 +1,14 @@
+schema_version = "2.0"
+
+[project]
+name = "java-spring-fintech"
+profiles = ["strict-architecture", "mission-critical"]
+
+[ratchet.escape_hatches]
+forbid_new_without_reason = true
+zero_tolerance_in = ["src/**"]
+max_assertion_net_drop = 0
+
+[formal]
+invariant_files = ["invariants/*.toml"]
+output_dir = "formal/generated"

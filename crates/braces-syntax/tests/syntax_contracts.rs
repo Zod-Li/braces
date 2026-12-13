@@ -148,10 +148,9 @@ fn multi_language_repository_scan_covers_all_supported_languages() -> TestResult
 }
 
 #[test]
-fn escape_hatch_detection_across_languages_and_exemptions() -> TestResult {
-    let tmp = TempDir::new("escape-hatches")?;
+fn escape_hatch_detection_java_and_python() -> TestResult {
+    let tmp = TempDir::new("escape-hatches-jp")?;
 
-    // Java escape hatches
     tmp.write(
         "src/LegacyJava.java",
         r#"import java.lang.reflect.Field;
@@ -166,7 +165,6 @@ public class LegacyJava {
 "#,
     )?;
 
-    // Python escape hatches + safe getattr(..., None) control
     tmp.write(
         "src/legacy_py.py",
         r#"from typing import Any
@@ -185,10 +183,51 @@ def safe_py(order) -> object:
 "#,
     )?;
 
-    // Rust escape hatches in prod vs #[cfg(test)] exemption
+    let manifest = BracesManifest::default().resolved();
+    let report = scan_repository(&tmp.path, &manifest)?;
+    let eh: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.category == FindingCategory::EscapeHatch)
+        .collect();
+
+    let java_eh: Vec<_> = eh
+        .iter()
+        .filter(|f| f.file_path.ends_with("LegacyJava.java"))
+        .collect();
+    assert!(
+        java_eh.len() >= 3,
+        "expected >= 3 Java escape hatches (@SuppressWarnings, setAccessible(true), empty catch), got: {java_eh:#?}"
+    );
+
+    let py_eh: Vec<_> = eh
+        .iter()
+        .filter(|f| f.file_path.ends_with("legacy_py.py"))
+        .collect();
+    assert!(
+        py_eh.len() >= 4,
+        "expected >= 4 Python escape hatches (# noqa, Any, except:pass, getattr default), got: {py_eh:#?}"
+    );
+    assert!(
+        !py_eh.iter().any(|f| f.span.start_line == 13),
+        "getattr(order, \"side\", None) on line 13 must not be falsely flagged: {py_eh:#?}"
+    );
+    assert!(
+        py_eh
+            .iter()
+            .any(|f| f.span.start_line == 4 && f.suppression_reason.is_none()),
+        "bare `# noqa` should have suppression_reason = None: {py_eh:#?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn escape_hatch_detection_rust_and_typescript() -> TestResult {
+    let tmp = TempDir::new("escape-hatches-rt")?;
+
     tmp.write(
         "src/lib.rs",
-        r#"pub fn prod_risky(v: Option<i32>) -> i32 {
+        r"pub fn prod_risky(v: Option<i32>) -> i32 {
     unsafe {
         let _p: *const i32 = &1;
     }
@@ -206,64 +245,28 @@ mod tests {
         assert_eq!(x, 42);
     }
 }
-"#,
+",
     )?;
 
-    // TypeScript escape hatches + reasoned ignore comment
     tmp.write(
         "src/legacy_ts.ts",
-        r#"// ast-grep-ignore: legacy interop
+        r"// ast-grep-ignore: legacy interop
 export function adapt(raw: any): void {
   try {
     raw.call();
   } catch (e) {}
 }
-"#,
+",
     )?;
 
     let manifest = BracesManifest::default().resolved();
     let report = scan_repository(&tmp.path, &manifest)?;
-
     let eh: Vec<_> = report
         .findings
         .iter()
         .filter(|f| f.category == FindingCategory::EscapeHatch)
         .collect();
 
-    // Java checks: @SuppressWarnings, setAccessible(true), empty catch
-    let java_eh: Vec<_> = eh
-        .iter()
-        .filter(|f| f.file_path.ends_with("LegacyJava.java"))
-        .collect();
-    assert!(
-        java_eh.len() >= 3,
-        "expected >= 3 Java escape hatches (@SuppressWarnings, setAccessible(true), empty catch), got: {java_eh:#?}"
-    );
-
-    // Python checks: Any, # noqa, getattr(order, "side", "BUY"), except Exception: pass
-    // AND safe_py's getattr(order, "side", None) on line 13 must NOT be flagged.
-    let py_eh: Vec<_> = eh
-        .iter()
-        .filter(|f| f.file_path.ends_with("legacy_py.py"))
-        .collect();
-    assert!(
-        py_eh.len() >= 4,
-        "expected >= 4 Python escape hatches (# noqa, Any, except:pass, getattr default), got: {py_eh:#?}"
-    );
-    assert!(
-        !py_eh.iter().any(|f| f.span.start_line == 13),
-        "getattr(order, \"side\", None) on line 13 must not be falsely flagged: {py_eh:#?}"
-    );
-
-    // Check unreasoned `# noqa` has suppression_reason == None
-    assert!(
-        py_eh
-            .iter()
-            .any(|f| f.span.start_line == 4 && f.suppression_reason.is_none()),
-        "bare `# noqa` should have suppression_reason = None: {py_eh:#?}"
-    );
-
-    // Rust checks: prod_risky lines 2 & 5 flagged; #[cfg(test)] lines >= 8 NOT flagged.
     let rs_eh: Vec<_> = eh
         .iter()
         .filter(|f| f.file_path.ends_with("lib.rs"))
@@ -277,7 +280,6 @@ export function adapt(raw: any): void {
         "#[cfg(test)] module must not trigger Rust escape-hatch false positives: {rs_eh:#?}"
     );
 
-    // TypeScript checks: `// ast-grep-ignore: legacy interop`, `any`, empty catch
     let ts_eh: Vec<_> = eh
         .iter()
         .filter(|f| f.file_path.ends_with("legacy_ts.ts"))
@@ -362,7 +364,7 @@ valid:
         !report_bad.is_ok(),
         "rule lacking invalid test cases must fail verify_rule_suite"
     );
-    assert!(!report_bad.failures.is_empty());
+    assert_ne!(report_bad.failures.len(), 0);
 
     // 3. Rule with broken `invalid` case (pattern doesn't match) must FAIL.
     let mismatch_tmp = TempDir::new("rule-mismatch")?;
@@ -403,11 +405,11 @@ fn prompt_budget_and_test_assertion_counting() -> TestResult {
     tmp.write("AGENTS.md", &oversized_agents)?;
     tmp.write(
         "tests/test_math.py",
-        r#"def test_add():
+        r"def test_add():
     assert 1 + 1 == 2
     assert 2 + 2 == 4
     assert 3 + 3 == 6
-"#,
+",
     )?;
 
     let manifest = BracesManifest::default().resolved();

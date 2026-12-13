@@ -1,0 +1,9 @@
+//! Counterexample-driven YAML rule synthesizer and corpus backtesting engine (`braces learn`).
+
+pub mod backtest;
+pub mod error;
+pub mod synthesizer;
+
+pub use backtest::{CorpusBacktestReport, WriteRuleMode, backtest_and_persist_rule};
+pub use error::LearnError;
+pub use synthesizer::{LearnRequest, SynthesizedRuleBundle, synthesize_rule_from_pair};

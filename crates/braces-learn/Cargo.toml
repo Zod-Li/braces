@@ -1,0 +1,21 @@
+[package]
+name = "braces-learn"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ast-grep-config.workspace = true
+ast-grep-core.workspace = true
+braces-ir = { path = "../braces-ir" }
+braces-syntax = { path = "../braces-syntax" }
+serde.workspace = true
+serde-saphyr.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true

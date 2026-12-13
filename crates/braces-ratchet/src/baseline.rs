@@ -33,14 +33,10 @@ pub struct FunctionCeiling {
     pub max_params: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_loc: Option<u32>,
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default)]
     pub allow_shallow_wrapper: bool,
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default)]
     pub allow_boolean_trap: bool,
-}
-
-const fn is_false(v: &bool) -> bool {
-    !*v
 }
 
 /// Persistent monotonic baseline ledger (`config/braces_fingerprints.json`).

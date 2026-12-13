@@ -4,12 +4,99 @@
   "description": "Top-level `braces.toml` manifest schema.",
   "type": "object",
   "properties": {
+    "architecture": {
+      "$ref": "#/$defs/ArchitectureConfig",
+      "default": {
+        "dag": {
+          "enabled": null,
+          "enforce_entrypoint_reachability": false,
+          "entrypoints": [],
+          "layers": [],
+          "public_seam_names": [
+            "contracts",
+            "ports",
+            "api",
+            "spi",
+            "models",
+            "schemas",
+            "manifest",
+            "lib",
+            "mod"
+          ]
+        }
+      }
+    },
+    "attestation": {
+      "$ref": "#/$defs/AttestationConfig",
+      "default": {
+        "banned_approver_patterns": [
+          "bot",
+          "agent",
+          "auto",
+          "ci",
+          "claude",
+          "gemini",
+          "codex",
+          "cursor",
+          "opencode"
+        ],
+        "format": "in-toto-v1",
+        "l1_paths": [
+          "braces.toml",
+          "config/braces_fingerprints.json"
+        ],
+        "store_dir": ".git/braces/attestations",
+        "zen_domain_threshold": 3,
+        "zen_loc_threshold": 200
+      }
+    },
+    "contracts": {
+      "$ref": "#/$defs/ContractsConfig",
+      "default": {
+        "bindings": []
+      }
+    },
+    "daemon": {
+      "$ref": "#/$defs/DaemonConfig",
+      "default": {
+        "cache_dir": null,
+        "enabled": true,
+        "idle_timeout_secs": 300
+      }
+    },
+    "formal": {
+      "$ref": "#/$defs/FormalConfig",
+      "default": {
+        "invariant_files": [
+          "invariants/*.toml"
+        ],
+        "output_dir": "formal/generated",
+        "tlc_jar": null
+      }
+    },
     "languages": {
       "type": "object",
       "additionalProperties": {
         "$ref": "#/$defs/LanguagePackConfig"
       },
       "default": {}
+    },
+    "mutation": {
+      "$ref": "#/$defs/MutationConfig",
+      "default": {
+        "max_mutants": 25,
+        "min_kill_ratio": 0.8,
+        "test_command": null,
+        "timeout_secs": 10
+      }
+    },
+    "plugins": {
+      "$ref": "#/$defs/PluginsConfig",
+      "default": {
+        "fuel_limit": 10000000,
+        "release_freeze_windows": [],
+        "wasm_paths": []
+      }
     },
     "project": {
       "$ref": "#/$defs/ProjectConfig",
@@ -86,12 +173,314 @@
         "use_builtin_packs": true
       }
     },
+    "sandbox": {
+      "$ref": "#/$defs/SandboxConfig",
+      "default": {
+        "mode": "kernel-enforced",
+        "roles": {
+          "architect": {
+            "allow_network": true,
+            "allow_read": [],
+            "deny_read": [
+              "**/tests/**",
+              "crates/*/tests/**"
+            ],
+            "deny_write": [
+              "config/braces_fingerprints.json"
+            ]
+          },
+          "blind-tdd": {
+            "allow_network": true,
+            "allow_read": [
+              "**/contracts.*",
+              "**/ports.*",
+              "**/lib.rs",
+              "**/mod.rs",
+              "**/manifest*.rs",
+              "docs/**",
+              "schema/**"
+            ],
+            "deny_read": [
+              "crates/*/src/**"
+            ],
+            "deny_write": [
+              "crates/*/src/**",
+              "braces.toml",
+              "config/braces_fingerprints.json"
+            ]
+          },
+          "contract": {
+            "allow_network": true,
+            "allow_read": [],
+            "deny_read": [
+              "**/tests/**",
+              "crates/*/tests/**"
+            ],
+            "deny_write": [
+              "config/braces_fingerprints.json"
+            ]
+          },
+          "verifier": {
+            "allow_network": true,
+            "allow_read": [],
+            "deny_read": [],
+            "deny_write": [
+              "braces.toml",
+              "config/braces_fingerprints.json"
+            ]
+          },
+          "worker": {
+            "allow_network": true,
+            "allow_read": [],
+            "deny_read": [
+              "tests/**",
+              "**/tests/**",
+              "crates/*/tests/**",
+              "docs/golden_holdout/**"
+            ],
+            "deny_write": [
+              "braces.toml",
+              "config/braces_fingerprints.json",
+              "**/contracts.*",
+              "**/ports.*"
+            ]
+          }
+        }
+      }
+    },
     "schema_version": {
       "type": "string",
       "default": "2.0"
     }
   },
   "$defs": {
+    "ArchitectureConfig": {
+      "description": "Top-level architecture verification settings.",
+      "type": "object",
+      "properties": {
+        "dag": {
+          "$ref": "#/$defs/DagConfig",
+          "default": {
+            "enabled": null,
+            "enforce_entrypoint_reachability": false,
+            "entrypoints": [],
+            "layers": [],
+            "public_seam_names": [
+              "contracts",
+              "ports",
+              "api",
+              "spi",
+              "models",
+              "schemas",
+              "manifest",
+              "lib",
+              "mod"
+            ]
+          }
+        }
+      }
+    },
+    "AttestationConfig": {
+      "description": "Proof-carrying In-Toto attestation, 4D router, and L1 human approval settings (`[attestation]`).",
+      "type": "object",
+      "properties": {
+        "banned_approver_patterns": {
+          "type": "array",
+          "default": [
+            "bot",
+            "agent",
+            "auto",
+            "ci",
+            "claude",
+            "gemini",
+            "codex",
+            "cursor",
+            "opencode"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "format": {
+          "type": "string",
+          "default": "in-toto-v1"
+        },
+        "l1_paths": {
+          "type": "array",
+          "default": [
+            "braces.toml",
+            "config/braces_fingerprints.json"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "store_dir": {
+          "type": "string",
+          "default": ".git/braces/attestations"
+        },
+        "zen_domain_threshold": {
+          "type": "integer",
+          "format": "uint",
+          "default": 3,
+          "minimum": 0
+        },
+        "zen_loc_threshold": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 200,
+          "minimum": 0
+        }
+      }
+    },
+    "ContractBindingSpec": {
+      "description": "Polyglot algebraic contract binding across SQL / Rust / Python / Go / Java / TS.",
+      "type": "object",
+      "properties": {
+        "field_aliases": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
+        },
+        "invariants": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ContractInvariantKind"
+          }
+        },
+        "name": {
+          "type": "string"
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ContractSourceSpec"
+          }
+        }
+      },
+      "required": [
+        "name",
+        "sources"
+      ]
+    },
+    "ContractInvariantKind": {
+      "description": "Structural invariants enforced across bound multi-language contracts.",
+      "type": "string",
+      "enum": [
+        "bijective_enums",
+        "lossless_numeric_precision",
+        "aligned_nullability",
+        "complete_fields",
+        "unix_nanos_only"
+      ]
+    },
+    "ContractSourceSpec": {
+      "description": "Concrete source declaration bound into a polyglot contract.",
+      "type": "object",
+      "properties": {
+        "lang": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "symbol": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "lang",
+        "path",
+        "symbol"
+      ]
+    },
+    "ContractsConfig": {
+      "description": "Polyglot algebraic contract binding configuration.",
+      "type": "object",
+      "properties": {
+        "bindings": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ContractBindingSpec"
+          }
+        }
+      }
+    },
+    "DaemonConfig": {
+      "description": "Incremental `redb` cache and `bracesd` daemon settings.",
+      "type": "object",
+      "properties": {
+        "cache_dir": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "idle_timeout_secs": {
+          "type": "integer",
+          "format": "uint64",
+          "default": 300,
+          "minimum": 0
+        }
+      }
+    },
+    "DagConfig": {
+      "description": "Cross-language unidirectional layer DAG and entrypoint reachability settings.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "default": null
+        },
+        "enforce_entrypoint_reachability": {
+          "type": "boolean",
+          "default": false
+        },
+        "entrypoints": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "layers": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/LayerSpec"
+          }
+        },
+        "public_seam_names": {
+          "type": "array",
+          "default": [
+            "contracts",
+            "ports",
+            "api",
+            "spi",
+            "models",
+            "schemas",
+            "manifest",
+            "lib",
+            "mod"
+          ],
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
     "EntropyLimits": {
       "description": "Complexity and module-depth limits enforced monotonically on all files.",
       "type": "object",
@@ -203,6 +592,62 @@
         }
       }
     },
+    "FormalConfig": {
+      "description": "Unified formal specification and trace conformance settings (`[formal]`).",
+      "type": "object",
+      "properties": {
+        "invariant_files": {
+          "type": "array",
+          "default": [
+            "invariants/*.toml"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "output_dir": {
+          "type": "string",
+          "default": "formal/generated"
+        },
+        "tlc_jar": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      }
+    },
+    "FreezeWindowSpec": {
+      "description": "UTC release freeze window rule evaluated by `braces check-release-window`.",
+      "type": "object",
+      "properties": {
+        "end_hour_utc": {
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "name": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string",
+          "default": ""
+        },
+        "start_hour_utc": {
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        }
+      },
+      "required": [
+        "name",
+        "start_hour_utc",
+        "end_hour_utc"
+      ]
+    },
     "LanguagePackConfig": {
       "description": "Per-language root scoping and feature trait toggles.",
       "type": "object",
@@ -224,6 +669,90 @@
             "type": "boolean"
           },
           "default": {}
+        }
+      }
+    },
+    "LayerSpec": {
+      "description": "Architectural layer rank assignment (`rank 0` is deepest foundation layer).",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "packages": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "rank": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "name",
+        "rank",
+        "packages"
+      ]
+    },
+    "MutationConfig": {
+      "description": "Diff-scoped inner-loop mutation gate configuration (`[mutation]`).",
+      "type": "object",
+      "properties": {
+        "max_mutants": {
+          "type": "integer",
+          "format": "uint",
+          "default": 25,
+          "minimum": 0
+        },
+        "min_kill_ratio": {
+          "type": "number",
+          "format": "double",
+          "default": 0.8
+        },
+        "test_command": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "default": null,
+          "items": {
+            "type": "string"
+          }
+        },
+        "timeout_secs": {
+          "type": "integer",
+          "format": "uint64",
+          "default": 10,
+          "minimum": 0
+        }
+      }
+    },
+    "PluginsConfig": {
+      "description": "Safe-Rust WASM plugin host and release window settings (`[plugins]`).",
+      "type": "object",
+      "properties": {
+        "fuel_limit": {
+          "type": "integer",
+          "format": "uint64",
+          "default": 10000000,
+          "minimum": 0
+        },
+        "release_freeze_windows": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/FreezeWindowSpec"
+          }
+        },
+        "wasm_paths": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
         }
       }
     },
@@ -340,6 +869,37 @@
         }
       }
     },
+    "RoleSandboxPolicy": {
+      "description": "Filesystem and network boundary policy for a single [`SandboxRole`].",
+      "type": "object",
+      "properties": {
+        "allow_network": {
+          "type": "boolean",
+          "default": false
+        },
+        "allow_read": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "deny_read": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "deny_write": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
     "RulesConfig": {
       "description": "AST rule discovery and built-in pack configuration.",
       "type": "object",
@@ -367,6 +927,115 @@
           "default": true
         }
       }
+    },
+    "SandboxConfig": {
+      "description": "OS kernel / worktree cognitive isolation settings (`[sandbox]`).",
+      "type": "object",
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/SandboxMode",
+          "default": "kernel-enforced"
+        },
+        "roles": {
+          "type": "object",
+          "properties": {
+            "architect": {
+              "$ref": "#/$defs/RoleSandboxPolicy"
+            },
+            "blind-tdd": {
+              "$ref": "#/$defs/RoleSandboxPolicy"
+            },
+            "contract": {
+              "$ref": "#/$defs/RoleSandboxPolicy"
+            },
+            "verifier": {
+              "$ref": "#/$defs/RoleSandboxPolicy"
+            },
+            "worker": {
+              "$ref": "#/$defs/RoleSandboxPolicy"
+            }
+          },
+          "additionalProperties": false,
+          "default": {
+            "architect": {
+              "allow_network": true,
+              "allow_read": [],
+              "deny_read": [
+                "**/tests/**",
+                "crates/*/tests/**"
+              ],
+              "deny_write": [
+                "config/braces_fingerprints.json"
+              ]
+            },
+            "blind-tdd": {
+              "allow_network": true,
+              "allow_read": [
+                "**/contracts.*",
+                "**/ports.*",
+                "**/lib.rs",
+                "**/mod.rs",
+                "**/manifest*.rs",
+                "docs/**",
+                "schema/**"
+              ],
+              "deny_read": [
+                "crates/*/src/**"
+              ],
+              "deny_write": [
+                "crates/*/src/**",
+                "braces.toml",
+                "config/braces_fingerprints.json"
+              ]
+            },
+            "contract": {
+              "allow_network": true,
+              "allow_read": [],
+              "deny_read": [
+                "**/tests/**",
+                "crates/*/tests/**"
+              ],
+              "deny_write": [
+                "config/braces_fingerprints.json"
+              ]
+            },
+            "verifier": {
+              "allow_network": true,
+              "allow_read": [],
+              "deny_read": [],
+              "deny_write": [
+                "braces.toml",
+                "config/braces_fingerprints.json"
+              ]
+            },
+            "worker": {
+              "allow_network": true,
+              "allow_read": [],
+              "deny_read": [
+                "tests/**",
+                "**/tests/**",
+                "crates/*/tests/**",
+                "docs/golden_holdout/**"
+              ],
+              "deny_write": [
+                "braces.toml",
+                "config/braces_fingerprints.json",
+                "**/contracts.*",
+                "**/ports.*"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "SandboxMode": {
+      "description": "Sandbox enforcement mechanism configured in `[sandbox]`.",
+      "type": "string",
+      "enum": [
+        "kernel-enforced",
+        "worktree-witness",
+        "disabled"
+      ]
     }
   }
 }

@@ -20,6 +20,11 @@ pub enum FindingCategory {
     EscapeHatch,
     EntropyOutlier,
     PromptBudget,
+    ArchitectureDag,
+    DeadSymbol,
+    ContractDrift,
+    FormalViolation,
+    PluginFinding,
 }
 
 /// Exact escape-hatch primitive detected across supported languages.
@@ -99,4 +104,8 @@ pub struct ScanReport {
     pub test_assertions: Vec<TestAssertionFileCount>,
     pub scanned_files_count: u64,
     pub duration_ms: u64,
+    #[serde(default)]
+    pub cache_hits: u64,
+    #[serde(default)]
+    pub cache_misses: u64,
 }

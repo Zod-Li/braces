@@ -213,7 +213,7 @@ fn sarif_result_to_finding(run_tool: &str, result: SarifResult) -> Result<Diagno
     });
     let mut fp = StableFingerprint::compute(&tool, &result.rule_id, &symbol, &ast_hash);
     if let Some(existing_id) = result.partial_fingerprints.get(FINGERPRINT_KEY) {
-        fp.exact_id = existing_id.clone();
+        fp.exact_id.clone_from(existing_id);
     }
     Ok(DiagnosticFinding {
         tool,
@@ -251,6 +251,11 @@ const fn category_label(category: FindingCategory) -> &'static str {
         FindingCategory::EscapeHatch => "escape-hatch",
         FindingCategory::EntropyOutlier => "entropy-outlier",
         FindingCategory::PromptBudget => "prompt-budget",
+        FindingCategory::ArchitectureDag => "architecture-dag",
+        FindingCategory::DeadSymbol => "dead-symbol",
+        FindingCategory::ContractDrift => "contract-drift",
+        FindingCategory::FormalViolation => "formal-violation",
+        FindingCategory::PluginFinding => "plugin-finding",
     }
 }
 
@@ -259,6 +264,11 @@ fn parse_category(raw: Option<&str>) -> FindingCategory {
         Some("escape-hatch") => FindingCategory::EscapeHatch,
         Some("entropy-outlier") => FindingCategory::EntropyOutlier,
         Some("prompt-budget") => FindingCategory::PromptBudget,
+        Some("architecture-dag") => FindingCategory::ArchitectureDag,
+        Some("dead-symbol") => FindingCategory::DeadSymbol,
+        Some("contract-drift") => FindingCategory::ContractDrift,
+        Some("formal-violation") => FindingCategory::FormalViolation,
+        Some("plugin-finding") => FindingCategory::PluginFinding,
         _ => FindingCategory::RuleViolation,
     }
 }

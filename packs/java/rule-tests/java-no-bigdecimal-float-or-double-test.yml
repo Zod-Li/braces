@@ -1,0 +1,10 @@
+id: java-no-bigdecimal-float-or-double
+valid:
+  - 'BigDecimal a = new BigDecimal("0.1");'
+  - 'BigDecimal b = BigDecimal.valueOf(0.1);'
+  - 'void ok(String s) { new BigDecimal(s); }'
+  - 'void okLong(long cents) { new BigDecimal(cents); }'
+invalid:
+  - 'BigDecimal c = new BigDecimal(0.1);'
+  - 'void bad(double rate) { new BigDecimal(rate); }'
+  - 'void badBoxed(Double rate) { new BigDecimal(rate); }'

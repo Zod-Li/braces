@@ -1,0 +1,24 @@
+[invariants.ledger_balance]
+name = "ledger_balance"
+projections = ["tla", "proptest", "runtime-monitor"]
+
+[[invariants.ledger_balance.variables]]
+name = "total_credits"
+ty = "int"
+init = 0
+
+[[invariants.ledger_balance.variables]]
+name = "total_debits"
+ty = "int"
+init = 0
+
+[[invariants.ledger_balance.transitions]]
+name = "PostBalanced"
+guard = "total_credits >= total_debits"
+updates = { total_credits = "total_credits + 1", total_debits = "total_debits + 1" }
+
+[[invariants.ledger_balance.rules]]
+id = "BalancedLedger"
+expr = "total_credits >= total_debits && total_debits >= 0"
+severity = "fatal"
+description = "借贷记账总额不得出现负余额或贷方小于借方"

@@ -49,7 +49,7 @@ impl Drop for TempDir {
     }
 }
 
-const COMPLEX_VIOLATING_FN: &str = r#"from datetime import datetime, timezone
+const COMPLEX_VIOLATING_FN: &str = r"from datetime import datetime, timezone
 
 def compute_risk(a, b, c, d, e, f):
     now = datetime.now(timezone.utc)
@@ -77,7 +77,7 @@ def compute_risk(a, b, c, d, e, f):
     if score > 22:
         score += 1
     return (score, now)
-"#;
+";
 
 #[test]
 fn e2e_relocation_invariant_monolith_to_split_zero_false_positives() -> TestResult {
@@ -109,7 +109,7 @@ fn e2e_relocation_invariant_monolith_to_split_zero_false_positives() -> TestResu
         "relocating function from monolith.py to split_a.py must produce 0 violations, got: {:?}",
         verdict.violations
     );
-    assert!(verdict.violations.is_empty());
+    assert_eq!(verdict.violations.len(), 0);
     Ok(())
 }
 
@@ -118,14 +118,14 @@ fn e2e_same_file_swap_invariant_catches_debt_swap() -> TestResult {
     let tmp = TempDir::new("same-file-swap")?;
     tmp.write(
         "legacy.py",
-        r#"from datetime import datetime, timezone
+        r"from datetime import datetime, timezone
 
 def fn_old(as_of):
     return datetime.now(timezone.utc)
 
 def fn_new(as_of):
     return as_of
-"#,
+",
     )?;
 
     let manifest = BracesManifest::default().resolved();
@@ -136,14 +136,14 @@ def fn_new(as_of):
     // Fix fn_old, introduce identical violation in fn_new inside same file `legacy.py`.
     tmp.write(
         "legacy.py",
-        r#"from datetime import datetime, timezone
+        r"from datetime import datetime, timezone
 
 def fn_old(as_of):
     return as_of
 
 def fn_new(as_of):
     return datetime.now(timezone.utc)
-"#,
+",
     )?;
 
     let report1 = scan_repository(&tmp.path, &manifest)?;
@@ -166,12 +166,12 @@ fn e2e_multiplicity_breach_and_monotonic_tighten_with_real_ast() -> TestResult {
     let tmp = TempDir::new("multiplicity-tighten")?;
     tmp.write(
         "service.py",
-        r#"from datetime import datetime, timezone
+        r"from datetime import datetime, timezone
 
 def process(as_of):
     t1 = datetime.now(timezone.utc)
     return t1
-"#,
+",
     )?;
     tmp.write(
         "tests/test_service.py",
@@ -186,13 +186,13 @@ def process(as_of):
     // Add a 2nd identical AST violation inside the same `process` function.
     tmp.write(
         "service.py",
-        r#"from datetime import datetime, timezone
+        r"from datetime import datetime, timezone
 
 def process(as_of):
     t1 = datetime.now(timezone.utc)
     t2 = datetime.now(timezone.utc)
     return (t1, t2)
-"#,
+",
     )?;
 
     let report2 = scan_repository(&tmp.path, &manifest)?;

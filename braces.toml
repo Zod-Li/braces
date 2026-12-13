@@ -11,6 +11,8 @@ ignores = [
     "build/**",
     "packs/**",
     "schema/**",
+    "examples/**",
+    "skills/**",
     "*.sarif",
 ]
 
@@ -36,3 +38,15 @@ max_assertion_net_drop = 0
 dirs = ["lint/rules"]
 test_dirs = ["lint/rule-tests"]
 use_builtin_packs = true
+
+[architecture.dag]
+enabled = true
+public_seam_names = ["contracts", "ports", "api", "spi", "models", "schemas", "manifest", "lib", "mod"]
+entrypoints = ["crates/braces-cli/src/main.rs"]
+enforce_entrypoint_reachability = false
+layers = [
+    { name = "L0_ir", rank = 0, packages = ["braces-ir"] },
+    { name = "L1_engine", rank = 1, packages = ["braces-db", "braces-syntax", "braces-semantic"] },
+    { name = "L2_governance", rank = 2, packages = ["braces-ratchet", "braces-sandbox", "braces-attest", "braces-mutate", "braces-formal", "braces-learn"] },
+    { name = "L3_cli", rank = 3, packages = ["braces-wasm-host", "braces-cli"] },
+]

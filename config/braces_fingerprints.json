@@ -4,11 +4,23 @@
   "file_loc_ceilings": {},
   "function_entropy_ceilings": {},
   "test_assertion_files": {
+    "crates/braces-attest/tests/attest_contracts.rs": 21,
     "crates/braces-cli/tests/cli_e2e.rs": 27,
+    "crates/braces-cli/tests/m1_cli_e2e.rs": 23,
+    "crates/braces-cli/tests/m2_m5_cli_e2e.rs": 29,
     "crates/braces-cli/tests/ratchet_e2e_invariants.rs": 21,
+    "crates/braces-db/tests/db_contracts.rs": 27,
+    "crates/braces-formal/tests/formal_contracts.rs": 19,
     "crates/braces-ir/tests/ir_contracts.rs": 35,
+    "crates/braces-ir/tests/m1_ir_contracts.rs": 25,
+    "crates/braces-learn/tests/learn_contracts.rs": 16,
+    "crates/braces-mutate/tests/mutate_contracts.rs": 23,
     "crates/braces-ratchet/tests/ratchet_contracts.rs": 32,
-    "crates/braces-syntax/tests/syntax_contracts.rs": 28
+    "crates/braces-sandbox/tests/sandbox_contracts.rs": 33,
+    "crates/braces-semantic/tests/semantic_contracts.rs": 15,
+    "crates/braces-syntax/tests/m1_syntax_contracts.rs": 26,
+    "crates/braces-syntax/tests/syntax_contracts.rs": 28,
+    "crates/braces-wasm-host/tests/wasm_host_contracts.rs": 18
   },
-  "total_test_assertions": 143
+  "total_test_assertions": 418
 }

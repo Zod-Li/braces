@@ -1,6 +1,0 @@
-id: java-no-bigdecimal-float-literal
-valid:
-  - 'BigDecimal a = new BigDecimal("0.1");'
-  - 'BigDecimal b = BigDecimal.valueOf(0.1);'
-invalid:
-  - 'BigDecimal c = new BigDecimal(0.1);'
