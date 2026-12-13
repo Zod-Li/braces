@@ -1,0 +1,13 @@
+id: py-no-typeerror-signature-sniff
+valid:
+  - |
+    try:
+        parse_payload(raw)
+    except ValueError:
+        raise
+invalid:
+  - |
+    try:
+        close_fn(timeout=1.0)
+    except TypeError:
+        close_fn()

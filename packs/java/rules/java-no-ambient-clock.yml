@@ -1,0 +1,17 @@
+id: java-no-ambient-clock
+language: java
+severity: warning
+message: "领域代码禁止直接读取环境墙钟；请注入 java.time.Clock 以支持确定性仿真测试"
+rule:
+  any:
+    - pattern: Instant.now()
+    - pattern: LocalDateTime.now()
+    - pattern: ZonedDateTime.now()
+    - pattern: System.currentTimeMillis()
+ignores:
+  - "**/test/**"
+  - "**/*Test.java"
+  - "**/*Tests.java"
+metadata:
+  origin: "braces-builtin/deterministic-clock"
+  risk_level: L3

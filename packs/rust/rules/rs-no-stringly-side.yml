@@ -1,0 +1,15 @@
+id: rs-no-stringly-side
+language: rust
+severity: error
+message: "业务方向判断禁止使用字符串大小写比较（非匹配项易静默落入另一分支）；请使用显式 enum"
+rule:
+  pattern: $S.eq_ignore_ascii_case($LIT)
+constraints:
+  LIT:
+    regex: '^"(?i)(long|short|buy|sell)"$'
+ignores:
+  - "**/tests/**"
+  - "**/*_test.rs"
+metadata:
+  origin: "braces-builtin/illegal-states"
+  risk_level: L1

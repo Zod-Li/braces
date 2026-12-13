@@ -1,0 +1,5 @@
+/target
+/build
+*.sarif
+.DS_Store
+.scratch/

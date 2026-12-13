@@ -1,0 +1,5 @@
+id: ts-no-as-any
+valid:
+  - 'const n = Number(raw);'
+invalid:
+  - 'const n = raw as any;'

@@ -1,0 +1,372 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "BracesManifest",
+  "description": "Top-level `braces.toml` manifest schema.",
+  "type": "object",
+  "properties": {
+    "languages": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/LanguagePackConfig"
+      },
+      "default": {}
+    },
+    "project": {
+      "$ref": "#/$defs/ProjectConfig",
+      "default": {
+        "agents": [],
+        "ignores": [
+          ".git/**",
+          "target/**",
+          "node_modules/**",
+          ".scratch/**",
+          "build/**",
+          "__pycache__/**"
+        ],
+        "name": "braces-project",
+        "profiles": [
+          "starter"
+        ],
+        "prompt_max_lines": {
+          "AGENTS.md": 80
+        }
+      }
+    },
+    "ratchet": {
+      "$ref": "#/$defs/RatchetConfig",
+      "default": {
+        "baseline_file": "config/braces_fingerprints.json",
+        "entropy": {
+          "enforce_boolean_traps": true,
+          "enforce_shallow_wrappers": true,
+          "max_cognitive": 12,
+          "max_cyclomatic": 10,
+          "max_file_loc": 600,
+          "max_func_loc": 60,
+          "max_params": 5,
+          "passthrough_ratio": 0.8,
+          "public_seam_segments": [
+            "contracts",
+            "ports",
+            "api",
+            "spi",
+            "models",
+            "schemas",
+            "manifest"
+          ]
+        },
+        "escape_hatches": {
+          "domain_default_fields": [
+            "side",
+            "order_type",
+            "status",
+            "sector",
+            "category",
+            "role",
+            "currency",
+            "price",
+            "qty",
+            "quantity"
+          ],
+          "forbid_new_without_reason": true,
+          "max_assertion_net_drop": 0,
+          "zero_tolerance_in": []
+        }
+      }
+    },
+    "rules": {
+      "$ref": "#/$defs/RulesConfig",
+      "default": {
+        "dirs": [
+          "lint/rules"
+        ],
+        "test_dirs": [
+          "lint/rule-tests"
+        ],
+        "use_builtin_packs": true
+      }
+    },
+    "schema_version": {
+      "type": "string",
+      "default": "2.0"
+    }
+  },
+  "$defs": {
+    "EntropyLimits": {
+      "description": "Complexity and module-depth limits enforced monotonically on all files.",
+      "type": "object",
+      "properties": {
+        "enforce_boolean_traps": {
+          "type": "boolean",
+          "default": true
+        },
+        "enforce_shallow_wrappers": {
+          "type": "boolean",
+          "default": true
+        },
+        "max_cognitive": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 12,
+          "minimum": 0
+        },
+        "max_cyclomatic": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 10,
+          "minimum": 0
+        },
+        "max_file_loc": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 600,
+          "minimum": 0
+        },
+        "max_func_loc": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 60,
+          "minimum": 0
+        },
+        "max_params": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 5,
+          "minimum": 0
+        },
+        "passthrough_ratio": {
+          "type": "number",
+          "format": "double",
+          "default": 0.8
+        },
+        "public_seam_segments": {
+          "type": "array",
+          "default": [
+            "contracts",
+            "ports",
+            "api",
+            "spi",
+            "models",
+            "schemas",
+            "manifest"
+          ],
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "EscapeHatchPolicy": {
+      "description": "Cross-language escape-hatch and test assertion anti-weakening policy.",
+      "type": "object",
+      "properties": {
+        "domain_default_fields": {
+          "type": "array",
+          "default": [
+            "side",
+            "order_type",
+            "status",
+            "sector",
+            "category",
+            "role",
+            "currency",
+            "price",
+            "qty",
+            "quantity"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "forbid_new_without_reason": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "default": true
+        },
+        "max_assertion_net_drop": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "default": 0,
+          "minimum": 0
+        },
+        "zero_tolerance_in": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "LanguagePackConfig": {
+      "description": "Per-language root scoping and feature trait toggles.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "roots": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "traits": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "default": {}
+        }
+      }
+    },
+    "ProfileKind": {
+      "description": "Orthogonal engineering strictness profiles activated in `braces.toml`.",
+      "type": "string",
+      "enum": [
+        "starter",
+        "strict-architecture",
+        "blind-tdd",
+        "mission-critical"
+      ]
+    },
+    "ProjectConfig": {
+      "description": "Project-wide metadata, active profiles, prompt budgets, and path ignores.",
+      "type": "object",
+      "properties": {
+        "agents": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "ignores": {
+          "type": "array",
+          "default": [
+            ".git/**",
+            "target/**",
+            "node_modules/**",
+            ".scratch/**",
+            "build/**",
+            "__pycache__/**"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "name": {
+          "type": "string",
+          "default": "braces-project"
+        },
+        "profiles": {
+          "type": "array",
+          "default": [
+            "starter"
+          ],
+          "items": {
+            "$ref": "#/$defs/ProfileKind"
+          }
+        },
+        "prompt_max_lines": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0
+          },
+          "default": {
+            "AGENTS.md": 80
+          }
+        }
+      }
+    },
+    "RatchetConfig": {
+      "description": "Ratchet baseline configuration and structural entropy limits.",
+      "type": "object",
+      "properties": {
+        "baseline_file": {
+          "type": "string",
+          "default": "config/braces_fingerprints.json"
+        },
+        "entropy": {
+          "$ref": "#/$defs/EntropyLimits",
+          "default": {
+            "enforce_boolean_traps": true,
+            "enforce_shallow_wrappers": true,
+            "max_cognitive": 12,
+            "max_cyclomatic": 10,
+            "max_file_loc": 600,
+            "max_func_loc": 60,
+            "max_params": 5,
+            "passthrough_ratio": 0.8,
+            "public_seam_segments": [
+              "contracts",
+              "ports",
+              "api",
+              "spi",
+              "models",
+              "schemas",
+              "manifest"
+            ]
+          }
+        },
+        "escape_hatches": {
+          "$ref": "#/$defs/EscapeHatchPolicy",
+          "default": {
+            "domain_default_fields": [
+              "side",
+              "order_type",
+              "status",
+              "sector",
+              "category",
+              "role",
+              "currency",
+              "price",
+              "qty",
+              "quantity"
+            ],
+            "forbid_new_without_reason": true,
+            "max_assertion_net_drop": 0,
+            "zero_tolerance_in": []
+          }
+        }
+      }
+    },
+    "RulesConfig": {
+      "description": "AST rule discovery and built-in pack configuration.",
+      "type": "object",
+      "properties": {
+        "dirs": {
+          "type": "array",
+          "default": [
+            "lint/rules"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "test_dirs": {
+          "type": "array",
+          "default": [
+            "lint/rule-tests"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "use_builtin_packs": {
+          "type": "boolean",
+          "default": true
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "schema_version": "braces-ratchet-v2",
+  "fingerprints": {},
+  "file_loc_ceilings": {},
+  "function_entropy_ceilings": {},
+  "test_assertion_files": {
+    "crates/braces-cli/tests/cli_e2e.rs": 27,
+    "crates/braces-cli/tests/ratchet_e2e_invariants.rs": 21,
+    "crates/braces-ir/tests/ir_contracts.rs": 35,
+    "crates/braces-ratchet/tests/ratchet_contracts.rs": 32,
+    "crates/braces-syntax/tests/syntax_contracts.rs": 28
+  },
+  "total_test_assertions": 143
+}

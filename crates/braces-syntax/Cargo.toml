@@ -1,0 +1,27 @@
+[package]
+name = "braces-syntax"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Multi-language Tree-sitter AST rule engine, escape-hatch scanner, and structural entropy metrics for braces."
+
+[lints]
+workspace = true
+
+[dependencies]
+ast-grep-config.workspace = true
+ast-grep-core.workspace = true
+ast-grep-language.workspace = true
+blake3.workspace = true
+braces-ir = { path = "../braces-ir" }
+globset.workspace = true
+ignore.workspace = true
+rayon.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde-saphyr.workspace = true
+thiserror.workspace = true
+tree-sitter.workspace = true
+tree-sitter-sequel.workspace = true

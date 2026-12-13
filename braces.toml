@@ -1,0 +1,38 @@
+schema_version = "2.0"
+
+[project]
+name = "braces"
+profiles = ["strict-architecture", "blind-tdd", "mission-critical"]
+agents = ["claude-code", "antigravity", "cursor", "codex", "opencode"]
+prompt_max_lines = { "AGENTS.md" = 80 }
+ignores = [
+    ".git/**",
+    "target/**",
+    "build/**",
+    "packs/**",
+    "schema/**",
+    "*.sarif",
+]
+
+[ratchet]
+baseline_file = "config/braces_fingerprints.json"
+
+[ratchet.entropy]
+max_cyclomatic = 10
+max_cognitive = 12
+max_params = 5
+max_func_loc = 60
+max_file_loc = 600
+passthrough_ratio = 0.80
+enforce_shallow_wrappers = true
+enforce_boolean_traps = true
+
+[ratchet.escape_hatches]
+forbid_new_without_reason = true
+zero_tolerance_in = ["crates/*/src/**"]
+max_assertion_net_drop = 0
+
+[rules]
+dirs = ["lint/rules"]
+test_dirs = ["lint/rule-tests"]
+use_builtin_packs = true
