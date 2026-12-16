@@ -1,0 +1,14 @@
+id: go-no-time-equality-operator
+valid:
+  - |
+    func same(a time.Time, b time.Time) bool { return a.Equal(b) }
+  - |
+    func sameInt(a int64, b int64) bool { return a == b }
+  - |
+    type Time struct { Value int }
+    func sameCustom(a Time, b Time) bool { return a == b }
+invalid:
+  - |
+    func same(a time.Time, b time.Time) bool { return a == b }
+  - |
+    func diff(a time.Time, b time.Time) bool { return a != b }

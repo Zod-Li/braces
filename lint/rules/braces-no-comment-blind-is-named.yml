@@ -1,0 +1,25 @@
+id: braces-no-comment-blind-is-named
+language: Rust
+severity: error
+files:
+  - crates/**/*.rs
+ignores:
+  - crates/braces-syntax/src/ast_utils.rs
+  - "**/tests/**"
+  - "**/*_test.rs"
+  - "**/*_tests.rs"
+message: "Do not pass `Node::is_named` directly or hand-roll `$N.is_named() && !$N.kind().contains(\"comment\")`; delegate to single-source `is_non_comment_named`."
+description: |
+  Tree-sitter grammars mark `comment`, `line_comment`, `block_comment`, and `multiline_comment`
+  extras as named nodes (`is_named() == true`). Passing `Node::is_named` directly allows inline
+  comments such as `(/* bypass */ Option::unwrap)(x)` or `Omit</* comment */ Base, "k">` to
+  hijack AST child lookups, while duplicating `c.is_named() && !c.kind().contains("comment")`
+  scatters the predicate across modules. Import and use `braces_syntax::is_non_comment_named`
+  (or `crate::ast_utils::is_non_comment_named` inside `braces-syntax`) as the single source of truth.
+rule:
+  any:
+    - pattern: Node::is_named
+    - pattern: '$N.is_named() && !$N.kind().contains("comment")'
+    - pattern: '!$N.kind().contains("comment") && $N.is_named()'
+    - pattern: '!$N.is_named() || $N.kind().contains("comment")'
+    - pattern: '$N.kind().contains("comment") || !$N.is_named()'

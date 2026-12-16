@@ -1,0 +1,7 @@
+id: rs-no-dbg-macro
+valid:
+  - 'fn compute(x: i32) -> i32 { x + 1 }'
+  - 'fn log_val(x: i32) { eprintln!("value={x}"); }'
+invalid:
+  - 'fn compute(x: i32) -> i32 { dbg!(x) + 1 }'
+  - 'fn trace(a: i32, b: i32) { dbg!(a, b); }'

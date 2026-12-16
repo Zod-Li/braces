@@ -1,0 +1,9 @@
+id: go-no-float-equality
+valid:
+  - |
+    func eqInt(a int64, b int64) bool { return a == b }
+  - |
+    func approx(a float64, b float64) bool { return math.Abs(a-b) < 1e-9 }
+invalid:
+  - |
+    func exact(a float64, b float64) bool { return a == b }

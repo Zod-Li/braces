@@ -1,0 +1,19 @@
+id: braces-no-raw-annotation-substring
+valid:
+  - |
+    fn check_ann(names: &[&str]) -> bool {
+        names.contains(&"NotBlank")
+    }
+  - |
+    fn check_email(s: &str) -> bool {
+        s.contains("@")
+    }
+invalid:
+  - |
+    fn bad_contains(raw: &str) -> bool {
+        raw.contains("@NotBlank")
+    }
+  - |
+    fn bad_split(raw: &str) -> Option<(&str, &str)> {
+        raw.split_once("@DecimalMin")
+    }

@@ -1,0 +1,11 @@
+id: sh-no-backticks
+language: bash
+severity: warning
+message: "Avoid legacy backtick `` `...` `` command substitution; use nestable `$(...)` instead"
+description: "Counterexample: `out=`echo \"`date`\"`` breaks nesting and silently strips backslashes differently across POSIX/Bash subshells, corrupting paths containing spaces or escapes. Remedy: use nestable `$(...)` command substitution and quote the expansion (`\"$(...)\"`)."
+rule:
+  kind: command_substitution
+  regex: "^`"
+metadata:
+  origin: "braces-builtin/bash-modernization"
+  risk_level: L3

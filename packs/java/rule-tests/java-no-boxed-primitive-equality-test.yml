@@ -1,0 +1,15 @@
+id: java-no-boxed-primitive-equality
+valid:
+  - |
+    class QtyCheck {
+      boolean eq(Long a, Long b) { return java.util.Objects.equals(a, b); }
+    }
+  - |
+    class PrimitiveCheck {
+      boolean eq(long a, long b) { return a == b; }
+    }
+invalid:
+  - |
+    class QtyCheck {
+      boolean eq(Long a, Long b) { return a == b; }
+    }

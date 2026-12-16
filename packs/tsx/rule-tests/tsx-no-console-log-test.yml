@@ -1,0 +1,7 @@
+id: tsx-no-console-log
+valid:
+  - 'export const View = () => <button onClick={() => trackClick()}>Save</button>;'
+  - 'console.error("render error", err);'
+invalid:
+  - 'export const View = () => { console.log("render"); return <div />; };'
+  - 'const logIt = () => console.log(state);'

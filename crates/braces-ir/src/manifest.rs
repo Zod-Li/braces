@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -7,6 +7,13 @@ use crate::IrError;
 use crate::manifest_ext::{
     AttestationConfig, FormalConfig, MutationConfig, PluginsConfig, SandboxConfig,
 };
+pub use crate::manifest_types::{
+    AgentKind, ArchitectureConfig, AttestationFormat, CallableShapeGuards, ContractBindingSpec,
+    ContractInvariantKind, ContractLang, ContractSourceSpec, ContractsConfig, DagConfig,
+    ForbiddenImportRule, LayerSpec, RefinementDomainKind, RefinementFieldRule, SeamShapeGuards,
+    ToolchainConfig,
+};
+use crate::manifest_validate::{validate_manifest, validate_no_unknown_manifest_keys};
 
 /// Orthogonal engineering strictness profiles activated in `braces.toml`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
@@ -35,6 +42,7 @@ pub struct BracesManifest {
     pub mutation: MutationConfig,
     pub formal: FormalConfig,
     pub plugins: PluginsConfig,
+    pub toolchain: ToolchainConfig,
 }
 
 impl Default for BracesManifest {
@@ -53,15 +61,25 @@ impl Default for BracesManifest {
             mutation: MutationConfig::default(),
             formal: FormalConfig::default(),
             plugins: PluginsConfig::default(),
+            toolchain: ToolchainConfig::default(),
         }
     }
 }
 
 impl BracesManifest {
-    /// Parses a `braces.toml` document and applies active profile defaults.
+    /// Parses a `braces.toml` document, applies active profile defaults, and validates all invariants.
     pub fn parse_toml(raw: &str) -> Result<Self, IrError> {
+        let raw_val: toml::Value = toml::from_str(raw)?;
         let parsed: Self = toml::from_str(raw)?;
-        Ok(parsed.resolved())
+        validate_no_unknown_manifest_keys(&raw_val, &parsed)?;
+        let resolved = parsed.resolved();
+        resolved.validate()?;
+        Ok(resolved)
+    }
+
+    /// Validates semantic invariants on this manifest, failing closed on illegal configurations.
+    pub fn validate(&self) -> Result<(), IrError> {
+        validate_manifest(self)
     }
 
     /// Expands `project.profiles` defaults without overriding explicit user settings.
@@ -72,6 +90,40 @@ impl BracesManifest {
             apply_profile_defaults(&mut out, *profile);
         }
         out
+    }
+
+    /// Returns unified, deduplicated public-seam names in deterministic order.
+    #[must_use]
+    pub fn effective_seam_names(&self) -> Vec<String> {
+        let mut seen = BTreeSet::new();
+        let mut merged = Vec::new();
+        for name in self
+            .architecture
+            .dag
+            .public_seam_names
+            .iter()
+            .chain(self.ratchet.entropy.public_seam_segments.iter())
+        {
+            let trimmed = name.trim();
+            if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+                merged.push(trimmed.to_string());
+            }
+        }
+        merged
+    }
+
+    /// Returns domain seam names excluding root-barrel stems (`lib`, `mod`, `index`, `__init__`).
+    #[must_use]
+    pub fn domain_seam_names(&self) -> Vec<String> {
+        self.effective_seam_names()
+            .into_iter()
+            .filter(|name| {
+                !matches!(
+                    name.to_ascii_lowercase().as_str(),
+                    "lib" | "mod" | "index" | "__init__"
+                )
+            })
+            .collect()
     }
 }
 
@@ -92,10 +144,18 @@ fn apply_profile_defaults(out: &mut BracesManifest, profile: ProfileKind) {
 
 fn apply_arch_defaults(out: &mut BracesManifest) {
     out.ratchet.entropy.enforce_shallow_wrappers = true;
+    out.ratchet.entropy.enforce_shallow_modules = true;
     out.ratchet.entropy.enforce_boolean_traps = true;
+    out.ratchet.shape.enforce_boolean_state_explosion = true;
+    out.ratchet.shape.enforce_nullable_product_explosion = true;
+    out.ratchet.shape.enforce_parallel_option_result = true;
+    out.ratchet.shape.seam_guards.enforce_sparse_tag_payload = true;
+    out.ratchet.shape.seam_guards.enforce_stringly_typed_discriminants = true;
+    out.ratchet.shape.seam_guards.enforce_monetary_seam_refinement = true;
     if out.architecture.dag.enabled.is_none() && !out.architecture.dag.layers.is_empty() {
         out.architecture.dag.enabled = Some(true);
     }
+    out.toolchain.enforce_in_gate.get_or_insert(true);
 }
 
 /// Project-wide metadata, active profiles, prompt budgets, and path ignores.
@@ -104,7 +164,7 @@ fn apply_arch_defaults(out: &mut BracesManifest) {
 pub struct ProjectConfig {
     pub name: String,
     pub profiles: Vec<ProfileKind>,
-    pub agents: Vec<String>,
+    pub agents: Vec<AgentKind>,
     pub prompt_max_lines: BTreeMap<String, usize>,
     pub ignores: Vec<String>,
 }
@@ -120,6 +180,11 @@ impl Default for ProjectConfig {
             prompt_max_lines,
             ignores: vec![
                 ".git/**".to_string(),
+                ".githooks/**".to_string(),
+                ".claude/**".to_string(),
+                ".agents/**".to_string(),
+                ".cursor/**".to_string(),
+                ".codex/**".to_string(),
                 "target/**".to_string(),
                 "node_modules/**".to_string(),
                 ".scratch/**".to_string(),
@@ -136,6 +201,7 @@ impl Default for ProjectConfig {
 pub struct RatchetConfig {
     pub baseline_file: String,
     pub entropy: EntropyLimits,
+    pub shape: ShapePolicy,
     pub escape_hatches: EscapeHatchPolicy,
 }
 
@@ -144,7 +210,53 @@ impl Default for RatchetConfig {
         Self {
             baseline_file: "config/braces_fingerprints.json".to_string(),
             entropy: EntropyLimits::default(),
+            shape: ShapePolicy::default(),
             escape_hatches: EscapeHatchPolicy::default(),
+        }
+    }
+}
+
+/// Codebase-shape illegal-state-unrepresentable and refinement-type policy (`[ratchet.shape]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct ShapePolicy {
+    pub enforce_boolean_state_explosion: bool,
+    pub max_bool_fields_per_type: u32,
+    pub enforce_nullable_product_explosion: bool,
+    pub max_nullable_fields_per_type: u32,
+    pub enforce_parallel_option_result: bool,
+    #[serde(flatten)]
+    pub callable_guards: CallableShapeGuards,
+    #[serde(flatten)]
+    pub seam_guards: SeamShapeGuards,
+    pub max_positional_primitive_run: u32,
+    pub refined_seam_fields: Vec<String>,
+    pub refinement_rules: Vec<RefinementFieldRule>,
+    pub discriminant_fields: Vec<String>,
+}
+
+impl Default for ShapePolicy {
+    fn default() -> Self {
+        Self {
+            enforce_boolean_state_explosion: true,
+            max_bool_fields_per_type: 3,
+            enforce_nullable_product_explosion: true,
+            max_nullable_fields_per_type: 4,
+            enforce_parallel_option_result: true,
+            callable_guards: CallableShapeGuards::default(),
+            seam_guards: SeamShapeGuards::default(),
+            max_positional_primitive_run: 4,
+            refined_seam_fields: Vec::new(),
+            refinement_rules: Vec::new(),
+            discriminant_fields: vec![
+                "status".to_string(),
+                "state".to_string(),
+                "kind".to_string(),
+                "phase".to_string(),
+                "side".to_string(),
+                "order_type".to_string(),
+                "role".to_string(),
+            ],
         }
     }
 }
@@ -160,6 +272,8 @@ pub struct EntropyLimits {
     pub max_file_loc: u32,
     pub passthrough_ratio: f64,
     pub enforce_shallow_wrappers: bool,
+    pub enforce_shallow_modules: bool,
+    pub max_module_shallow_ratio: f64,
     pub enforce_boolean_traps: bool,
     pub public_seam_segments: Vec<String>,
 }
@@ -174,6 +288,8 @@ impl Default for EntropyLimits {
             max_file_loc: 600,
             passthrough_ratio: 0.80,
             enforce_shallow_wrappers: true,
+            enforce_shallow_modules: true,
+            max_module_shallow_ratio: 0.75,
             enforce_boolean_traps: true,
             public_seam_segments: vec![
                 "contracts".to_string(),
@@ -196,6 +312,7 @@ pub struct EscapeHatchPolicy {
     pub zero_tolerance_in: Vec<String>,
     pub max_assertion_net_drop: Option<u32>,
     pub domain_default_fields: Vec<String>,
+    pub forbid_inline_tests_and_mocks: Option<bool>,
 }
 
 impl EscapeHatchPolicy {
@@ -209,6 +326,12 @@ impl EscapeHatchPolicy {
     #[must_use]
     pub fn allowed_assertion_drop(&self) -> u32 {
         self.max_assertion_net_drop.unwrap_or(0)
+    }
+
+    /// Whether inline tests (`#[cfg(test)]`) and test-double types are forbidden in prod sources.
+    #[must_use]
+    pub fn should_forbid_inline_tests_and_mocks(&self) -> bool {
+        self.forbid_inline_tests_and_mocks.unwrap_or(false)
     }
 }
 
@@ -230,6 +353,7 @@ impl Default for EscapeHatchPolicy {
                 "qty".to_string(),
                 "quantity".to_string(),
             ],
+            forbid_inline_tests_and_mocks: None,
         }
     }
 }
@@ -241,6 +365,7 @@ pub struct RulesConfig {
     pub dirs: Vec<String>,
     pub test_dirs: Vec<String>,
     pub use_builtin_packs: bool,
+    pub disabled_rules: Vec<String>,
 }
 
 impl Default for RulesConfig {
@@ -249,6 +374,7 @@ impl Default for RulesConfig {
             dirs: vec!["lint/rules".to_string()],
             test_dirs: vec!["lint/rule-tests".to_string()],
             use_builtin_packs: true,
+            disabled_rules: Vec::new(),
         }
     }
 }
@@ -289,100 +415,6 @@ impl Default for DaemonConfig {
             cache_dir: None,
         }
     }
-}
-
-/// Top-level architecture verification settings.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(default)]
-pub struct ArchitectureConfig {
-    pub dag: DagConfig,
-}
-
-/// Cross-language unidirectional layer DAG and entrypoint reachability settings.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(default)]
-pub struct DagConfig {
-    pub enabled: Option<bool>,
-    pub public_seam_names: Vec<String>,
-    pub layers: Vec<LayerSpec>,
-    pub entrypoints: Vec<String>,
-    pub enforce_entrypoint_reachability: bool,
-}
-
-impl DagConfig {
-    /// Returns whether DAG / reachability enforcement is active.
-    #[must_use]
-    pub fn is_enabled(&self) -> bool {
-        self.enabled
-            .unwrap_or(!self.layers.is_empty() || self.enforce_entrypoint_reachability)
-    }
-}
-
-impl Default for DagConfig {
-    fn default() -> Self {
-        Self {
-            enabled: None,
-            public_seam_names: vec![
-                "contracts".to_string(),
-                "ports".to_string(),
-                "api".to_string(),
-                "spi".to_string(),
-                "models".to_string(),
-                "schemas".to_string(),
-                "manifest".to_string(),
-                "lib".to_string(),
-                "mod".to_string(),
-            ],
-            layers: Vec::new(),
-            entrypoints: Vec::new(),
-            enforce_entrypoint_reachability: false,
-        }
-    }
-}
-
-/// Architectural layer rank assignment (`rank 0` is deepest foundation layer).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct LayerSpec {
-    pub name: String,
-    pub rank: u32,
-    pub packages: Vec<String>,
-}
-
-/// Polyglot algebraic contract binding configuration.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(default)]
-pub struct ContractsConfig {
-    pub bindings: Vec<ContractBindingSpec>,
-}
-
-/// Structural invariants enforced across bound multi-language contracts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ContractInvariantKind {
-    BijectiveEnums,
-    LosslessNumericPrecision,
-    AlignedNullability,
-    CompleteFields,
-    UnixNanosOnly,
-}
-
-/// Concrete source declaration bound into a polyglot contract.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct ContractSourceSpec {
-    pub lang: String,
-    pub path: String,
-    pub symbol: String,
-}
-
-/// Polyglot algebraic contract binding across SQL / Rust / Python / Go / Java / TS.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct ContractBindingSpec {
-    pub name: String,
-    #[serde(default)]
-    pub invariants: Vec<ContractInvariantKind>,
-    pub sources: Vec<ContractSourceSpec>,
-    #[serde(default)]
-    pub field_aliases: BTreeMap<String, String>,
 }
 
 /// Generates the JSON Schema document for `braces.toml`.

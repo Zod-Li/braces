@@ -1,0 +1,11 @@
+id: py-no-assert-in-prod
+valid:
+  - |
+    if amount <= 0:
+        raise ValueError("amount must be positive")
+  - |
+    if user is None:
+        raise PermissionError("missing user")
+invalid:
+  - 'assert amount > 0, "amount must be positive"'
+  - 'assert user is not None'

@@ -1,5 +1,7 @@
 id: ts-no-as-any
 valid:
   - 'const n = Number(raw);'
+  - 'const payload: unknown = JSON.parse(text);'
 invalid:
   - 'const n = raw as any;'
+  - 'return (cfg as any).secret;'

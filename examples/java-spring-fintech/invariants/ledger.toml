@@ -21,4 +21,4 @@ updates = { total_credits = "total_credits + 1", total_debits = "total_debits + 
 id = "BalancedLedger"
 expr = "total_credits >= total_debits && total_debits >= 0"
 severity = "fatal"
-description = "借贷记账总额不得出现负余额或贷方小于借方"
+description = "Ledger must maintain non-negative debits and total credits >= total debits"

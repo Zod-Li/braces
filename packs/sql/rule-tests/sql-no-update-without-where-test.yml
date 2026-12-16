@@ -1,0 +1,7 @@
+id: sql-no-update-without-where
+valid:
+  - "UPDATE accounts SET status = 'closed' WHERE id = 42;"
+  - "UPDATE orders SET retries = retries + 1 WHERE state = 'pending';"
+invalid:
+  - "UPDATE accounts SET status = 'closed';"
+  - "UPDATE users SET is_active = false;"

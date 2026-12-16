@@ -1,0 +1,16 @@
+id: py-no-bare-except
+language: python
+severity: error
+message: "Disallow bare `except:` clauses that catch `KeyboardInterrupt`/`SystemExit`; catch specific exception types instead"
+description: "Counterexample: `try: poll() except: continue` catches `BaseException` subclasses including `KeyboardInterrupt`, `SystemExit`, and `GeneratorExit`, creating unkillable services and hiding `NameError` typos. Remedy: catch only the narrow operational exception expected at this call site (e.g., `except (TimeoutError, OSError) as exc:`)."
+rule:
+  pattern:
+    context: |
+      try:
+          pass
+      except:
+          $$$HANDLER
+    selector: except_clause
+metadata:
+  origin: "braces-builtin/python-error-handling"
+  risk_level: L2

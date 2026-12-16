@@ -1,13 +1,17 @@
 use std::fs;
 use std::path::Path;
 
-use ast_grep_config::{CombinedScan, GlobalRules, RuleCollection};
+use ast_grep_config::{GlobalRules, RuleCollection};
 use ast_grep_core::AstGrep;
 use braces_ir::BracesManifest;
-use braces_syntax::{BracesLang, collect_target_files};
+use braces_syntax::{
+    BracesLang, collect_target_files, extract_l2_rule_metadata, filter_files_by_language_roots,
+    is_test_path,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::LearnError;
+use crate::semantic_synth::count_semantic_matches;
 use crate::synthesizer::SynthesizedRuleBundle;
 
 /// Controls whether a learned rule is only evaluated or persisted under `lint/rules/`.
@@ -38,29 +42,29 @@ pub fn backtest_and_persist_rule(
     bundle: &SynthesizedRuleBundle,
     mode: WriteRuleMode,
 ) -> Result<CorpusBacktestReport, LearnError> {
+    let meta = extract_l2_rule_metadata(&bundle.rule_yaml)
+        .map_err(|e| LearnError::Synthesis(e.to_string()))?;
     let globals = GlobalRules::default();
-    let rules = ast_grep_config::from_yaml_string::<BracesLang>(&bundle.rule_yaml, &globals)
+    let rules = ast_grep_config::from_yaml_string::<BracesLang>(&meta.clean_yaml, &globals)
         .map_err(|e| LearnError::Synthesis(e.to_string()))?;
     let target_lang = rules.first().map(|r| r.language);
     let collection = RuleCollection::try_new(rules)
         .map_err(|e| LearnError::Synthesis(e.to_string()))?;
 
-    let files = collect_target_files(repo_root, &manifest.project.ignores)?;
+    let raw_files = collect_target_files(repo_root, &manifest.project.ignores)?;
+    let files = filter_files_by_language_roots(raw_files, &manifest.languages)?;
     let mut scanned_files = 0usize;
     let mut corpus_hits = 0usize;
     let mut hit_files = Vec::new();
 
     for (abs, rel, lang) in files {
-        if target_lang.is_some_and(|expected| expected != lang) {
+        if target_lang.is_some_and(|expected| expected != lang) || is_test_path(&rel) {
             continue;
         }
         scanned_files += 1;
         let src = fs::read_to_string(&abs)?;
         let root = AstGrep::new(&src, lang);
-        let active = collection.get_rule_from_lang(Path::new(&rel), lang);
-        let combined = CombinedScan::new(active);
-        let res = combined.scan(&root, false);
-        let hits: usize = res.matches.iter().map(|(_, nms)| nms.len()).sum();
+        let hits = count_semantic_matches(&collection, &meta.semantic_blocks, lang, &rel, &root);
         if hits > 0 {
             corpus_hits += hits;
             hit_files.push(rel);
@@ -73,6 +77,14 @@ pub fn backtest_and_persist_rule(
         (None, None)
     };
 
+    let false_positive_rate = if scanned_files == 0 {
+        0.0
+    } else {
+        let hits_f = f64::from(u32::try_from(hit_files.len()).unwrap_or(u32::MAX));
+        let total_f = f64::from(u32::try_from(scanned_files).unwrap_or(u32::MAX));
+        hits_f / total_f
+    };
+
     Ok(CorpusBacktestReport {
         rule_id: bundle.rule_id.clone(),
         scanned_files,
@@ -80,7 +92,7 @@ pub fn backtest_and_persist_rule(
         hit_files,
         self_test_passed: true,
         recall: 1.0,
-        false_positive_rate: 0.0,
+        false_positive_rate,
         written_rule_path,
         written_test_path,
     })

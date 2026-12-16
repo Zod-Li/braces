@@ -1,0 +1,18 @@
+id: tsx-no-dangerously-set-inner-html
+language: tsx
+severity: error
+message: "Disallow raw `dangerouslySetInnerHTML` injection; use declarative JSX or a sanitized wrapper (e.g. DOMPurify)"
+description: "Counterexample: `<div dangerouslySetInnerHTML={{ __html: comment }} />` bypasses React's HTML escaping and executes `<svg onload=alert(document.cookie)>` XSS payloads directly in the DOM. Remedy: render structured JSX text/elements instead, or pass HTML through an audited sanitizer (`DOMPurify.sanitize`) inside a single dedicated wrapper component."
+rule:
+  kind: jsx_attribute
+  has:
+    kind: property_identifier
+    regex: "^dangerouslySetInnerHTML$"
+ignores:
+  - "**/*.test.tsx"
+  - "**/*.spec.tsx"
+  - "**/tests/**"
+  - "**/__tests__/**"
+metadata:
+  origin: "braces-builtin/react-security"
+  risk_level: L1

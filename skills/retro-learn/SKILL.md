@@ -1,11 +1,11 @@
 ---
 name: retro-learn
-description: 从人类纠偏或 Bug 修复的前后样本中提取 AST 规则、自动回测全仓误报率并固化进 L2 门禁，同时控制 AGENTS.md 熵预算。
+description: Synthesize deterministic AST rules from before/after bug-fix pairs, backtest across the repository corpus to verify zero false positives, and enforce AGENTS.md prompt line budgets.
 ---
 
-# Retro Learn 反例自免疫工作流
+# Retro Learn Counterexample Self-Immunity Workflow
 
-1. **从错误样本与修复样本自动合成 AST 规则与 `valid`/`invalid` 自测**：
+1. **Synthesize an AST rule and `valid`/`invalid` self-tests from a failing/fixed snippet pair**:
    ```bash
    braces learn \
      --id <rule-id> \
@@ -16,7 +16,7 @@ description: 从人类纠偏或 Bug 修复的前后样本中提取 AST 规则、
      --write
    ```
 
-2. **验证全套规则自测通过并检查提示词熵预算（`AGENTS.md <= 80` 行）**：
+2. **Verify all rule self-tests pass and check prompt entropy budgets (`AGENTS.md <= 80` lines)**:
    ```bash
    braces test-rules --path .
    braces check --path .

@@ -1,0 +1,9 @@
+id: sh-no-rm-rf-root
+valid:
+  - 'rm -rf ./dist'
+  - 'rm -rf /tmp/braces-cache'
+  - 'rm -rf "${BUILD_DIR:?}/"'
+invalid:
+  - 'rm -rf /'
+  - 'rm -rf /*'
+  - 'rm -rf "$BUILD_DIR/"'

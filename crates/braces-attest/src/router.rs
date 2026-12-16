@@ -58,25 +58,25 @@ pub fn classify_blast_radius(
 
     let mut reasons = Vec::new();
     if touches_l1_path {
-        reasons.push("变更触及 L1 人类强制审批路径".to_string());
+        reasons.push("change touches L1 human-approval protected path".to_string());
     }
     if touches_public_seam {
-        reasons.push("变更涉及跨模块公开 Seam / Contract / Manifest 边界".to_string());
+        reasons.push("change touches cross-module public seam / contract / manifest boundary".to_string());
     }
     if input.estimated_loc_delta >= manifest.attestation.zen_loc_threshold {
         reasons.push(format!(
-            "代码规模增量 {} >= 阈值 {}",
+            "code size delta {} >= threshold {}",
             input.estimated_loc_delta, manifest.attestation.zen_loc_threshold
         ));
     }
     if domain_count >= manifest.attestation.zen_domain_threshold {
         reasons.push(format!(
-            "跨领域变更域数 {domain_count} >= 阈值 {}",
+            "cross-domain count {domain_count} >= threshold {}",
             manifest.attestation.zen_domain_threshold
         ));
     }
     if assertion_drop_escalated {
-        reasons.push(format!("检测到测试断言净减少 ({})", input.test_assertion_drop));
+        reasons.push(format!("detected net drop in test assertions ({})", input.test_assertion_drop));
     }
 
     let track = if touches_l1_path || assertion_drop_escalated {
@@ -84,7 +84,7 @@ pub fn classify_blast_radius(
     } else if !reasons.is_empty() {
         RoutingTrack::ZenContractFirst
     } else {
-        reasons.push("单域轻量改动，满足快速确定性直通条件".to_string());
+        reasons.push("lightweight single-domain change eligible for fast deterministic track".to_string());
         RoutingTrack::FastTrack
     };
 

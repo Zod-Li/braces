@@ -1,0 +1,17 @@
+id: java-no-weak-hash-algorithm
+language: java
+severity: error
+message: "Disallow weak digest algorithms (`MD2`, `MD5`, `SHA-1`); use `SHA-256` or `SHA-512` instead"
+description: "Counterexample: `MessageDigest.getInstance(\"SHA-1\")` or `\"MD5\"` is vulnerable to practical collision attacks (SHAttered/Flame), allowing forged signatures, token collisions, or cache poisoning. Remedy: migrate to `MessageDigest.getInstance(\"SHA-256\")` or `\"SHA-512\"` (and Argon2/PBKDF2/scrypt for passwords)."
+rule:
+  pattern: MessageDigest.getInstance($ALG)
+constraints:
+  ALG:
+    regex: '^"(?i)(MD2|MD5|SHA-?1)"$'
+ignores:
+  - "**/test/**"
+  - "**/*Test.java"
+  - "**/*Tests.java"
+metadata:
+  origin: "braces-builtin/java-security"
+  risk_level: L1

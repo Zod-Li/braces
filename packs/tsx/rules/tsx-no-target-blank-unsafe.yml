@@ -1,0 +1,19 @@
+id: tsx-no-target-blank-unsafe
+language: tsx
+severity: warning
+message: "External links using `target=\"_blank\"` must declare `rel=\"noopener noreferrer\"` to prevent tabnabbing"
+description: "Counterexample: `<a href={url} target=\"_blank\">Docs</a>` without `rel=\"noopener noreferrer\"` leaks the `Referer` URL (potentially containing tokens) and allows legacy browsers to hijack `window.opener.location`. Remedy: always pair `target=\"_blank\"` with `rel=\"noopener noreferrer\"` on external links."
+rule:
+  any:
+    - kind: jsx_opening_element
+    - kind: jsx_self_closing_element
+  has:
+    kind: jsx_attribute
+    regex: '^target\s*=\s*["\x27]_blank["\x27]$'
+  not:
+    has:
+      kind: jsx_attribute
+      regex: '^rel\s*=\s*["\x27][^"\x27]*(noopener|noreferrer)[^"\x27]*["\x27]$'
+metadata:
+  origin: "braces-builtin/react-security"
+  risk_level: L2

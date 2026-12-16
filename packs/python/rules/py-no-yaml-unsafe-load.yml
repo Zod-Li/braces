@@ -1,0 +1,16 @@
+id: py-no-yaml-unsafe-load
+language: python
+severity: error
+message: "Disallow unsafe `yaml.load(...)` / `yaml.unsafe_load(...)`; use `yaml.safe_load(...)` instead"
+description: "Counterexample: `yaml.load(payload, Loader=yaml.Loader)` instantiates arbitrary Python objects via `!!python/object/apply:os.system [\"id\"]`, giving attackers remote code execution on untrusted YAML. Remedy: always parse configuration and external YAML with `yaml.safe_load(payload)`."
+rule:
+  any:
+    - pattern: yaml.load($DATA)
+    - pattern: yaml.unsafe_load($DATA)
+ignores:
+  - "**/tests/**"
+  - "**/test_*.py"
+  - "**/*_test.py"
+metadata:
+  origin: "braces-builtin/python-security"
+  risk_level: L1

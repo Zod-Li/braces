@@ -1,7 +1,0 @@
-id: py-no-lookahead-shift-bfill
-valid:
-  - 'lagged = df["close"].shift(1)'
-  - 'filled = df["close"].ffill()'
-invalid:
-  - 'future = df["close"].shift(-1)'
-  - 'leaked = df["close"].bfill()'

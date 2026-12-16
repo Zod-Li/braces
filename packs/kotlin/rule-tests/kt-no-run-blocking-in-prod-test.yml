@@ -1,0 +1,7 @@
+id: kt-no-run-blocking-in-prod
+valid:
+  - 'suspend fun load() { withContext(Dispatchers.IO) { read() } }'
+  - 'scope.launch { fetchData() }'
+invalid:
+  - 'fun load() = runBlocking { fetchData() }'
+  - 'val data = runBlocking(Dispatchers.IO) { read() }'

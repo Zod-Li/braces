@@ -1,0 +1,35 @@
+id: java-no-boxed-primitive-equality
+language: java
+severity: error
+message: "Disallow `==` reference equality on boxed Java primitives (`Integer`, `Long`, `Double`, `Boolean`); use `java.util.Objects.equals(...)`"
+description: "Counterexample: `Integer a = 127, b = 127; a == b` is `true` (JVM cache `-128..127`), whereas `Integer x = 128, y = 128; x == y` silently evaluates to `false` in production once IDs or counts cross 127. Remedy: compare boxed values with `Objects.equals(x, y)` or unbox to primitive `int`/`long` after explicit null handling."
+rule:
+  pattern: $A == $B
+semantic:
+  A:
+    type_matches:
+      - Integer
+      - Long
+      - Double
+      - Float
+      - Short
+      - Byte
+      - Boolean
+      - java.lang.Integer
+      - java.lang.Long
+      - java.lang.Double
+  B:
+    type_matches:
+      - Integer
+      - Long
+      - Double
+      - Float
+      - Short
+      - Byte
+      - Boolean
+      - java.lang.Integer
+      - java.lang.Long
+      - java.lang.Double
+metadata:
+  origin: "braces-builtin/java-semantic-correctness"
+  risk_level: L1

@@ -1,0 +1,10 @@
+id: tsx-no-debugger
+language: tsx
+severity: error
+message: "Disallow leaving `debugger` statements in TSX components"
+description: "Counterexample: leaving `debugger;` inside a React component render path halts the UI thread for every user or QA engineer with browser DevTools open. Remedy: remove `debugger;` and use React DevTools or IDE breakpoints during local development."
+rule:
+  kind: debugger_statement
+metadata:
+  origin: "braces-builtin/ts-hygiene"
+  risk_level: L2

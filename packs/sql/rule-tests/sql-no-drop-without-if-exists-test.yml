@@ -1,0 +1,7 @@
+id: sql-no-drop-without-if-exists
+valid:
+  - 'DROP TABLE IF EXISTS temp_orders;'
+  - 'DROP TABLE IF EXISTS public.legacy_items CASCADE;'
+invalid:
+  - 'DROP TABLE temp_orders;'
+  - 'DROP TABLE public.legacy_items;'

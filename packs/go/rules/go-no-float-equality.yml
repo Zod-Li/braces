@@ -1,0 +1,23 @@
+id: go-no-float-equality
+language: go
+severity: warning
+message: "Avoid exact `==`/`!=` comparison on binary `float32`/`float64` values; use explicit epsilon tolerance or integer minor units"
+description: "Counterexample: `var a, b float64 = 0.1 + 0.2, 0.3; a == b` evaluates to `false` because binary IEEE-754 represents `0.1 + 0.2` as `0.30000000000000004`, breaking balance checks and retry thresholds. Remedy: compare within an explicit domain tolerance (`math.Abs(a-b) <= eps`) or store monetary/exact quantities as integer minor units or fixed-point decimals."
+rule:
+  any:
+    - pattern: $A == $B
+    - pattern: $A != $B
+semantic:
+  A:
+    type_matches:
+      - float64
+      - float32
+  B:
+    type_matches:
+      - float64
+      - float32
+ignores:
+  - "**/*_test.go"
+metadata:
+  origin: "braces-builtin/go-numeric"
+  risk_level: L2

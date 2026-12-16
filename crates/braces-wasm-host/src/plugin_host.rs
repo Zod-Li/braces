@@ -70,8 +70,13 @@ pub fn execute_wasm_plugin(
         .map_err(|e| map_wasmi_err(&e, fuel_limit))?;
 
     let mut findings = Vec::new();
-    for &input in inputs {
-        run_single_plugin_input(instance, &mut store, fuel_limit, input, &mut findings)?;
+    for &(file_path, language, source) in inputs {
+        let payload = PluginInputPayload {
+            file_path,
+            language,
+            source,
+        };
+        run_single_plugin_input(instance, &mut store, fuel_limit, &payload, &mut findings)?;
     }
 
     let remaining = store.get_fuel().unwrap_or(0);
@@ -87,10 +92,9 @@ fn run_single_plugin_input(
     instance: wasmi::Instance,
     store: &mut Store<()>,
     fuel_limit: u64,
-    input: (&str, &str, &str),
+    input: &PluginInputPayload<'_>,
     findings: &mut Vec<DiagnosticFinding>,
 ) -> Result<(), WasmHostError> {
-    let (file_path, language, source) = input;
     let memory = instance
         .get_memory(&*store, "memory")
         .ok_or_else(|| WasmHostError::Runtime("plugin must export `memory`".to_string()))?;
@@ -99,11 +103,7 @@ fn run_single_plugin_input(
         .map_err(|e| WasmHostError::Runtime(format!("missing `braces_analyze(i32, i32) -> i64`: {e}")))?;
     let alloc_fn = instance.get_typed_func::<i32, i32>(&*store, "braces_alloc").ok();
 
-    let payload = serde_json::to_vec(&PluginInputPayload {
-        file_path,
-        language,
-        source,
-    })?;
+    let payload = serde_json::to_vec(input)?;
     let in_len = i32::try_from(payload.len())
         .map_err(|_| WasmHostError::Runtime("input exceeds 2GiB".to_string()))?;
     let in_ptr = if let Some(alloc) = &alloc_fn {
@@ -120,7 +120,7 @@ fn run_single_plugin_input(
     let packed = analyze
         .call(&mut *store, (in_ptr, in_len))
         .map_err(|e| map_wasmi_err(&e, fuel_limit))?;
-    decode_packed_findings(packed, file_path, memory, store, findings)
+    decode_packed_findings(packed, input.file_path, memory, store, findings)
 }
 
 fn decode_packed_findings(
@@ -164,7 +164,7 @@ fn decode_packed_findings(
             },
             fingerprint: fp,
             suppression_reason: None,
-            fix_suggestion: None,
+            description: None,
         });
     }
     Ok(())

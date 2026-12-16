@@ -1,0 +1,7 @@
+id: tsx-no-target-blank-unsafe
+valid:
+  - 'const link = <a href={url} target="_blank" rel="noopener noreferrer">Docs</a>;'
+  - 'const sameTab = <a href={url}>Home</a>;'
+invalid:
+  - 'const link = <a href={url} target="_blank">Docs</a>;'
+  - 'const selfLink = <a href={url} target="_blank" rel="external" />;'

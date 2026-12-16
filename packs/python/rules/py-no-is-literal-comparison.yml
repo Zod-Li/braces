@@ -1,0 +1,18 @@
+id: py-no-is-literal-comparison
+language: python
+severity: error
+message: "Disallow `is` / `is not` when comparing string or numeric literals; use `==` / `!=` (reserve `is` for `None`/`True`/`False`)"
+description: "Counterexample: `x = 256; x is 256` is `True` due to CPython small-int interning (`-5..256`), whereas `x = 1000; x is int('1000')` silently evaluates to `False` in production (same for non-interned strings). Remedy: use `==` / `!=` for value equality, reserving `is` / `is not` strictly for singletons (`None`, `True`, `False`)."
+rule:
+  kind: comparison_operator
+  any:
+    - pattern: $X is $Y
+    - pattern: $X is not $Y
+  has:
+    any:
+      - kind: string
+      - kind: integer
+      - kind: float
+metadata:
+  origin: "braces-builtin/python-correctness"
+  risk_level: L2

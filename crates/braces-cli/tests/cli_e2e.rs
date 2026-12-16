@@ -170,10 +170,10 @@ use_builtin_packs = true
     tmp.write("AGENTS.md", "# Project Guide\nKeep modules deep.\n")?;
     tmp.write(
         "src/pricing.py",
-        r"from datetime import datetime, timezone
+        r"from datetime import datetime
 
 def quote_now(as_of):
-    return datetime.now(timezone.utc)
+    return datetime.utcnow()
 ",
     )?;
     tmp.write(
@@ -210,13 +210,13 @@ def quote_now(as_of):
     // 6. Introduce a new regression -> `check` exits 1, `ratchet tighten` exits 1.
     tmp.write(
         "src/pricing.py",
-        r"from datetime import datetime, timezone
+        r"from datetime import datetime
 
 def quote_now(as_of):
-    return datetime.now(timezone.utc)
+    return datetime.utcnow()
 
 def new_leak(as_of):
-    return datetime.now(timezone.utc)
+    return datetime.utcnow()
 ",
     )?;
     let check_reg = run_braces(&[

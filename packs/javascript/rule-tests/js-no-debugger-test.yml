@@ -1,0 +1,7 @@
+id: js-no-debugger
+valid:
+  - 'const debug = false;'
+  - 'console.warn("fallback path");'
+invalid:
+  - 'function inspect() { debugger; }'
+  - 'if (err) { debugger; }'

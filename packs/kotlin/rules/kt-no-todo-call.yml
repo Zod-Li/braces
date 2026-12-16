@@ -1,0 +1,14 @@
+id: kt-no-todo-call
+language: kotlin
+severity: error
+message: "Disallow `TODO(...)` placeholders in production code (throws `NotImplementedError` at runtime); complete the implementation"
+description: "Counterexample: `TODO(\"handle refund\")` compiles with return type `Nothing` but crashes production requests with `kotlin.NotImplementedError` the moment that branch executes. Remedy: implement the branch completely or return an explicit typed domain error before merging."
+rule:
+  pattern: TODO($$$ARGS)
+ignores:
+  - "**/test/**"
+  - "**/*Test.kt"
+  - "**/*Tests.kt"
+metadata:
+  origin: "braces-builtin/kotlin-completeness"
+  risk_level: L2

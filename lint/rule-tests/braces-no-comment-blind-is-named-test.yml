@@ -1,0 +1,27 @@
+id: braces-no-comment-blind-is-named
+valid:
+  - |
+    fn first_child(node: &Node) -> Option<Node> {
+        node.children().find(is_non_comment_named)
+    }
+  - |
+    fn all_children(node: &Node) -> Vec<Node> {
+        node.children().filter(is_non_comment_named).collect()
+    }
+invalid:
+  - |
+    fn first_child(node: &Node) -> Option<Node> {
+        node.children().find(Node::is_named)
+    }
+  - |
+    fn all_children(node: &Node) -> Vec<Node> {
+        node.children().filter(|c| c.is_named() && !c.kind().contains("comment")).collect()
+    }
+  - |
+    fn rev_children(node: &Node) -> Vec<Node> {
+        node.children().filter(|c| !c.kind().contains("comment") && c.is_named()).collect()
+    }
+  - |
+    fn skip_comment(c: &Node) -> bool {
+        !c.is_named() || c.kind().contains("comment")
+    }

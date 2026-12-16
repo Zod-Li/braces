@@ -1,0 +1,20 @@
+id: java-no-catch-throwable
+language: java
+severity: error
+message: "Disallow catching broad `Throwable` or `Error` (intercepts fatal JVM errors like `OutOfMemoryError`); catch specific exceptions"
+description: "Counterexample: `catch (Throwable t) { return fallback; }` intercepts fatal JVM errors like `OutOfMemoryError`, `StackOverflowError`, and `ThreadDeath`, leaving the process half-dead and corrupting shared state. Remedy: catch only the specific recoverable `Exception` subtypes expected from the guarded call."
+rule:
+  kind: catch_clause
+  has:
+    kind: catch_formal_parameter
+    has:
+      kind: type_identifier
+      regex: "^(Throwable|Error)$"
+      stopBy: end
+ignores:
+  - "**/test/**"
+  - "**/*Test.java"
+  - "**/*Tests.java"
+metadata:
+  origin: "braces-builtin/java-reliability"
+  risk_level: L2

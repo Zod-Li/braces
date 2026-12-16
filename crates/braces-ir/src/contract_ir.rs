@@ -47,12 +47,40 @@ impl AlgebraicType {
     }
 }
 
+/// Numeric bit-width, signedness, or decimal scale metadata for precision-loss checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "numeric_kind", rename_all = "snake_case")]
+pub enum NumericMeta {
+    IntBits { bits: u8, signed: bool },
+    ArbitraryInt,
+    FloatBits { bits: u8 },
+    DecimalScale { precision: u8, scale: u8 },
+}
+
+/// Domain refinement constraint attached to a contract field or newtype.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "refinement_kind", content = "detail", rename_all = "snake_case")]
+pub enum RefinementKind {
+    NonZero,
+    Positive,
+    NonNegative,
+    BoundedRange,
+    NonEmptyText,
+    PatternConstrained,
+    BrandedNewtype,
+    SqlCheck(String),
+}
+
 /// Normalized field inside a record/table/struct/interface declaration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ContractField {
     pub original_name: String,
     pub canonical_name: String,
     pub ty: AlgebraicType,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub numeric_meta: Option<NumericMeta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refinement: Option<RefinementKind>,
 }
 
 /// Extracted record or enum declaration used for cross-language isomorphism checking.
@@ -81,7 +109,7 @@ pub fn to_canonical_snake_case(ident: &str) -> String {
     let chars: Vec<char> = ident.trim().chars().collect();
     let mut out = String::with_capacity(chars.len() + 4);
     for (idx, &ch) in chars.iter().enumerate() {
-        if matches!(ch, '-' | '_' | ' ' | '.') {
+        if matches!(ch, '-' | '_' | '.') || ch.is_whitespace() {
             if !out.is_empty() && !out.ends_with('_') {
                 out.push('_');
             }

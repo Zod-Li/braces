@@ -1,0 +1,16 @@
+id: rs-no-expect-in-prod
+language: rust
+severity: error
+message: "Avoid `.expect(...)` in production code; propagate errors with `?` or handle them explicitly"
+description: "Counterexample: `payload.parse::<u64>().expect(\"valid id\")` aborts the worker thread or entire binary on malformed runtime input instead of returning a structured 4xx/domain error. Remedy: propagate errors with `?` (`map_err(...)`) or match explicitly so callers handle failure deterministically."
+rule:
+  pattern: $X.expect($$$ARGS)
+ignores:
+  - "**/tests/**"
+  - "**/*_test.rs"
+  - "**/*_tests.rs"
+  - "**/benches/**"
+  - "**/examples/**"
+metadata:
+  origin: "braces-builtin/rust-no-panic"
+  risk_level: L2

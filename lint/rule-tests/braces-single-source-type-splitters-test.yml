@@ -1,0 +1,23 @@
+id: braces-single-source-type-splitters
+valid:
+  - |
+    fn check_arms(raw: &str) -> usize {
+        braces_ir::split_top_level_type_union(raw).len()
+    }
+  - |
+    fn parse_generic(raw: &str) -> Option<(&str, &str)> {
+        braces_ir::split_outer_generic(raw)
+    }
+invalid:
+  - |
+    fn split_top_level_union(raw: &str) -> Vec<&str> {
+        vec![raw]
+    }
+  - |
+    fn split_generic_type(raw: &str) -> Option<(&str, &str)> {
+        None
+    }
+  - |
+    fn split_top_level_ts_op(raw: &str, _op: char) -> Vec<&str> {
+        vec![raw]
+    }

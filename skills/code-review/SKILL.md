@@ -1,19 +1,19 @@
 ---
 name: code-review
-description: 基于确定性扫描、逃生舱零容忍与 In-Toto v1.0 证明束的自动化代码审查清单。
+description: Deterministic code review checklist based on AST rule self-tests, zero-tolerance escape-hatch scans, DAG layering, contract isomorphism, and In-Toto v1.0 attestations.
 ---
 
-# Deterministic Code Review 审查协议
+# Deterministic Code Review Protocol
 
-1. **校验 AST 规则自测集、棘轮基线、DAG 分层与契约同构**：
+> Note: The zero-trust `Stop` hook and Git `pre-commit` hook automatically run `braces gate`. Run these CLI commands explicitly for SARIF export and cryptographic PR attestation.
+
+1. **Run the unified single-pass gate (rule self-tests, ratchet, DAG, contracts, Stage-3 contract lock) and export SARIF**:
    ```bash
-   braces test-rules --path .
+   braces gate --path .
    braces check --path . --sarif braces.sarif
-   braces dag --path .
-   braces contracts --path .
    ```
 
-2. **校验 Stage-3 契约未被篡改并签发 In-Toto v1.0 证明**：
+2. **Sign an In-Toto v1.0 attestation bound to the exact PR diff**:
    ```bash
    git diff > /tmp/pr.diff
    braces attest sign --diff-file /tmp/pr.diff --role verifier

@@ -1,8 +1,13 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use braces_ir::BracesManifest;
-use braces_syntax::{BracesLang, apply_fixes_to_source, fix_repository, load_rule_suite, scan_repository};
+use ast_grep_core::AstGrep;
+use braces_ir::{BracesManifest, ScanReport};
+use braces_syntax::{
+    ParsedSourceUnit, ScopedTypeEnv, SyntaxError, collect_target_files, extract_l2_rule_metadata,
+    filter_files_by_language_roots, load_rule_suite, scan_parsed_unit, sort_report,
+    verify_rule_suite,
+};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -38,6 +43,38 @@ impl Drop for TempDir {
     }
 }
 
+fn scan_repo(repo_root: &Path, manifest: &BracesManifest) -> Result<ScanReport, Box<dyn std::error::Error>> {
+    let suite = load_rule_suite(repo_root, manifest)?;
+    let raw_files = collect_target_files(repo_root, &manifest.project.ignores)?;
+    let files = filter_files_by_language_roots(raw_files, &manifest.languages)?;
+    let mut report = ScanReport {
+        scanned_files_count: u64::try_from(files.len()).unwrap_or(u64::MAX),
+        ..ScanReport::default()
+    };
+    for (abs, rel, lang) in files {
+        let source = std::fs::read_to_string(&abs)?;
+        let root = AstGrep::new(&source, lang);
+        let type_env = ScopedTypeEnv::build(lang, &root);
+        let unit = ParsedSourceUnit {
+            rel_path: &rel,
+            lang,
+            source: &source,
+            root: &root,
+            type_env: &type_env,
+        };
+        let out = scan_parsed_unit(&unit, manifest, &suite);
+        report.findings.extend(out.findings);
+        if let Some(ent) = out.entropy {
+            report.file_entropy.push(ent);
+        }
+        if let Some(assertions) = out.assertions {
+            report.test_assertions.push(assertions);
+        }
+    }
+    sort_report(&mut report);
+    Ok(report)
+}
+
 #[test]
 fn hybrid_semantic_java_bigdecimal_rule_distinguishes_float_and_string() -> TestResult {
     let tmp = TempDir::new("java-bd")?;
@@ -71,7 +108,7 @@ public class PriceCalc {
     tmp.write("src/PriceCalc.java", java_src)?;
 
     let manifest = BracesManifest::default().resolved();
-    let report = scan_repository(&tmp.path, &manifest)?;
+    let report = scan_repo(&tmp.path, &manifest)?;
     let bd_findings: Vec<_> = report
         .findings
         .iter()
@@ -97,57 +134,50 @@ public class PriceCalc {
 }
 
 #[test]
-fn python_lookahead_shift_bfill_rule_precision() -> TestResult {
-    let tmp = TempDir::new("py-lookahead")?;
-    let py_src = r"def build_features(df):
-    bad1 = df.shift(-1)
-    bad2 = df.shift(periods=-2)
-    bad3 = df.bfill()
-    good = df.shift(1)
-    return (bad1, bad2, bad3, good)
-";
-    tmp.write("src/features.py", py_src)?;
+fn python_is_literal_comparison_rule_precision() -> TestResult {
+    let tmp = TempDir::new("py-is-literal")?;
+    let py_src = r#"def check_literals(x, y):
+    bad1 = x is "abc"
+    bad2 = x is 0
+    bad3 = x is not 1.5
+    good1 = x is None
+    good2 = y is not True
+    good3 = x == "abc"
+    return (bad1, bad2, bad3, good1, good2, good3)
+"#;
+    tmp.write("src/checks.py", py_src)?;
 
     let manifest = BracesManifest::default().resolved();
-    let report = scan_repository(&tmp.path, &manifest)?;
-    let la_findings: Vec<_> = report
+    let report = scan_repo(&tmp.path, &manifest)?;
+    let findings: Vec<_> = report
         .findings
         .iter()
-        .filter(|f| f.rule_id == "py-no-lookahead-shift-bfill")
+        .filter(|f| f.rule_id == "py-no-is-literal-comparison")
         .collect();
 
     assert_eq!(
-        la_findings.len(),
+        findings.len(),
         3,
-        "expected 3 lookahead findings (lines 2, 3, 4), got: {la_findings:#?}"
+        "expected 3 literal `is` findings (lines 2, 3, 4), got: {findings:#?}"
     );
-    assert!(la_findings.iter().any(|f| f.span.start_line == 2));
-    assert!(la_findings.iter().any(|f| f.span.start_line == 3));
-    assert!(la_findings.iter().any(|f| f.span.start_line == 4));
+    assert!(findings.iter().any(|f| f.span.start_line == 2));
+    assert!(findings.iter().any(|f| f.span.start_line == 3));
+    assert!(findings.iter().any(|f| f.span.start_line == 4));
     assert!(
-        !la_findings.iter().any(|f| f.span.start_line == 5),
-        "positive df.shift(1) on line 5 must not be flagged: {la_findings:#?}"
+        !findings
+            .iter()
+            .any(|f| f.span.start_line >= 5),
+        "`is None`, `is not True`, and `==` on lines 5-7 must not be flagged: {findings:#?}"
     );
 
     Ok(())
 }
 
 #[test]
-fn apply_fixes_to_source_and_fix_repository_respect_dry_run_and_syntax() -> TestResult {
-    let tmp = TempDir::new("autofix")?;
-    let java_orig = r"import java.math.BigDecimal;
-
-public class Calc {
-  public BigDecimal build() {
-    double rate = 0.25;
-    return new BigDecimal(rate);
-  }
-}
-";
-    tmp.write("src/Calc.java", java_orig)?;
-
-    // Custom TS rule providing `fix:` for `as any` alongside builtin Java BigDecimal fix.
-    tmp.write(
+fn l2_rules_reject_declarative_fix_or_transform_and_propagate_descriptions() -> TestResult {
+    // 1. Custom L2 rule with `fix:` must fail closed during `load_rule_suite`.
+    let fix_tmp = TempDir::new("reject-fix")?;
+    fix_tmp.write(
         "lint/rules/ts-as-any-fix.yml",
         r#"id: custom-ts-no-as-any-fix
 language: typescript
@@ -158,73 +188,91 @@ rule:
 fix: ($X as unknown)
 "#,
     )?;
-    tmp.write(
+    fix_tmp.write(
         "lint/rule-tests/ts-as-any-fix-test.yml",
-        r"id: custom-ts-no-as-any-fix
-valid:
-  - 'const v = (x as unknown);'
-invalid:
-  - 'const v = x as any;'
-",
+        "id: custom-ts-no-as-any-fix\nvalid:\n  - 'const v = (x as unknown);'\ninvalid:\n  - 'const v = x as any;'\n",
     )?;
-    let ts_orig = "export function castVal(raw: number): unknown {\n  return raw as any;\n}\n";
-    tmp.write("src/cast.ts", ts_orig)?;
+    let mut manifest = BracesManifest::default();
+    manifest.rules.use_builtin_packs = false;
+    manifest.rules.dirs = vec!["lint/rules".to_owned()];
+    manifest.rules.test_dirs = vec!["lint/rule-tests".to_owned()];
+    let manifest = manifest.resolved();
 
-    let manifest = BracesManifest::default().resolved();
-    let suite = load_rule_suite(&tmp.path, &manifest)?;
+    let err_fix = load_rule_suite(&fix_tmp.path, &manifest)
+        .err()
+        .ok_or("expected load_rule_suite to reject L2 rule containing `fix:`")?;
+    assert!(
+        matches!(err_fix, SyntaxError::RuleConfig(_)),
+        "expected SyntaxError::RuleConfig for `fix:`, got: {err_fix:?}"
+    );
 
-    // 1. Direct `apply_fixes_to_source` on Java & TypeScript.
-    let (java_fixed, java_count) =
-        apply_fixes_to_source(BracesLang::Java, java_orig, &suite, "src/Calc.java")
-            .ok_or("expected Java BigDecimal fix to apply")?;
-    assert_eq!(java_count, 1);
-    assert!(java_fixed.contains("BigDecimal.valueOf(rate)"));
-    assert!(!java_fixed.contains("new BigDecimal(rate)"));
+    // 2. Custom L2 rule with `transform:` must also fail closed.
+    let tf_tmp = TempDir::new("reject-transform")?;
+    tf_tmp.write(
+        "lint/rules/ts-transform.yml",
+        r#"id: custom-ts-transform
+language: typescript
+severity: error
+message: "Disallow raw cast"
+rule:
+  pattern: $X as any
+transform:
+  Y:
+    replace:
+      source: $X
+      replace: "a"
+      by: "b"
+"#,
+    )?;
+    let err_tf = load_rule_suite(&tf_tmp.path, &manifest)
+        .err()
+        .ok_or("expected load_rule_suite to reject L2 rule containing `transform:`")?;
+    assert!(
+        matches!(err_tf, SyntaxError::RuleConfig(_)),
+        "expected SyntaxError::RuleConfig for `transform:`, got: {err_tf:?}"
+    );
 
-    let (ts_fixed, ts_count) =
-        apply_fixes_to_source(BracesLang::TypeScript, ts_orig, &suite, "src/cast.ts")
-            .ok_or("expected TS `as any` fix to apply")?;
-    assert_eq!(ts_count, 1);
-    assert!(ts_fixed.contains("(raw as unknown)"));
-    assert!(!ts_fixed.contains("as any"));
+    // 3. Valid custom rule with `description:` loads, verifies, and attaches description to findings.
+    let ok_tmp = TempDir::new("desc-ok")?;
+    let desc = "Counterexample: casting `raw as any` erases static null/type checks and lets runtime TypeError escape into callers. Remedy: narrow via type guards or `unknown`.";
+    ok_tmp.write(
+        "lint/rules/ts-desc.yml",
+        &format!(
+            r#"id: custom-ts-no-as-any
+language: typescript
+severity: error
+message: "Disallow `as any` casts"
+description: "{desc}"
+rule:
+  pattern: $X as any
+"#
+        ),
+    )?;
+    ok_tmp.write(
+        "lint/rule-tests/ts-desc-test.yml",
+        "id: custom-ts-no-as-any\nvalid:\n  - 'const v = (x as unknown);'\ninvalid:\n  - 'const v = x as any;'\n",
+    )?;
+    ok_tmp.write(
+        "src/cast.ts",
+        "export function castVal(raw: number): unknown {\n  return raw as any;\n}\n",
+    )?;
 
-    // 2. `fix_repository` with `dry_run = true` must NOT modify files on disk.
-    let dry_report = fix_repository(&tmp.path, &manifest, true)?;
-    assert_eq!(dry_report.skipped_syntax_errors, 0);
-    assert!(dry_report.replacements_applied >= 2);
-    assert_eq!(dry_report.modified_files.len(), 2);
+    let raw_yaml = std::fs::read_to_string(ok_tmp.path.join("lint/rules/ts-desc.yml"))?;
+    let meta = extract_l2_rule_metadata(&raw_yaml)?;
     assert_eq!(
-        std::fs::read_to_string(tmp.path.join("src/Calc.java"))?,
-        java_orig
-    );
-    assert_eq!(
-        std::fs::read_to_string(tmp.path.join("src/cast.ts"))?,
-        ts_orig
+        meta.descriptions.get("custom-ts-no-as-any").map(String::as_str),
+        Some(desc)
     );
 
-    // 3. `fix_repository` with `dry_run = false` persists valid fixed files and clears violations.
-    let write_report = fix_repository(&tmp.path, &manifest, false)?;
-    assert_eq!(write_report.skipped_syntax_errors, 0);
-    assert!(write_report.replacements_applied >= 2);
+    let suite = load_rule_suite(&ok_tmp.path, &manifest)?;
+    assert!(verify_rule_suite(&suite).is_ok());
+    let scan = scan_repo(&ok_tmp.path, &manifest)?;
     assert!(
-        std::fs::read_to_string(tmp.path.join("src/Calc.java"))?
-            .contains("BigDecimal.valueOf(rate)")
-    );
-    assert!(
-        std::fs::read_to_string(tmp.path.join("src/cast.ts"))?
-            .contains("(raw as unknown)")
-    );
-
-    let after_scan = scan_repository(&tmp.path, &manifest)?;
-    assert!(
-        !after_scan
-            .findings
-            .iter()
-            .any(|f| f.rule_id == "java-no-bigdecimal-float-or-double"
-                || f.rule_id == "custom-ts-no-as-any-fix"
-                || f.rule_id == "ts-no-as-any"),
-        "expected fixed repository to have 0 remaining target violations, got: {:#?}",
-        after_scan.findings
+        scan.findings.iter().any(|f| {
+            f.rule_id == "custom-ts-no-as-any" && f.description.as_deref() == Some(desc)
+        }),
+        "expected DiagnosticFinding.description to carry custom rule description, got: {:#?}",
+        scan.findings
     );
 
     Ok(())

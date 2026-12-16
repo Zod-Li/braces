@@ -1,0 +1,7 @@
+id: js-no-var
+valid:
+  - 'const items = [];'
+  - 'let count = 0;'
+invalid:
+  - 'var items = [];'
+  - 'for (var i = 0; i < 3; i++) {}'

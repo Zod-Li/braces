@@ -1,0 +1,18 @@
+id: js-no-empty-catch
+language: javascript
+severity: error
+message: "Disallow empty `catch` blocks silently swallowing exceptions; log, handle, or rethrow the error"
+description: "Counterexample: `try { await saveOrder(o); } catch (e) {}` silently discards database timeouts, validation failures, and `TypeError` bugs, reporting HTTP 200 while losing customer writes. Remedy: handle the expected error explicitly, log with correlation context, or rethrow to fail closed."
+rule:
+  kind: catch_clause
+  has:
+    field: body
+    regex: '^\{\s*(?:;\s*)*\}$'
+ignores:
+  - "**/*.test.js"
+  - "**/*.spec.js"
+  - "**/tests/**"
+  - "**/__tests__/**"
+metadata:
+  origin: "braces-builtin/js-reliability"
+  risk_level: L2

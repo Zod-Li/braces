@@ -1,0 +1,9 @@
+id: kt-no-bigdecimal-float-or-double
+valid:
+  - |
+    fun price(raw: String): BigDecimal = BigDecimal(raw)
+  - |
+    fun price(raw: Double): BigDecimal = BigDecimal.valueOf(raw)
+invalid:
+  - |
+    fun price(raw: Double): BigDecimal = BigDecimal(raw)

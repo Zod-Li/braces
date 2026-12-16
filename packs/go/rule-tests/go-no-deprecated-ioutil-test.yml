@@ -1,0 +1,11 @@
+id: go-no-deprecated-ioutil
+valid:
+  - 'import "io"'
+  - 'import "os"'
+invalid:
+  - 'import "io/ioutil"'
+  - |
+    import (
+        "fmt"
+        "io/ioutil"
+    )

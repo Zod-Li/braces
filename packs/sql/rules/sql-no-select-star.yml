@@ -1,0 +1,17 @@
+id: sql-no-select-star
+language: sql
+severity: warning
+message: "Avoid `SELECT *` in queries; list explicit column names for schema evolution safety (`COUNT(*)` is allowed)"
+description: "Counterexample: `SELECT * FROM accounts` silently pulls newly added PII/blob columns over the network and breaks positional ORM/row decoders whenever a migration adds or reorders a column. Remedy: list the exact required column names explicitly so schema evolution remains backwards-compatible."
+rule:
+  kind: all_fields
+  inside:
+    kind: select_expression
+    stopBy: end
+  not:
+    inside:
+      kind: invocation
+      stopBy: end
+metadata:
+  origin: "braces-builtin/sql-contract-stability"
+  risk_level: L3

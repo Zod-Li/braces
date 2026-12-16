@@ -24,5 +24,10 @@ serde.workspace = true
 serde-saphyr.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+toml.workspace = true
 tree-sitter.workspace = true
 tree-sitter-sequel.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile.workspace = true

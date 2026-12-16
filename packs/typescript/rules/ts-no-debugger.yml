@@ -1,0 +1,10 @@
+id: ts-no-debugger
+language: typescript
+severity: error
+message: "Disallow leaving `debugger` statements in code"
+description: "Counterexample: a committed `debugger;` pauses production inspector sessions and freezes browser tabs whenever DevTools is attached. Remedy: delete `debugger;` and use non-committed IDE/DevTools breakpoints."
+rule:
+  kind: debugger_statement
+metadata:
+  origin: "braces-builtin/ts-hygiene"
+  risk_level: L2

@@ -1,0 +1,21 @@
+id: go-no-time-equality-operator
+language: go
+severity: error
+message: "Disallow `==`/`!=` on `time.Time` values (fails across monotonic clocks and timezones); use `$A.Equal($B)`"
+description: "Counterexample: `t1 := time.Now(); t2 := t1.UTC(); t1 == t2` evaluates to `false` because `==`/`!=` compares internal `loc` pointers and monotonic clock readings instead of the instant in time. Remedy: compare instants with `t1.Equal(t2)` (or `!t1.Equal(t2)`) so timezone representation and monotonic readings never cause false inequalities."
+rule:
+  any:
+    - pattern: $A == $B
+    - pattern: $A != $B
+semantic:
+  A:
+    type_matches:
+      - time.Time
+      - "*time.Time"
+  B:
+    type_matches:
+      - time.Time
+      - "*time.Time"
+metadata:
+  origin: "braces-builtin/go-time-safety"
+  risk_level: L1

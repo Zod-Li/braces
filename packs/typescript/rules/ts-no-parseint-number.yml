@@ -1,0 +1,15 @@
+id: ts-no-parseint-number
+language: typescript
+severity: error
+message: "Disallow passing an already-typed `number` to `parseInt(...)` (scientific notation like `5e-7` silently parses as `5`); use `Math.trunc(...)`"
+description: "Counterexample: `parseInt(0.0000005)` coerces `5e-7` to `'5e-7'` first and stops parsing at `'e'`, silently returning `5` (a 10,000,000x magnitude corruption!). Remedy: keep numeric expressions as `number` and truncate explicitly with `Math.trunc(n)` or `Math.floor(n)`."
+rule:
+  pattern: parseInt($X)
+semantic:
+  X:
+    type_matches:
+      - number
+      - f64
+metadata:
+  origin: "braces-builtin/ts-semantic-numeric"
+  risk_level: L1

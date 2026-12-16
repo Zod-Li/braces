@@ -171,7 +171,7 @@ fn sample_sarif_findings() -> Vec<DiagnosticFinding> {
                 "blake3hash_alpha",
             ),
             suppression_reason: None,
-            fix_suggestion: Some("Pass explicit as_of: datetime".to_owned()),
+            description: Some("Counterexample: datetime.now() breaks deterministic replay. Remedy: pass explicit as_of: datetime.".to_owned()),
         },
         DiagnosticFinding {
             tool: "escape-hatch".to_owned(),
@@ -193,7 +193,7 @@ fn sample_sarif_findings() -> Vec<DiagnosticFinding> {
                 "blake3hash_beta",
             ),
             suppression_reason: Some("legacy interop".to_owned()),
-            fix_suggestion: None,
+            description: None,
         },
         DiagnosticFinding {
             tool: "prompt-budget".to_owned(),
@@ -215,7 +215,7 @@ fn sample_sarif_findings() -> Vec<DiagnosticFinding> {
                 "blake3hash_gamma",
             ),
             suppression_reason: None,
-            fix_suggestion: None,
+            description: None,
         },
     ]
 }
@@ -240,6 +240,9 @@ fn sarif_2_1_0_lossless_roundtrip_and_fingerprint_tag() -> TestResult {
                 is_shallow_wrapper: false,
                 has_boolean_trap: false,
             }],
+            public_functions: 1,
+            shallow_public_functions: 0,
+            is_shallow_module: false,
         }],
         test_assertions: vec![TestAssertionFileCount {
             file_path: "tests/test_pricing.py".to_owned(),
@@ -262,6 +265,18 @@ fn sarif_2_1_0_lossless_roundtrip_and_fingerprint_tag() -> TestResult {
         sarif_raw.contains("bracesStableFingerprint/v2"),
         "SARIF output must embed bracesStableFingerprint/v2"
     );
+    assert!(
+        !sarif_raw.contains("fixSuggestion"),
+        "SARIF output must not contain removed fixSuggestion property"
+    );
+    assert!(
+        sarif_raw.contains("fullDescription"),
+        "SARIF rule descriptors must include fullDescription when description is present"
+    );
+    let result_desc = sarif_json["runs"][0]["results"][0]["properties"]["description"]
+        .as_str()
+        .ok_or("expected properties.description on SARIF result")?;
+    assert!(result_desc.contains("Counterexample:"));
 
     let restored = from_sarif_json(&sarif_raw)?;
     assert_eq!(restored, findings);
@@ -282,6 +297,51 @@ fn sarif_2_1_0_lossless_roundtrip_and_fingerprint_tag() -> TestResult {
 
     // Malformed SARIF must fail cleanly.
     assert!(from_sarif_json("{not valid sarif").is_err());
+
+    Ok(())
+}
+
+#[test]
+fn rules_config_disabled_rules_and_language_toggles_roundtrip() -> TestResult {
+    let defaults = BracesManifest::parse_toml("")?;
+    assert!(defaults.rules.use_builtin_packs);
+    assert_eq!(defaults.rules.disabled_rules, Vec::<String>::new());
+
+    let raw = r#"
+schema_version = "2.0"
+
+[rules]
+use_builtin_packs = true
+disabled_rules = ["rs-no-panic-in-lib", "ts-no-console-log"]
+
+[languages.bash]
+enabled = false
+
+[languages.py]
+enabled = false
+"#;
+    let parsed = BracesManifest::parse_toml(raw)?;
+    assert!(parsed.rules.use_builtin_packs);
+    assert_eq!(
+        parsed.rules.disabled_rules,
+        vec![
+            "rs-no-panic-in-lib".to_owned(),
+            "ts-no-console-log".to_owned(),
+        ]
+    );
+    assert_eq!(parsed.languages.get("bash").map(|c| c.enabled), Some(false));
+    assert_eq!(parsed.languages.get("py").map(|c| c.enabled), Some(false));
+
+    // JSON schema exposes `disabled_rules` on `RulesConfig`.
+    let schema_str = generate_manifest_json_schema()?;
+    let schema_val: serde_json::Value = serde_json::from_str(&schema_str)?;
+    let rules_props = schema_val
+        .pointer("/$defs/RulesConfig/properties")
+        .ok_or("missing RulesConfig properties in JSON schema")?;
+    assert!(
+        rules_props.get("disabled_rules").is_some(),
+        "RulesConfig schema must include disabled_rules: {rules_props}"
+    );
 
     Ok(())
 }

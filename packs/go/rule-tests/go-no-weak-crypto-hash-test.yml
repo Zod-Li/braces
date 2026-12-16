@@ -1,0 +1,7 @@
+id: go-no-weak-crypto-hash
+valid:
+  - 'import "crypto/sha256"'
+  - 'import "crypto/hmac"'
+invalid:
+  - 'import "crypto/md5"'
+  - 'import "crypto/sha1"'

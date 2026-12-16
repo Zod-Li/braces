@@ -1,0 +1,18 @@
+id: braces-single-source-type-splitters
+language: rust
+severity: error
+message: "Do not re-implement top-level type/generic splitters (`split_top_level_union`, `split_generic_type`, `split_top_level_ts_op`, `split_ts_top_level`, `split_top_level_delim`) outside `crates/braces-ir`. Delegate to `braces_ir::{split_outer_generic, split_top_level_type_union, split_top_level_type_intersection, split_top_level_type_args}`."
+description: "Counterexample: hand-rolled `fn split_top_level_ts_op(...)` misses `=>` arrows and `fn split_top_level_delim(...)` ignores quotes, drifting from L0 type algebra. Remedy: delegate all top-level generic, union, intersection, and argument splitting to `crates/braces-ir`."
+rule:
+  kind: function_item
+  has:
+    field: name
+    regex: "^(split_top_level_union|split_generic_type|split_top_level_ts_op|split_ts_top_level|split_top_level_delim)$"
+ignores:
+  - "crates/braces-ir/**"
+  - "**/tests/**"
+  - "**/*_test.rs"
+  - "**/*_tests.rs"
+metadata:
+  origin: "braces-self-dogfood/single-source-type-algebra"
+  risk_level: L2

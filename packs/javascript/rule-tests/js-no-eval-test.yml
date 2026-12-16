@@ -1,0 +1,7 @@
+id: js-no-eval
+valid:
+  - 'const cfg = JSON.parse(raw);'
+  - 'const add = (a, b) => a + b;'
+invalid:
+  - 'const val = eval(input);'
+  - 'const fn = new Function("a", "return a");'

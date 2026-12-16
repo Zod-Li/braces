@@ -1,0 +1,21 @@
+id: braces-no-depth-blind-pipe-split
+valid:
+  - |
+    fn check_nullable(t: &str) -> bool {
+        braces_ir::split_top_level_type_union(t)
+            .into_iter()
+            .any(|arm| arm == "None")
+    }
+  - |
+    fn split_path(p: &str) -> Vec<&str> {
+        p.split('/').collect()
+    }
+invalid:
+  - |
+    fn bad_nullable(t: &str) -> bool {
+        t.split('|').any(|arm| arm.trim() == "None")
+    }
+  - |
+    fn bad_arms_str(raw: &str) -> Vec<&str> {
+        raw.split("|").collect()
+    }

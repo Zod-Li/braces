@@ -1,0 +1,20 @@
+id: java-no-system-out-err
+language: java
+severity: warning
+message: "Disallow writing directly to `System.out` or `System.err` in production code; use a logging framework (SLF4J / java.util.logging)"
+description: "Counterexample: `System.out.println(\"token=\" + tok)` acquires a global synchronized `PrintStream` lock under high concurrency, drops correlation IDs, and leaks unredacted diagnostics to stdout. Remedy: emit structured log events through SLF4J / `java.util.logging` at the appropriate level (`debug`/`info`/`warn`/`error`)."
+rule:
+  any:
+    - pattern: System.out.println($$$ARGS)
+    - pattern: System.out.print($$$ARGS)
+    - pattern: System.out.printf($$$ARGS)
+    - pattern: System.err.println($$$ARGS)
+    - pattern: System.err.print($$$ARGS)
+    - pattern: System.err.printf($$$ARGS)
+ignores:
+  - "**/test/**"
+  - "**/*Test.java"
+  - "**/*Tests.java"
+metadata:
+  origin: "braces-builtin/java-observability"
+  risk_level: L3

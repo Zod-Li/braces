@@ -1,0 +1,10 @@
+id: rs-prefer-is-empty
+language: rust
+severity: warning
+message: "Use `.is_empty()` instead of `.len() == 0` when checking for empty collections or slices"
+description: "Counterexample: `items.len() == 0` obscures emptiness intent and can trigger unnecessary length scans on custom iterators/collections where `is_empty()` is O(1) and idiomatic. Remedy: call `items.is_empty()` directly (and note `clippy::len_zero` enforces the same idiom)."
+rule:
+  pattern: $X.len() == 0
+metadata:
+  origin: "braces-builtin/rust-idiomatic"
+  risk_level: L3

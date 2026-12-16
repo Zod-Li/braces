@@ -1,0 +1,7 @@
+id: kt-no-double-bang
+valid:
+  - 'val len = name?.length ?: 0'
+  - 'val safe = requireNotNull(value) { "missing value" }'
+invalid:
+  - 'val len = name!!.length'
+  - 'val item = map[key]!!'

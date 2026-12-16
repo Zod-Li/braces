@@ -1,0 +1,17 @@
+id: js-no-console-log
+language: javascript
+severity: warning
+message: "Avoid leaving `console.log(...)` in production code; use structured logging or `console.warn`/`console.error`"
+description: "Counterexample: `console.log('user payload', req.body)` left in production handlers leaks PII/secrets to stdout, bypasses log levels/sampling, and floods container log quotas under load. Remedy: remove debug output or emit structured records via the project logger (with redaction and severity levels)."
+rule:
+  pattern: console.log($$$ARGS)
+ignores:
+  - "**/*.test.js"
+  - "**/*.spec.js"
+  - "**/tests/**"
+  - "**/__tests__/**"
+  - "**/scripts/**"
+  - "**/bin/**"
+metadata:
+  origin: "braces-builtin/js-observability"
+  risk_level: L3

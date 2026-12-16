@@ -1,0 +1,11 @@
+id: sh-no-curl-pipe-shell
+language: bash
+severity: error
+message: "Disallow piping `curl`/`wget` output directly into a shell (`| sh`); download and verify checksums before executing"
+description: "Counterexample: `curl -fsSL https://example.com/install.sh | sh` executes partial commands if the TLS stream drops mid-line (e.g., truncating `rm -rf /tmp/build` into `rm -rf /`) and bypasses integrity verification on CDN compromise. Remedy: download to a temp file, verify its pinned SHA-256 checksum, inspect or pin the release tag, then execute."
+rule:
+  kind: pipeline
+  regex: '(?s)\b(curl|wget)\b.*\|\s*(sudo\s+)?([^\s|]*/)?(sh|bash|zsh)\b'
+metadata:
+  origin: "braces-builtin/bash-supply-chain"
+  risk_level: L1

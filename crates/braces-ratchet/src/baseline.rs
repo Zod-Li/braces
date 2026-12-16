@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
@@ -24,18 +24,17 @@ pub struct FingerprintAllowance {
 
 /// Monotonic ceiling for a legacy function exceeding default entropy limits.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct FunctionCeiling {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub max_cyclomatic: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub max_cognitive: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub max_params: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub max_loc: Option<u32>,
-    #[serde(default)]
     pub allow_shallow_wrapper: bool,
-    #[serde(default)]
     pub allow_boolean_trap: bool,
 }
 
@@ -49,6 +48,8 @@ pub struct RatchetBaseline {
     pub file_loc_ceilings: BTreeMap<String, u32>,
     #[serde(default)]
     pub function_entropy_ceilings: BTreeMap<String, FunctionCeiling>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub shallow_module_allowances: BTreeSet<String>,
     #[serde(default)]
     pub test_assertion_files: BTreeMap<String, u32>,
     #[serde(default)]
@@ -62,6 +63,7 @@ impl Default for RatchetBaseline {
             fingerprints: BTreeMap::new(),
             file_loc_ceilings: BTreeMap::new(),
             function_entropy_ceilings: BTreeMap::new(),
+            shallow_module_allowances: BTreeSet::new(),
             test_assertion_files: BTreeMap::new(),
             total_test_assertions: 0,
         }
@@ -75,7 +77,7 @@ impl RatchetBaseline {
         Ok(serde_json::from_str(&raw)?)
     }
 
-    /// Writes the baseline JSON file atomically via pretty JSON formatting.
+    /// Writes the baseline JSON file atomically via sibling temp-file + rename.
     pub fn save(&self, path: &Path) -> Result<(), RatchetError> {
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
@@ -83,7 +85,19 @@ impl RatchetBaseline {
             fs::create_dir_all(parent)?;
         }
         let body = serde_json::to_string_pretty(self)?;
-        fs::write(path, format!("{body}\n"))?;
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("braces_fingerprints.json");
+        let tmp_path = path.with_file_name(format!(
+            ".{file_name}.tmp.{}.{nanos}",
+            std::process::id()
+        ));
+        fs::write(&tmp_path, format!("{body}\n"))?;
+        fs::rename(&tmp_path, path)?;
         Ok(())
     }
 

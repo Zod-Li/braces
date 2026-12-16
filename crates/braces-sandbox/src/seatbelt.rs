@@ -16,7 +16,6 @@ use crate::witness::{MerkleWitness, build_glob_set, verify_protected_unchanged};
 #[serde(rename_all = "kebab-case")]
 pub enum EnforcementBackend {
     MacOsSeatbelt,
-    LinuxLandlock,
     WorktreeWitness,
     Disabled,
 }
@@ -113,13 +112,22 @@ struct ExecCtx<'a> {
 }
 
 fn execute_with_backend(ctx: &ExecCtx<'_>) -> Result<(EnforcementBackend, std::process::Output), SandboxError> {
-    if ctx.mode == SandboxMode::Disabled {
-        let out = spawn_base_command(ctx.repo_root, ctx.role, ctx.program, ctx.args).output()?;
-        return Ok((EnforcementBackend::Disabled, out));
+    match ctx.mode {
+        SandboxMode::Disabled => {
+            let out = spawn_base_command(ctx.repo_root, ctx.role, ctx.program, ctx.args).output()?;
+            Ok((EnforcementBackend::Disabled, out))
+        }
+        SandboxMode::WorktreeWitness => {
+            let out = spawn_base_command(ctx.repo_root, ctx.role, ctx.program, ctx.args).output()?;
+            Ok((EnforcementBackend::WorktreeWitness, out))
+        }
+        SandboxMode::KernelEnforced => execute_kernel_or_witness(ctx),
     }
+}
 
+fn execute_kernel_or_witness(ctx: &ExecCtx<'_>) -> Result<(EnforcementBackend, std::process::Output), SandboxError> {
     #[cfg(target_os = "macos")]
-    if ctx.mode == SandboxMode::KernelEnforced && Path::new("/usr/bin/sandbox-exec").is_file() {
+    if Path::new("/usr/bin/sandbox-exec").is_file() {
         let profile = compile_seatbelt_profile(ctx.repo_root, ctx.policy)?;
         let mut profile_file = tempfile::NamedTempFile::new()?;
         std::io::Write::write_all(&mut profile_file, profile.as_bytes())?;

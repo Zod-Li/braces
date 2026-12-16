@@ -1,0 +1,7 @@
+id: rs-no-expect-in-prod
+valid:
+  - 'fn parse(s: &str) -> Result<i32, std::num::ParseIntError> { s.parse() }'
+  - 'fn lookup(opt: Option<i32>) -> i32 { opt.unwrap_or(0) }'
+invalid:
+  - 'fn parse(s: &str) -> i32 { s.parse().expect("valid int") }'
+  - 'fn open_cfg(p: &std::path::Path) -> String { std::fs::read_to_string(p).expect("read failed") }'

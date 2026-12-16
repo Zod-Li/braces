@@ -1,0 +1,10 @@
+id: ts-no-var
+language: typescript
+severity: error
+message: "Disallow function-scoped `var` declarations; use block-scoped `const` or `let` instead"
+description: "Counterexample: `for (var i = 0; i < 3; i++) fns.push(() => i)` captures one function-scoped `i` whose final value is `3` for every closure, and allows accidental re-declaration/hoisting bugs. Remedy: use `const` by default and block-scoped `let` when reassignment is required."
+rule:
+  kind: variable_declaration
+metadata:
+  origin: "braces-builtin/ts-modernization"
+  risk_level: L3

@@ -1,0 +1,16 @@
+id: sql-no-update-without-where
+language: sql
+severity: error
+message: "Disallow `UPDATE` statements without a `WHERE` clause; add an explicit filter predicate"
+description: "Counterexample: `UPDATE users SET role = 'admin';` overwrites every row in the table in a single transaction, causing catastrophic data corruption when a filter predicate is forgotten. Remedy: constrain every `UPDATE` with a deterministic `WHERE` clause (or explicit batch key range)."
+rule:
+  kind: statement
+  has:
+    kind: update
+  not:
+    has:
+      kind: where
+      stopBy: end
+metadata:
+  origin: "braces-builtin/sql-safety"
+  risk_level: L1

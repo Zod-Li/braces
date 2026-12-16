@@ -1,0 +1,18 @@
+id: js-no-loose-equality
+language: javascript
+severity: error
+message: "Disallow loose equality `==` / `!=` triggering implicit coercion; use strict `===` / `!==` (`== null` is allowed)"
+description: "Counterexample: `0 == ''`, `false == '0'`, and `[] == ![]` all evaluate to `true` under JavaScript abstract equality coercion, silently bypassing numeric bounds and empty-input checks. Remedy: use strict `===` / `!==` (keeping `x == null` only when intentionally matching both `null` and `undefined`)."
+rule:
+  any:
+    - pattern: $A == $B
+    - pattern: $A != $B
+  not:
+    any:
+      - pattern: $X == null
+      - pattern: null == $X
+      - pattern: $X != null
+      - pattern: null != $X
+metadata:
+  origin: "braces-builtin/js-correctness"
+  risk_level: L2

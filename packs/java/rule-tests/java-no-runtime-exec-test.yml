@@ -1,0 +1,7 @@
+id: java-no-runtime-exec
+valid:
+  - 'ProcessBuilder pb = new ProcessBuilder("git", "status");'
+  - 'Process p = new ProcessBuilder(cmdArgs).start();'
+invalid:
+  - 'Process p = Runtime.getRuntime().exec(userCmd);'
+  - 'Runtime.getRuntime().exec("sh -c " + cmd);'

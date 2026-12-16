@@ -1,0 +1,19 @@
+id: py-no-mutable-default-arg
+valid:
+  - |
+    def append_item(item: str, target: list[str] | None = None) -> list[str]:
+        items = [] if target is None else target
+        items.append(item)
+        return items
+  - |
+    def configure(flags: tuple[str, ...] = ()) -> tuple[str, ...]:
+        return flags
+invalid:
+  - |
+    def append_item(item, target=[]):
+        target.append(item)
+        return target
+  - |
+    def register(name: str, cache: dict[str, int] = {}) -> dict[str, int]:
+        cache[name] = 1
+        return cache

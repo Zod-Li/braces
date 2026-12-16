@@ -1,0 +1,18 @@
+id: rs-no-unwrap-err
+language: rust
+severity: error
+message: "Disallow `.unwrap_err()` and `.expect_err(...)` in production code; handle `Result` via pattern matching"
+description: "Counterexample: `res.unwrap_err()` panics immediately whenever `res` unexpectedly returns `Ok(...)`, crashing production error-handling paths on state-machine regressions. Remedy: destructure `Result` via `match` or `let Err(e) = res else { ... }` so both outcomes are handled explicitly."
+rule:
+  any:
+    - pattern: $X.unwrap_err()
+    - pattern: $X.expect_err($$$ARGS)
+ignores:
+  - "**/tests/**"
+  - "**/*_test.rs"
+  - "**/*_tests.rs"
+  - "**/benches/**"
+  - "**/examples/**"
+metadata:
+  origin: "braces-builtin/rust-no-panic"
+  risk_level: L2

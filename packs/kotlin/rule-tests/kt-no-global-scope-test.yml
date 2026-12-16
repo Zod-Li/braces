@@ -1,0 +1,7 @@
+id: kt-no-global-scope
+valid:
+  - 'scope.launch { syncOrders() }'
+  - 'coroutineScope { async { fetchItem() } }'
+invalid:
+  - 'GlobalScope.launch { syncOrders() }'
+  - 'GlobalScope.async(Dispatchers.IO) { fetchItem() }'

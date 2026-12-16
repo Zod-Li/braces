@@ -25,6 +25,8 @@ pub enum FindingCategory {
     ContractDrift,
     FormalViolation,
     PluginFinding,
+    ShapeViolation,
+    ToolchainGate,
 }
 
 /// Exact escape-hatch primitive detected across supported languages.
@@ -39,6 +41,7 @@ pub enum EscapeHatchKind {
     FabricatedDomainDefault,
     SignatureSniffing,
     ReflectionBypass,
+    TestPollution,
 }
 
 /// 1-based inclusive source span inside a UTF-8 source file.
@@ -64,7 +67,7 @@ pub struct DiagnosticFinding {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suppression_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fix_suggestion: Option<String>,
+    pub description: Option<String>,
 }
 
 /// Structural entropy metrics for a single production function or method.
@@ -87,6 +90,12 @@ pub struct FileEntropyReport {
     pub language: String,
     pub code_loc: u32,
     pub functions: Vec<FunctionEntropyMetric>,
+    #[serde(default)]
+    pub public_functions: u32,
+    #[serde(default)]
+    pub shallow_public_functions: u32,
+    #[serde(default)]
+    pub is_shallow_module: bool,
 }
 
 /// Assertion count recorded for a single test file to prevent test-assertion deletion.

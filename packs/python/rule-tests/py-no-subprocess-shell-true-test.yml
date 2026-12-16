@@ -1,0 +1,7 @@
+id: py-no-subprocess-shell-true
+valid:
+  - 'subprocess.run(["ls", "-la"], check=True)'
+  - 'subprocess.Popen(["git", "status"], shell=False)'
+invalid:
+  - 'subprocess.run("ls -la", shell=True)'
+  - 'subprocess.Popen(cmd, cwd="/tmp", shell=True, check=True)'

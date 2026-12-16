@@ -1,0 +1,7 @@
+id: tsx-no-debugger
+valid:
+  - 'export const App = () => <main>ok</main>;'
+  - 'const isDebug = false;'
+invalid:
+  - 'export const App = () => { debugger; return <main />; };'
+  - 'function onClick() { debugger; }'

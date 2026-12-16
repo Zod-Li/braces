@@ -1,0 +1,7 @@
+id: sql-no-delete-without-where
+valid:
+  - "DELETE FROM orders WHERE status = 'expired';"
+  - "DELETE FROM sessions WHERE expires_at < NOW();"
+invalid:
+  - 'DELETE FROM orders;'
+  - 'DELETE FROM audit_logs;'

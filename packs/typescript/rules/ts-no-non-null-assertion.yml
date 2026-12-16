@@ -1,0 +1,15 @@
+id: ts-no-non-null-assertion
+language: typescript
+severity: warning
+message: "Avoid non-null assertion suffix `!` bypassing `strictNullChecks`; use optional chaining `?.`, nullish coalescing `??`, or explicit guards"
+description: "Counterexample: `users.find(u => u.id === id)!.email` compiles under `strictNullChecks` but crashes with `TypeError: Cannot read properties of undefined` whenever the lookup misses. Remedy: narrow with `if (!user) throw new Error(...)`, optional chaining `?.`, or nullish coalescing `??`."
+rule:
+  kind: non_null_expression
+ignores:
+  - "**/*.test.ts"
+  - "**/*.spec.ts"
+  - "**/tests/**"
+  - "**/__tests__/**"
+metadata:
+  origin: "braces-builtin/ts-null-safety"
+  risk_level: L2

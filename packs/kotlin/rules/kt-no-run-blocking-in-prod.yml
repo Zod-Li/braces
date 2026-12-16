@@ -1,0 +1,17 @@
+id: kt-no-run-blocking-in-prod
+language: kotlin
+severity: warning
+message: "Avoid blocking `runBlocking(...)` calls in production code; declare callers as `suspend` functions instead"
+description: "Counterexample: calling `runBlocking { repo.fetch() }` inside a coroutine dispatcher or Netty/Ktor event loop pins the carrier thread and triggers thread-pool starvation deadlocks under load. Remedy: propagate `suspend` up the call chain or launch onto a bounded `CoroutineScope` at the true synchronous entry boundary."
+rule:
+  kind: call_expression
+  has:
+    kind: simple_identifier
+    regex: "^runBlocking$"
+ignores:
+  - "**/test/**"
+  - "**/*Test.kt"
+  - "**/*Tests.kt"
+metadata:
+  origin: "braces-builtin/kotlin-concurrency"
+  risk_level: L2

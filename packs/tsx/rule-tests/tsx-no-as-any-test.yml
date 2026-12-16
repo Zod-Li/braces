@@ -1,0 +1,7 @@
+id: tsx-no-as-any
+valid:
+  - 'export const View = ({ name }: { name: string }) => <span>{name}</span>;'
+  - 'const target = event.currentTarget as HTMLButtonElement;'
+invalid:
+  - 'const v = (props as any).secret;'
+  - 'export const Bad = () => <div data-x={(raw as any)} />;'

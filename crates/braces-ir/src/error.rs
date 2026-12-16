@@ -14,4 +14,8 @@ pub enum IrError {
     /// Invalid SARIF 2.1.0 document structure or unsupported version.
     #[error("invalid SARIF 2.1.0 payload: {0}")]
     InvalidSarif(String),
+
+    /// Semantically invalid or contradictory `braces.toml` configuration.
+    #[error("invalid manifest configuration: {0}")]
+    InvalidManifest(String),
 }

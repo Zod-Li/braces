@@ -5,8 +5,8 @@ use braces_formal::{
     WriteDiskMode, load_invariant_suite, project_machine, verify_jsonl_traces,
 };
 use braces_mutate::{
-    DiffFileHunk, collect_git_diff_hunks, parse_unified_diff, run_mutation_campaign,
-    scaffold_metamorphic_oracle, synthesize_diff_mutants,
+    DiffFileHunk, collect_git_diff_hunks, normalize_external_mutation_report, parse_unified_diff,
+    run_mutation_campaign, scaffold_metamorphic_oracle, synthesize_diff_mutants,
 };
 
 use crate::cli_args::{FormalAction, MutateAction};
@@ -21,7 +21,10 @@ pub fn cmd_mutate(action: MutateAction, repo_root: &Path, config_opt: Option<&Pa
                 Err(err) => { eprintln!("[braces mutate] {err}"); EXIT_ERROR }
             }
         }
-        MutateAction::Diff { diff_file, base } => run_mutate_diff(repo_root, config_opt, diff_file.as_deref(), base.as_deref()),
+        MutateAction::Diff { diff_file, base } => {
+            let base_opt = (!base.is_empty()).then_some(base.as_str());
+            run_mutate_diff(repo_root, config_opt, diff_file.as_deref(), base_opt)
+        }
         MutateAction::Files { files } => {
             let Ok((manifest, _)) = load_manifest_ok(repo_root, config_opt) else {
                 return EXIT_ERROR;
@@ -31,6 +34,28 @@ pub fn cmd_mutate(action: MutateAction, repo_root: &Path, config_opt: Option<&Pa
                 .map(|file_path| DiffFileHunk { file_path, added_lines: Vec::new() })
                 .collect();
             execute_mutation(repo_root, &manifest, &hunks)
+        }
+        MutateAction::ImportReport { report } => run_mutate_import(repo_root, config_opt, &report),
+    }
+}
+
+fn run_mutate_import(repo_root: &Path, config_opt: Option<&Path>, report_path: &Path) -> u8 {
+    let Ok((manifest, _)) = load_manifest_ok(repo_root, config_opt) else {
+        return EXIT_ERROR;
+    };
+    let Ok(raw) = fs::read_to_string(report_path).map_err(|e| eprintln!("[braces mutate] {e}")) else {
+        return EXIT_ERROR;
+    };
+    match normalize_external_mutation_report(&raw, manifest.mutation.min_kill_ratio) {
+        Ok(rep) => {
+            if let Ok(json) = serde_json::to_string_pretty(&rep) {
+                println!("{json}");
+            }
+            if rep.passed { EXIT_OK } else { EXIT_GATE_VIOLATION }
+        }
+        Err(err) => {
+            eprintln!("[braces mutate] {err}");
+            EXIT_ERROR
         }
     }
 }

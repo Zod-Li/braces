@@ -1,0 +1,19 @@
+id: js-no-inner-html
+language: javascript
+severity: error
+message: "Disallow writing `.innerHTML` / `.outerHTML` or calling `document.write(...)`; use `.textContent` or safe DOM APIs"
+description: "Counterexample: `el.innerHTML = userBio` executes injected `<img src=x onerror=fetch(...)>` scripts in every viewer's authenticated session, enabling account takeover via stored XSS. Remedy: assign plain text with `el.textContent`, build nodes via DOM APIs, or sanitize HTML through an audited sanitizer like DOMPurify."
+rule:
+  any:
+    - pattern: $EL.innerHTML = $VAL
+    - pattern: $EL.outerHTML = $VAL
+    - pattern: document.write($$$ARGS)
+    - pattern: document.writeln($$$ARGS)
+ignores:
+  - "**/*.test.js"
+  - "**/*.spec.js"
+  - "**/tests/**"
+  - "**/__tests__/**"
+metadata:
+  origin: "braces-builtin/js-security"
+  risk_level: L1

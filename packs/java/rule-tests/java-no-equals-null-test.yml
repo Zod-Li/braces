@@ -1,0 +1,7 @@
+id: java-no-equals-null
+valid:
+  - 'boolean isMissing = item == null;'
+  - 'boolean nonEmpty = Objects.nonNull(item);'
+invalid:
+  - 'boolean bad = item.equals(null);'
+  - 'if (req.getId().equals(null)) { return; }'

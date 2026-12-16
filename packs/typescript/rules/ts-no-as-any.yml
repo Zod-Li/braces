@@ -1,13 +1,15 @@
 id: ts-no-as-any
 language: typescript
 severity: error
-message: "禁止使用 `as any` 绕过 TypeScript 类型系统；请声明精确接口或使用类型守卫"
+message: "Disallow `as any` type assertions bypassing the TypeScript type system; declare explicit interfaces or type guards"
+description: "Counterexample: `const order = payload as any;` disables TypeScript structural checking across downstream callers so missing fields (`order.price.toFixed()`) explode only in production. Remedy: treat untrusted data as `unknown` and validate it into a typed interface via a type guard or schema parser (e.g., Zod)."
 rule:
   pattern: $X as any
 ignores:
   - "**/*.test.ts"
   - "**/*.spec.ts"
   - "**/tests/**"
+  - "**/__tests__/**"
 metadata:
   origin: "braces-builtin/type-soundness"
   risk_level: L2

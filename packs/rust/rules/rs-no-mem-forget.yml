@@ -1,0 +1,17 @@
+id: rs-no-mem-forget
+language: rust
+severity: warning
+message: "Avoid calling `mem::forget` in normal business logic; use `ManuallyDrop` or `into_raw` when transferring ownership"
+description: "Counterexample: `std::mem::forget(lock_guard)` skips `Drop` without requiring `unsafe`, permanently deadlocking mutexes, leaking file descriptors, or skipping transaction rollbacks. Remedy: allow RAII guards to drop normally, or use `ManuallyDrop<T>` strictly at documented FFI ownership transfer boundaries."
+rule:
+  any:
+    - pattern: std::mem::forget($$$ARGS)
+    - pattern: core::mem::forget($$$ARGS)
+    - pattern: mem::forget($$$ARGS)
+ignores:
+  - "**/tests/**"
+  - "**/*_test.rs"
+  - "**/*_tests.rs"
+metadata:
+  origin: "braces-builtin/rust-resource-safety"
+  risk_level: L2

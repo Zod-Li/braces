@@ -1,0 +1,7 @@
+id: kt-no-todo-call
+valid:
+  - 'throw UnsupportedOperationException("unsupported mode")'
+  - 'fun ready(): Int = 42'
+invalid:
+  - 'fun pending(): Int = TODO("implement me")'
+  - 'fun stub() { TODO() }'

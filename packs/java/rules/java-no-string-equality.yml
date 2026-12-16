@@ -1,0 +1,16 @@
+id: java-no-string-equality
+language: java
+severity: error
+message: "Disallow comparing Java string literals with `==` or `!=`; use `Objects.equals(...)` or `.equals(...)`"
+description: "Counterexample: `new String(\"PAID\") == \"PAID\"` or deserialized JSON `status == \"PAID\"` evaluates to `false` because `==` compares object identity rather than character content, causing missed state transitions. Remedy: use `Objects.equals(status, \"PAID\")` or `\"PAID\".equals(status)`, or model finite states as a Java `enum`."
+rule:
+  kind: binary_expression
+  all:
+    - has:
+        field: operator
+        regex: "^(==|!=)$"
+    - has:
+        kind: string_literal
+metadata:
+  origin: "braces-builtin/java-correctness"
+  risk_level: L2

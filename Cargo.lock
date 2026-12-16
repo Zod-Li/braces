@@ -246,6 +246,7 @@ dependencies = [
 name = "braces-cli"
 version = "1.0.0"
 dependencies = [
+ "ast-grep-core",
  "blake3",
  "braces-attest",
  "braces-db",
@@ -259,8 +260,11 @@ dependencies = [
  "braces-syntax",
  "braces-wasm-host",
  "clap",
+ "petgraph",
+ "proptest",
  "rayon",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -269,9 +273,11 @@ version = "1.0.0"
 dependencies = [
  "blake3",
  "braces-ir",
+ "proptest",
  "redb",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror",
 ]
 
@@ -293,6 +299,7 @@ name = "braces-ir"
 version = "1.0.0"
 dependencies = [
  "blake3",
+ "globset",
  "proptest",
  "schemars",
  "serde",
@@ -337,6 +344,7 @@ version = "1.0.0"
 dependencies = [
  "braces-ir",
  "globset",
+ "proptest",
  "serde",
  "serde_json",
  "thiserror",
@@ -346,11 +354,13 @@ dependencies = [
 name = "braces-sandbox"
 version = "1.0.0"
 dependencies = [
+ "ast-grep-core",
  "blake3",
  "braces-ir",
+ "braces-syntax",
  "globset",
  "ignore",
- "landlock",
+ "proptest",
  "serde",
  "serde_json",
  "tempfile",
@@ -367,8 +377,12 @@ dependencies = [
  "braces-syntax",
  "globset",
  "petgraph",
+ "proptest",
+ "serde_json",
  "sqlparser",
+ "tempfile",
  "thiserror",
+ "toml",
 ]
 
 [[package]]
@@ -382,12 +396,15 @@ dependencies = [
  "braces-ir",
  "globset",
  "ignore",
+ "proptest",
  "rayon",
  "regex",
  "serde",
  "serde-saphyr",
  "serde_json",
+ "tempfile",
  "thiserror",
+ "toml",
  "tree-sitter",
  "tree-sitter-sequel",
 ]
@@ -618,26 +635,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "enumflags2"
-version = "0.7.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1027f7680c853e056ebcec683615fb6fbbc07dbaa13b4d5d9442b146ded4ecef"
-dependencies = [
- "enumflags2_derive",
-]
-
-[[package]]
-name = "enumflags2_derive"
-version = "0.7.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67c78a4d8fdf9953a5c9d458f9efe940fd97a0cab0941c075a813ac594733827"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -791,17 +788,6 @@ name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
-
-[[package]]
-name = "landlock"
-version = "0.4.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "03795bb5dba9d001e861618f7301289e3ad0bb146d0a8192ff5fd8b06d069087"
-dependencies = [
- "enumflags2",
- "libc",
- "thiserror",
-]
 
 [[package]]
 name = "leb128fmt"

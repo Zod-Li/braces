@@ -1,0 +1,7 @@
+id: go-no-shell-command-exec
+valid:
+  - 'cmd := exec.Command("git", "status", "--porcelain")'
+  - 'cmd := exec.CommandContext(ctx, "ls", "-la", dir)'
+invalid:
+  - 'cmd := exec.Command("sh", "-c", userCmd)'
+  - 'cmd := exec.CommandContext(ctx, "/bin/bash", "-c", script)'

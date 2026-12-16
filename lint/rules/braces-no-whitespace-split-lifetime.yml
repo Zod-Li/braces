@@ -1,0 +1,24 @@
+id: braces-no-whitespace-split-lifetime
+language: rust
+severity: error
+message: "Do not strip Rust lifetimes via `.split_once(char::is_whitespace)` / `.split_once(' ')`; lifetimes require no trailing space before punctuation (`&'a[u8]`, `&'a(A, B)`). Delegate to `braces_ir::peel_type_modifiers`."
+description: "Counterexample: `if s.starts_with('\\'') { s.split_once(char::is_whitespace) }` fails on valid space-less Rust lifetimes such as `&'a[u8]`, `&'a(i32, i32)`, and `&'a&'b T`. Remedy: delegate type modifier and lifetime peeling to `braces_ir::peel_type_modifiers`."
+rule:
+  any:
+    - pattern: $S.split_once(char::is_whitespace)
+    - pattern: $S.split_once(' ')
+  inside:
+    kind: function_item
+    has:
+      any:
+        - pattern: $X.starts_with('\'')
+        - pattern: $X.strip_prefix('\'')
+      stopBy: end
+    stopBy: end
+ignores:
+  - "**/tests/**"
+  - "**/*_test.rs"
+  - "**/*_tests.rs"
+metadata:
+  origin: "braces-self-dogfood/single-source-type-peeler"
+  risk_level: L2

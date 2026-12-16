@@ -1,6 +1,0 @@
-id: java-no-ambient-clock
-valid:
-  - 'Instant now = clock.instant();'
-invalid:
-  - 'Instant now = Instant.now();'
-  - 'long ts = System.currentTimeMillis();'

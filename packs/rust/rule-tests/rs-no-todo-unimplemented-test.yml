@@ -1,0 +1,8 @@
+id: rs-no-todo-unimplemented
+valid:
+  - |
+    fn handle() -> Result<(), &'static str> { Err("unsupported operation") }
+  - 'fn ready(x: i32) -> i32 { x * 2 }'
+invalid:
+  - 'fn handle() -> i32 { todo!("implement later") }'
+  - 'fn fallback() { unimplemented!() }'

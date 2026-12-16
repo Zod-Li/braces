@@ -1,0 +1,7 @@
+id: py-no-yaml-unsafe-load
+valid:
+  - 'cfg = yaml.safe_load(raw)'
+  - 'cfg = yaml.load(raw, Loader=yaml.SafeLoader)'
+invalid:
+  - 'cfg = yaml.load(raw)'
+  - 'cfg = yaml.unsafe_load(raw)'

@@ -1,0 +1,16 @@
+id: sql-no-delete-without-where
+language: sql
+severity: error
+message: "Disallow `DELETE` statements without a `WHERE` clause; use `TRUNCATE` if intentionally clearing a table"
+description: "Counterexample: `DELETE FROM orders;` wipes every row in the production table and bloats WAL/undo logs when a migration or cleanup script accidentally omits its predicate. Remedy: add an explicit `WHERE` filter targeting the intended key set, or use `TRUNCATE TABLE` only when a full table wipe is explicitly reviewed."
+rule:
+  kind: statement
+  has:
+    kind: delete
+  not:
+    has:
+      kind: where
+      stopBy: end
+metadata:
+  origin: "braces-builtin/sql-safety"
+  risk_level: L1

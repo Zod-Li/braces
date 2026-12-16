@@ -1,0 +1,19 @@
+id: java-no-typed-string-equality
+valid:
+  - |
+    class OrderCheck {
+      boolean same(String a, String b) { return java.util.Objects.equals(a, b); }
+    }
+  - |
+    class IntCheck {
+      boolean same(int a, int b) { return a == b; }
+    }
+invalid:
+  - |
+    class OrderCheck {
+      boolean same(String a, String b) { return a == b; }
+    }
+  - |
+    class OrderDiff {
+      boolean diff(String a, String b) { return a != b; }
+    }

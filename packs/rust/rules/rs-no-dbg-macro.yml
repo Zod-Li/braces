@@ -1,0 +1,16 @@
+id: rs-no-dbg-macro
+language: rust
+severity: warning
+message: "Avoid leaving `dbg!(...)` debug macros in production code; use structured logging or remove them"
+description: "Counterexample: `let x = dbg!(secret_token);` prints sensitive payloads and file/line noise unconditionally to `stderr` even in `--release` builds, polluting CLI stdout/stderr protocols and leaking secrets. Remedy: remove `dbg!(...)` and emit structured events via `tracing::debug!` / `log::debug!` with explicit field filtering."
+rule:
+  pattern: dbg!($$$ARGS)
+ignores:
+  - "**/tests/**"
+  - "**/*_test.rs"
+  - "**/*_tests.rs"
+  - "**/benches/**"
+  - "**/examples/**"
+metadata:
+  origin: "braces-builtin/rust-hygiene"
+  risk_level: L3

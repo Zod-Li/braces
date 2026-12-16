@@ -93,10 +93,10 @@ fn check_initial_state(
         match first.get(&var.name) {
             Some(actual) if *actual == var.init => {}
             Some(actual) => violations.push(format!(
-                "step 0 初始状态漂移: 变量 `{}` 期望 {}, 实际 {actual}",
+                "step 0 initial state drift: variable `{}` expected {}, got {actual}",
                 var.name, var.init
             )),
-            None => violations.push(format!("step 0 缺少声明变量 `{}`", var.name)),
+            None => violations.push(format!("step 0 missing declared variable `{}`", var.name)),
         }
     }
 }
@@ -112,10 +112,10 @@ fn check_invariants_at_step(
         match eval_bool_expr(&expr, state) {
             Ok(true) => {}
             Ok(false) => violations.push(format!(
-                "step {step_idx} 违反形式化不变量 `{}` ({})",
+                "step {step_idx} violates formal invariant `{}` ({})",
                 rule.id, rule.expr
             )),
-            Err(err) => violations.push(format!("step {step_idx} 不变量 `{}` 求值失败: {err}", rule.id)),
+            Err(err) => violations.push(format!("step {step_idx} failed to evaluate invariant `{}`: {err}", rule.id)),
         }
     }
     Ok(())
@@ -141,7 +141,7 @@ fn check_transition_step(
         }
     }
     violations.push(format!(
-        "step {} -> {step_idx} 不符合任何合法状态机迁移动作（refinement mismatch）",
+        "step {} -> {step_idx} does not match any valid state machine transition (refinement mismatch)",
         step_idx - 1
     ));
     Ok(())

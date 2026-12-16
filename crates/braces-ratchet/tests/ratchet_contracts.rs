@@ -61,7 +61,7 @@ fn make_finding(
         },
         fingerprint: StableFingerprint::compute(tool, rule_id, symbol_qualname, ast_hash),
         suppression_reason: suppression_reason.map(str::to_owned),
-        fix_suggestion: None,
+        description: None,
     }
 }
 
@@ -99,6 +99,9 @@ fn baseline_save_and_load_roundtrip() -> TestResult {
                 is_shallow_wrapper: false,
                 has_boolean_trap: false,
             }],
+            public_functions: 1,
+            shallow_public_functions: 0,
+            is_shallow_module: false,
         }],
         test_assertions: vec![TestAssertionFileCount {
             file_path: "tests/test_risk.py".to_owned(),
@@ -163,6 +166,9 @@ fn relocation_invariant_preserves_identity_across_file_split() -> TestResult {
                 is_shallow_wrapper: false,
                 has_boolean_trap: false,
             }],
+            public_functions: 1,
+            shallow_public_functions: 0,
+            is_shallow_module: false,
         }],
         test_assertions: vec![TestAssertionFileCount {
             file_path: "tests/test_monolith.py".to_owned(),
@@ -193,6 +199,9 @@ fn relocation_invariant_preserves_identity_across_file_split() -> TestResult {
                 language: "python".to_owned(),
                 code_loc: 20,
                 functions: Vec::new(),
+                public_functions: 0,
+                shallow_public_functions: 0,
+                is_shallow_module: false,
             },
             FileEntropyReport {
                 file_path: "split_a.py".to_owned(),
@@ -208,6 +217,9 @@ fn relocation_invariant_preserves_identity_across_file_split() -> TestResult {
                     is_shallow_wrapper: false,
                     has_boolean_trap: false,
                 }],
+                public_functions: 1,
+                shallow_public_functions: 0,
+                is_shallow_module: false,
             },
         ],
         test_assertions: vec![TestAssertionFileCount {
@@ -608,6 +620,9 @@ fn entropy_regressions_detect_file_loc_and_function_complexity() -> TestResult {
                 is_shallow_wrapper: false,
                 has_boolean_trap: false,
             }],
+            public_functions: 1,
+            shallow_public_functions: 0,
+            is_shallow_module: false,
         }],
         test_assertions: Vec::new(),
         scanned_files_count: 1,
@@ -634,6 +649,9 @@ fn entropy_regressions_detect_file_loc_and_function_complexity() -> TestResult {
                 is_shallow_wrapper: false,
                 has_boolean_trap: false,
             }],
+            public_functions: 1,
+            shallow_public_functions: 0,
+            is_shallow_module: false,
         }],
         test_assertions: Vec::new(),
         scanned_files_count: 1,

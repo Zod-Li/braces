@@ -1,0 +1,7 @@
+id: js-no-inner-html
+valid:
+  - 'el.textContent = userText;'
+  - 'const node = document.createElement("span");'
+invalid:
+  - 'el.innerHTML = userHtml;'
+  - 'document.write("<p>" + msg + "</p>");'

@@ -1,0 +1,7 @@
+id: js-no-console-log
+valid:
+  - 'logger.info("ready");'
+  - 'console.error("fatal", err);'
+invalid:
+  - 'console.log("debug", obj);'
+  - 'console.log(42);'

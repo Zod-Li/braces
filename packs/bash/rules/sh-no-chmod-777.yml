@@ -1,0 +1,15 @@
+id: sh-no-chmod-777
+language: bash
+severity: error
+message: "Disallow `chmod 777` granting world-writable/executable permissions; use least-privilege modes (`755`/`644`/`600`)"
+description: "Counterexample: `chmod 777 ~/.ssh/id_ed25519` or `chmod 777 /var/app/run.sh` lets any local unprivileged user overwrite executed scripts or steal secrets (SSH also refuses to load 0777 keys). Remedy: assign the minimum required mode for the file's role (`600` for secrets, `644` for configs, `755` for shared executables)."
+rule:
+  kind: command
+  all:
+    - has:
+        field: name
+        regex: "^chmod$"
+    - regex: '(^|\s)0?777(\s|$)'
+metadata:
+  origin: "braces-builtin/bash-security"
+  risk_level: L1

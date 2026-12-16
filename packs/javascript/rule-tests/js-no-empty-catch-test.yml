@@ -1,0 +1,7 @@
+id: js-no-empty-catch
+valid:
+  - 'try { run(); } catch (err) { logger.error(err); }'
+  - 'try { run(); } catch { return null; }'
+invalid:
+  - 'try { run(); } catch (err) {}'
+  - 'try { run(); } catch {}'

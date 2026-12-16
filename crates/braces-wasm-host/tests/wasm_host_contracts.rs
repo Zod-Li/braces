@@ -80,13 +80,13 @@ fn wasm_plugin_terminates_infinite_loop_deterministically_on_fuel_exhaustion() -
 #[test]
 fn ci_pipeline_generator_supports_all_three_providers() {
     let gh = generate_ci_pipeline(CiProvider::GithubActions);
-    assert!(gh.contains("braces") && gh.contains("jobs:"));
+    assert!(gh.contains("braces gate --path . --toolchain") && gh.contains("jobs:"));
 
     let gl = generate_ci_pipeline(CiProvider::GitlabCi);
-    assert!(gl.contains("braces") && gl.contains("script:"));
+    assert!(gl.contains("braces gate --path . --toolchain") && gl.contains("script:"));
 
     let mq = generate_ci_pipeline(CiProvider::LocalMergeQueue);
-    assert!(mq.contains("braces"));
+    assert!(mq.contains("braces gate --path . --toolchain"));
 }
 
 #[test]

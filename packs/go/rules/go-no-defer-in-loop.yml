@@ -1,0 +1,14 @@
+id: go-no-defer-in-loop
+language: go
+severity: warning
+message: "Avoid `defer` directly inside a loop body (delays cleanup until function return); extract a helper function or close explicitly per iteration"
+description: "Counterexample: `for _, p := range files { f, _ := os.Open(p); defer f.Close() }` keeps every file descriptor open until the enclosing function returns, crashing batch jobs with `EMFILE: too many open files`. Remedy: extract the loop body into a helper function where `defer` runs per iteration, or close explicitly before the next iteration."
+rule:
+  kind: defer_statement
+  inside:
+    kind: for_statement
+    stopBy:
+      kind: func_literal
+metadata:
+  origin: "braces-builtin/go-resource-safety"
+  risk_level: L2

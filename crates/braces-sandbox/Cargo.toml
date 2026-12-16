@@ -8,8 +8,10 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+ast-grep-core.workspace = true
 blake3.workspace = true
 braces-ir = { path = "../braces-ir" }
+braces-syntax = { path = "../braces-syntax" }
 globset.workspace = true
 ignore.workspace = true
 serde.workspace = true
@@ -17,8 +19,6 @@ serde_json.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 
-[target.'cfg(target_os = "linux")'.dependencies]
-landlock.workspace = true
-
 [dev-dependencies]
+proptest.workspace = true
 tempfile.workspace = true

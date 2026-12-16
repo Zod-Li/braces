@@ -1,0 +1,25 @@
+id: rs-no-float-equality
+language: rust
+severity: warning
+message: "Avoid exact `==`/`!=` comparison on binary `f32`/`f64` floats; compare within an explicit tolerance or use `Decimal`/integer units"
+description: "Counterexample: `(0.1_f64 + 0.2_f64) == 0.3_f64` evaluates to `false` (and `f64::NAN == f64::NAN` is always `false`), breaking price-level matching and state-machine termination guards. Remedy: compare within a domain epsilon (`(a - b).abs() <= eps`) or represent exact values using integer ticks / `rust_decimal::Decimal`."
+rule:
+  any:
+    - pattern: $A == $B
+    - pattern: $A != $B
+semantic:
+  A:
+    type_matches:
+      - f64
+      - f32
+  B:
+    type_matches:
+      - f64
+      - f32
+ignores:
+  - "**/tests/**"
+  - "**/*_test.rs"
+  - "**/*_tests.rs"
+metadata:
+  origin: "braces-builtin/rust-numeric"
+  risk_level: L2

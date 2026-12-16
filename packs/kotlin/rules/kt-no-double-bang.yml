@@ -1,0 +1,14 @@
+id: kt-no-double-bang
+language: kotlin
+severity: warning
+message: "Avoid non-null assertion `!!` that can throw `NullPointerException`; use `?.`, `?:`, or `requireNotNull(...)`"
+description: "Counterexample: `user.email!!` throws an uncontextualized `NullPointerException` at runtime when an optional upstream field is absent, defeating Kotlin's compile-time null-safety guarantees. Remedy: handle absence explicitly with `?: return`, `?.let { ... }`, or `requireNotNull(user.email) { \"missing email for user ${user.id}\" }`."
+rule:
+  pattern: $X!!
+ignores:
+  - "**/test/**"
+  - "**/*Test.kt"
+  - "**/*Tests.kt"
+metadata:
+  origin: "braces-builtin/kotlin-null-safety"
+  risk_level: L2

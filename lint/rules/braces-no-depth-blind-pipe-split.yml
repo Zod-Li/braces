@@ -1,0 +1,16 @@
+id: braces-no-depth-blind-pipe-split
+language: rust
+severity: error
+message: "Do not split type union expressions with depth-blind `.split('|')` or `.split(\"|\")`; nested generic unions (`dict[str, int | None | str]`, `Record<string, string | null | number>`) corrupt top-level arm parsing. Delegate to `braces_ir::split_top_level_type_union`."
+description: "Counterexample: `t.split('|').any(|arm| arm == \"None\")` or `t.split(\"|\")` falsely marks `dict[str, int | None | str]` as nullable. Remedy: call `braces_ir::split_top_level_type_union` for depth- and quote-aware top-level union splitting."
+rule:
+  any:
+    - pattern: $EXPR.split('|')
+    - pattern: $EXPR.split("|")
+ignores:
+  - "**/tests/**"
+  - "**/*_test.rs"
+  - "**/*_tests.rs"
+metadata:
+  origin: "braces-self-dogfood/single-source-type-algebra"
+  risk_level: L2

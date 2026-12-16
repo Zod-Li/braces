@@ -1,110 +1,93 @@
+use std::collections::BTreeMap;
+
 use ast_grep_core::tree_sitter::StrDoc;
 use ast_grep_core::{AstGrep, Node};
-use braces_ir::{AlgebraicDeclaration, ContractField, to_canonical_snake_case};
+use braces_ir::{AlgebraicDeclaration, ContractField, NewtypeFacts, to_canonical_snake_case};
 use braces_syntax::BracesLang;
-use sqlparser::ast::{ColumnOption, Statement};
-use sqlparser::dialect::PostgreSqlDialect;
-use sqlparser::parser::Parser;
 
-use crate::type_norm::{normalize_sql_type, normalize_type_str};
+use crate::jvm_decl::{collect_java_decl, collect_kotlin_decl};
+use crate::newtype_extract::{collect_lang_newtypes, unwrap_newtype_with_map};
+use crate::py_decl::{
+    detect_python_ast_refinement, extract_py_plain_string_raw, merge_refinement_priority,
+};
+use crate::sql_decl::extract_sql_declarations_with_errors;
+use crate::ts_decl::collect_ts_file_decls;
+use crate::type_norm::{NormalizedFieldType, normalize_type_rich};
+use crate::wire_attrs::{
+    apply_serde_rename_all, extract_python_field_alias, extract_rust_serde_attr_value,
+    go_json_or_field_name, is_python_field_excluded, rust_field_is_serde_skipped,
+};
 
-/// Extracts record and enum declarations from source text in any supported contract language.
+/// Extracts record/enum declarations, fail-closed parse errors, and per-file [`NewtypeFacts`].
 #[must_use]
-pub fn extract_declarations(
+pub fn extract_declarations_and_newtypes(
     rel_path: &str,
     lang: BracesLang,
     source: &str,
     root: &AstGrep<StrDoc<BracesLang>>,
-) -> Vec<AlgebraicDeclaration> {
+) -> (Vec<AlgebraicDeclaration>, Vec<String>, BTreeMap<String, NewtypeFacts>) {
     if lang == BracesLang::Sql {
-        return extract_sql_declarations(rel_path, source);
+        let (decls, errs) = extract_sql_declarations_with_errors(rel_path, source);
+        return (decls, errs, BTreeMap::new());
     }
+    let newtypes = collect_lang_newtypes(lang, root);
     let mut out = Vec::new();
-    for node in root.root().dfs() {
-        match lang {
-            BracesLang::Rust => collect_rust_decl(rel_path, &node, &mut out),
-            BracesLang::Java => collect_java_decl(rel_path, &node, &mut out),
-            BracesLang::Python => collect_python_decl(rel_path, &node, &mut out),
-            BracesLang::Go => collect_go_decl(rel_path, &node, &mut out),
-            BracesLang::TypeScript | BracesLang::Tsx => collect_ts_decl(rel_path, &node, &mut out),
-            _ => {}
-        }
+    if matches!(lang, BracesLang::TypeScript | BracesLang::Tsx) {
+        let _ = collect_ts_file_decls(rel_path, &root.root(), &newtypes, &mut out);
+        return (out, Vec::new(), newtypes);
     }
-    out
+    for node in root.root().dfs() {
+        dispatch_lang_decl(rel_path, lang, &node, &newtypes, &mut out);
+    }
+    (out, Vec::new(), newtypes)
 }
 
-fn extract_sql_declarations(rel_path: &str, source: &str) -> Vec<AlgebraicDeclaration> {
-    let dialect = PostgreSqlDialect {};
-    let Ok(stmts) = Parser::parse_sql(&dialect, source) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for stmt in stmts {
-        if let Statement::CreateTable(ct) = stmt {
-            let table_name = ct
-                .name
-                .0
-                .last()
-                .map_or_else(|| ct.name.to_string(), ToString::to_string)
-                .trim_matches('"')
-                .to_string();
-            let fields = ct
-                .columns
-                .iter()
-                .map(|col| {
-                    let not_null = col.options.iter().any(|opt| {
-                        matches!(
-                            opt.option,
-                            ColumnOption::NotNull | ColumnOption::PrimaryKey(_)
-                        )
-                    });
-                    let orig = col.name.value.clone();
-                    ContractField {
-                        canonical_name: to_canonical_snake_case(&orig),
-                        ty: normalize_sql_type(&col.data_type, not_null, &orig),
-                        original_name: orig,
-                    }
-                })
-                .collect();
-            out.push(AlgebraicDeclaration::Record {
-                name: table_name,
-                lang: "sql".to_string(),
-                file_path: rel_path.to_string(),
-                line: 1,
-                fields,
-            });
-        }
+fn dispatch_lang_decl(
+    rel_path: &str,
+    lang: BracesLang,
+    node: &Node<'_, StrDoc<BracesLang>>,
+    newtypes: &BTreeMap<String, NewtypeFacts>,
+    out: &mut Vec<AlgebraicDeclaration>,
+) {
+    match lang {
+        BracesLang::Rust => collect_rust_decl(rel_path, node, newtypes, out),
+        BracesLang::Java => collect_java_decl(rel_path, node, newtypes, out),
+        BracesLang::Kotlin => collect_kotlin_decl(rel_path, node, newtypes, out),
+        BracesLang::Python => collect_python_decl(rel_path, node, newtypes, out),
+        BracesLang::Go => collect_go_decl(rel_path, node, newtypes, out),
+        _ => {}
     }
-    out
 }
 
 fn collect_rust_decl(
     rel_path: &str,
     node: &Node<'_, StrDoc<BracesLang>>,
+    newtypes: &BTreeMap<String, NewtypeFacts>,
     out: &mut Vec<AlgebraicDeclaration>,
 ) {
     match node.kind().as_ref() {
         "struct_item" => {
             if let Some(name) = node.field("name").map(|n| n.text().trim().to_string()) {
-                let fields = extract_rust_struct_fields(node);
-                out.push(AlgebraicDeclaration::Record {
-                    name,
-                    lang: "rust".to_string(),
-                    file_path: rel_path.to_string(),
-                    line: node_line(node),
-                    fields,
-                });
+                let fields = extract_rust_struct_fields(node, newtypes);
+                if !fields.is_empty() {
+                    out.push(AlgebraicDeclaration::Record {
+                        name,
+                        lang: "rust".to_string(),
+                        file_path: rel_path.to_string(),
+                        line: node_line(node),
+                        fields,
+                    });
+                }
             }
         }
         "enum_item" => {
             if let Some(name) = node.field("name").map(|n| n.text().trim().to_string()) {
-                let variants = extract_rust_enum_variants(node);
                 out.push(AlgebraicDeclaration::Enum {
                     name,
                     lang: "rust".to_string(),
                     file_path: rel_path.to_string(),
                     line: node_line(node),
-                    variants,
+                    variants: extract_rust_enum_variants(node),
                 });
             }
         }
@@ -112,21 +95,25 @@ fn collect_rust_decl(
     }
 }
 
-fn extract_rust_struct_fields(node: &Node<'_, StrDoc<BracesLang>>) -> Vec<ContractField> {
+fn extract_rust_struct_fields(
+    node: &Node<'_, StrDoc<BracesLang>>,
+    newtypes: &BTreeMap<String, NewtypeFacts>,
+) -> Vec<ContractField> {
     let Some(body) = node.field("body") else {
         return Vec::new();
     };
+    let rename_all = extract_rust_serde_attr_value(node, "rename_all");
     let mut fields = Vec::new();
-    for child in body.children() {
-        if child.kind() == "field_declaration"
-            && let (Some(n), Some(t)) = (child.field("name"), child.field("type"))
-        {
-            let orig = n.text().trim().to_string();
-            fields.push(ContractField {
-                canonical_name: to_canonical_snake_case(&orig),
-                ty: normalize_type_str("rust", &t.text(), &orig),
-                original_name: orig,
-            });
+    for child in body.children().filter(|c| c.kind() == "field_declaration") {
+        if rust_field_is_serde_skipped(&child) {
+            continue;
+        }
+        if let (Some(n), Some(t)) = (child.field("name"), child.field("type")) {
+            let ident = n.text().trim().to_string();
+            let wire_name = extract_rust_serde_attr_value(&child, "rename")
+                .unwrap_or_else(|| apply_serde_rename_all(&ident, rename_all.as_deref()));
+            let norm = resolve_newtype_norm("rust", t.text().trim(), &wire_name, newtypes);
+            fields.push(field_from_norm(wire_name, norm));
         }
     }
     fields
@@ -136,199 +123,97 @@ fn extract_rust_enum_variants(node: &Node<'_, StrDoc<BracesLang>>) -> Vec<String
     let Some(body) = node.field("body") else {
         return Vec::new();
     };
+    let rename_all = extract_rust_serde_attr_value(node, "rename_all");
     body.children()
-        .filter(|c| c.kind() == "enum_variant")
-        .filter_map(|v| v.field("name").map(|n| n.text().trim().to_string()))
-        .collect()
-}
-
-fn collect_java_decl(
-    rel_path: &str,
-    node: &Node<'_, StrDoc<BracesLang>>,
-    out: &mut Vec<AlgebraicDeclaration>,
-) {
-    match node.kind().as_ref() {
-        "record_declaration" => {
-            if let Some(name) = node.field("name").map(|n| n.text().trim().to_string()) {
-                let fields = extract_java_record_fields(node);
-                out.push(AlgebraicDeclaration::Record {
-                    name,
-                    lang: "java".to_string(),
-                    file_path: rel_path.to_string(),
-                    line: node_line(node),
-                    fields,
-                });
-            }
-        }
-        "class_declaration" => {
-            if let Some(name) = node.field("name").map(|n| n.text().trim().to_string()) {
-                let fields = extract_java_class_fields(node);
-                out.push(AlgebraicDeclaration::Record {
-                    name,
-                    lang: "java".to_string(),
-                    file_path: rel_path.to_string(),
-                    line: node_line(node),
-                    fields,
-                });
-            }
-        }
-        "enum_declaration" => {
-            if let Some(name) = node.field("name").map(|n| n.text().trim().to_string()) {
-                let variants = extract_java_enum_variants(node);
-                out.push(AlgebraicDeclaration::Enum {
-                    name,
-                    lang: "java".to_string(),
-                    file_path: rel_path.to_string(),
-                    line: node_line(node),
-                    variants,
-                });
-            }
-        }
-        _ => {}
-    }
-}
-
-fn extract_java_record_fields(node: &Node<'_, StrDoc<BracesLang>>) -> Vec<ContractField> {
-    let Some(params) = node.field("parameters") else {
-        return Vec::new();
-    };
-    let mut fields = Vec::new();
-    for child in params.children() {
-        if child.kind() == "formal_parameter"
-            && let (Some(n), Some(t)) = (child.field("name"), child.field("type"))
-        {
-            let orig = n.text().trim().to_string();
-            let nullable = child.text().contains("@Nullable");
-            let ty_str = if nullable {
-                format!("{}?", t.text().trim())
-            } else {
-                t.text().trim().to_string()
-            };
-            fields.push(ContractField {
-                canonical_name: to_canonical_snake_case(&orig),
-                ty: normalize_type_str("java", &ty_str, &orig),
-                original_name: orig,
-            });
-        }
-    }
-    fields
-}
-
-fn extract_java_class_fields(node: &Node<'_, StrDoc<BracesLang>>) -> Vec<ContractField> {
-    let Some(body) = node.field("body") else {
-        return Vec::new();
-    };
-    let mut fields = Vec::new();
-    for child in body.children() {
-        if child.kind() == "field_declaration"
-            && let Some(t) = child.field("type")
-        {
-            append_java_field_declarators(&child, &t.text(), &mut fields);
-        }
-    }
-    fields
-}
-
-fn append_java_field_declarators(
-    field_node: &Node<'_, StrDoc<BracesLang>>,
-    raw_ty: &str,
-    fields: &mut Vec<ContractField>,
-) {
-    let nullable = field_node.text().contains("@Nullable");
-    let ty_str = if nullable {
-        format!("{}?", raw_ty.trim())
-    } else {
-        raw_ty.trim().to_string()
-    };
-    for decl in field_node.children().filter(|c| c.kind() == "variable_declarator") {
-        if let Some(n) = decl.field("name") {
-            let orig = n.text().trim().to_string();
-            fields.push(ContractField {
-                canonical_name: to_canonical_snake_case(&orig),
-                ty: normalize_type_str("java", &ty_str, &orig),
-                original_name: orig,
-            });
-        }
-    }
-}
-
-fn extract_java_enum_variants(node: &Node<'_, StrDoc<BracesLang>>) -> Vec<String> {
-    let Some(body) = node.field("body") else {
-        return Vec::new();
-    };
-    body.children()
-        .filter(|c| c.kind() == "enum_constant")
-        .filter_map(|c| c.field("name").map(|n| n.text().trim().to_string()))
+        .filter(|c| c.kind() == "enum_variant" && !rust_field_is_serde_skipped(c))
+        .filter_map(|v| {
+            let ident = v.field("name")?.text().trim().to_string();
+            let wire_name = extract_rust_serde_attr_value(&v, "rename")
+                .unwrap_or_else(|| apply_serde_rename_all(&ident, rename_all.as_deref()));
+            Some(wire_name)
+        })
         .collect()
 }
 
 fn collect_python_decl(
     rel_path: &str,
     node: &Node<'_, StrDoc<BracesLang>>,
+    newtypes: &BTreeMap<String, NewtypeFacts>,
     out: &mut Vec<AlgebraicDeclaration>,
 ) {
     if node.kind() != "class_definition" {
         return;
     }
-    let Some(name) = node.field("name").map(|n| n.text().trim().to_string()) else {
+    let (Some(name), Some(body)) = (
+        node.field("name").map(|n| n.text().trim().to_string()),
+        node.field("body"),
+    ) else {
         return;
     };
-    let is_enum = node
-        .field("superclasses")
-        .is_some_and(|s| s.text().contains("Enum"));
-    let Some(body) = node.field("body") else {
-        return;
-    };
+    let is_enum = node.field("superclasses").is_some_and(|s| s.text().contains("Enum"));
     if is_enum {
-        let variants = extract_python_enum_variants(&body);
         out.push(AlgebraicDeclaration::Enum {
             name,
             lang: "python".to_string(),
             file_path: rel_path.to_string(),
             line: node_line(node),
-            variants,
+            variants: extract_python_enum_variants(&body),
         });
     } else {
-        let fields = extract_python_class_fields(&body);
         out.push(AlgebraicDeclaration::Record {
             name,
             lang: "python".to_string(),
             file_path: rel_path.to_string(),
             line: node_line(node),
-            fields,
+            fields: extract_python_class_fields(&body, newtypes),
         });
     }
 }
 
 fn extract_python_enum_variants(body: &Node<'_, StrDoc<BracesLang>>) -> Vec<String> {
     let mut variants = Vec::new();
-    for stmt in body.children() {
-        if stmt.kind() == "expression_statement"
-            && let Some(assign) = stmt.children().find(|c| c.kind() == "assignment")
+    for stmt in body.children().filter(|s| s.kind() == "expression_statement") {
+        if let Some(assign) = stmt.children().find(|c| c.kind() == "assignment")
             && let Some(left) = assign.field("left")
         {
             let name = left.text().trim().to_string();
-            if !name.starts_with('_') {
-                variants.push(name);
+            if name.starts_with('_') {
+                continue;
             }
+            let wire = assign
+                .field("right")
+                .and_then(|rhs| extract_py_enum_string_literal(&rhs));
+            variants.push(wire.unwrap_or(name));
         }
     }
     variants
 }
 
-fn extract_python_class_fields(body: &Node<'_, StrDoc<BracesLang>>) -> Vec<ContractField> {
+fn extract_py_enum_string_literal(node: &Node<'_, StrDoc<BracesLang>>) -> Option<String> {
+    extract_py_plain_string_raw(node)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn extract_python_class_fields(
+    body: &Node<'_, StrDoc<BracesLang>>,
+    newtypes: &BTreeMap<String, NewtypeFacts>,
+) -> Vec<ContractField> {
     let mut fields = Vec::new();
-    for stmt in body.children() {
-        if stmt.kind() == "expression_statement"
-            && let Some(assign) = stmt.children().find(|c| c.kind() == "assignment")
+    for stmt in body.children().filter(|s| s.kind() == "expression_statement") {
+        if let Some(assign) = stmt.children().find(|c| c.kind() == "assignment")
             && let (Some(left), Some(ty)) = (assign.field("left"), assign.field("type"))
         {
-            let orig = left.text().trim().to_string();
-            fields.push(ContractField {
-                canonical_name: to_canonical_snake_case(&orig),
-                ty: normalize_type_str("python", &ty.text(), &orig),
-                original_name: orig,
-            });
+            let raw_ty = ty.text();
+            if raw_ty.trim().starts_with("ClassVar[") || is_python_field_excluded(&assign) {
+                continue;
+            }
+            let ident = left.text().trim().to_string();
+            let wire_name = extract_python_field_alias(&assign).unwrap_or(ident);
+            let mut norm = resolve_newtype_norm("python", raw_ty.trim(), &wire_name, newtypes);
+            let ast_ref = detect_python_ast_refinement(&ty, assign.field("right").as_ref());
+            norm.refinement = merge_refinement_priority(norm.refinement, ast_ref);
+            fields.push(field_from_norm(wire_name, norm));
         }
     }
     fields
@@ -337,15 +222,16 @@ fn extract_python_class_fields(body: &Node<'_, StrDoc<BracesLang>>) -> Vec<Contr
 fn collect_go_decl(
     rel_path: &str,
     node: &Node<'_, StrDoc<BracesLang>>,
+    newtypes: &BTreeMap<String, NewtypeFacts>,
     out: &mut Vec<AlgebraicDeclaration>,
 ) {
     if node.kind() != "type_spec" {
         return;
     }
-    let Some(name) = node.field("name").map(|n| n.text().trim().to_string()) else {
-        return;
-    };
-    let Some(ty) = node.field("type") else {
+    let (Some(name), Some(ty)) = (
+        node.field("name").map(|n| n.text().trim().to_string()),
+        node.field("type"),
+    ) else {
         return;
     };
     if ty.kind() != "struct_type" {
@@ -356,13 +242,20 @@ fn collect_go_decl(
     };
     let mut fields = Vec::new();
     for decl in list.children().filter(|c| c.kind() == "field_declaration") {
-        if let (Some(n), Some(ft)) = (decl.field("name"), decl.field("type")) {
-            let orig = go_json_or_field_name(&decl, &n.text());
-            fields.push(ContractField {
-                canonical_name: to_canonical_snake_case(&orig),
-                ty: normalize_type_str("go", &ft.text(), &orig),
-                original_name: orig,
-            });
+        let Some(ft) = decl.field("type") else {
+            continue;
+        };
+        let ft_txt = ft.text();
+        let names = collect_go_field_identifiers(&decl);
+        for field_ident in names {
+            if !field_ident.chars().next().is_some_and(char::is_uppercase) {
+                continue;
+            }
+            let Some(wire_name) = go_json_or_field_name(&decl, &field_ident) else {
+                continue;
+            };
+            let norm = resolve_newtype_norm("go", ft_txt.trim(), &wire_name, newtypes);
+            fields.push(field_from_norm(wire_name, norm));
         }
     }
     out.push(AlgebraicDeclaration::Record {
@@ -374,142 +267,44 @@ fn collect_go_decl(
     });
 }
 
-fn go_json_or_field_name(decl: &Node<'_, StrDoc<BracesLang>>, fallback: &str) -> String {
-    if let Some(tag) = decl.field("tag") {
-        let raw = tag.text();
-        if let Some((_, after)) = raw.split_once("json:\"") {
-            let name = after.split([',', '"']).next().unwrap_or_default().trim();
-            if !name.is_empty() && name != "-" {
-                return name.to_string();
-            }
-        }
-    }
-    fallback.trim().to_string()
-}
-
-fn collect_ts_decl(
-    rel_path: &str,
-    node: &Node<'_, StrDoc<BracesLang>>,
-    out: &mut Vec<AlgebraicDeclaration>,
-) {
-    match node.kind().as_ref() {
-        "interface_declaration" => {
-            if let (Some(n), Some(body)) = (node.field("name"), node.field("body")) {
-                out.push(AlgebraicDeclaration::Record {
-                    name: n.text().trim().to_string(),
-                    lang: "typescript".to_string(),
-                    file_path: rel_path.to_string(),
-                    line: node_line(node),
-                    fields: extract_ts_object_fields(&body),
-                });
-            }
-        }
-        "type_alias_declaration" => collect_ts_type_alias(rel_path, node, out),
-        "enum_declaration" => collect_ts_enum(rel_path, node, out),
-        _ => {}
-    }
-}
-
-fn collect_ts_type_alias(
-    rel_path: &str,
-    node: &Node<'_, StrDoc<BracesLang>>,
-    out: &mut Vec<AlgebraicDeclaration>,
-) {
-    let Some(name) = node.field("name").map(|n| n.text().trim().to_string()) else {
-        return;
-    };
-    let Some(val) = node.field("value") else {
-        return;
-    };
-    if val.kind() == "object_type" {
-        out.push(AlgebraicDeclaration::Record {
-            name,
-            lang: "typescript".to_string(),
-            file_path: rel_path.to_string(),
-            line: node_line(node),
-            fields: extract_ts_object_fields(&val),
-        });
-    } else if val.kind() == "union_type" {
-        let variants = extract_ts_string_union(&val);
-        if !variants.is_empty() {
-            out.push(AlgebraicDeclaration::Enum {
-                name,
-                lang: "typescript".to_string(),
-                file_path: rel_path.to_string(),
-                line: node_line(node),
-                variants,
-            });
-        }
-    }
-}
-
-fn collect_ts_enum(
-    rel_path: &str,
-    node: &Node<'_, StrDoc<BracesLang>>,
-    out: &mut Vec<AlgebraicDeclaration>,
-) {
-    let Some(name) = node.field("name").map(|n| n.text().trim().to_string()) else {
-        return;
-    };
-    let Some(body) = node.field("body") else {
-        return;
-    };
-    let variants = body
+fn collect_go_field_identifiers(decl: &Node<'_, StrDoc<BracesLang>>) -> Vec<String> {
+    let mut names: Vec<String> = decl
         .children()
-        .filter(|c| matches!(c.kind().as_ref(), "enum_assignment" | "property_identifier"))
-        .map(|c| {
-            c.field("name")
-                .map_or_else(|| c.text().trim().to_string(), |n| n.text().trim().to_string())
-        })
+        .filter(|c| c.kind() == "field_identifier")
+        .map(|c| c.text().trim().to_string())
+        .filter(|s| !s.is_empty())
         .collect();
-    out.push(AlgebraicDeclaration::Enum {
-        name,
-        lang: "typescript".to_string(),
-        file_path: rel_path.to_string(),
-        line: node_line(node),
-        variants,
-    });
-}
-
-fn extract_ts_object_fields(body: &Node<'_, StrDoc<BracesLang>>) -> Vec<ContractField> {
-    let mut fields = Vec::new();
-    for prop in body.children().filter(|c| c.kind() == "property_signature") {
-        let Some(n) = prop.field("name") else {
-            continue;
-        };
-        let Some(ty) = prop.field("type") else {
-            continue;
-        };
-        let orig = n.text().trim().to_string();
-        let optional_q = prop.children().any(|c| c.text() == "?");
-        let raw_ty = ty.text().trim().trim_start_matches(':').trim().to_string();
-        let eff_ty = if optional_q && !raw_ty.ends_with('?') {
-            format!("{raw_ty}?")
-        } else {
-            raw_ty
-        };
-        fields.push(ContractField {
-            canonical_name: to_canonical_snake_case(&orig),
-            ty: normalize_type_str("typescript", &eff_ty, &orig),
-            original_name: orig,
-        });
-    }
-    fields
-}
-
-fn extract_ts_string_union(union_node: &Node<'_, StrDoc<BracesLang>>) -> Vec<String> {
-    let mut variants = Vec::new();
-    for node in union_node.dfs() {
-        if node.kind() == "string" {
-            let clean = node.text().trim().trim_matches(['"', '\'']).to_string();
-            if !clean.is_empty() {
-                variants.push(clean);
-            }
+    if names.is_empty()
+        && let Some(n) = decl.field("name")
+    {
+        let fallback = n.text().trim().to_string();
+        if !fallback.is_empty() {
+            names.push(fallback);
         }
     }
-    variants
+    names
 }
 
-fn node_line(node: &Node<'_, StrDoc<BracesLang>>) -> u32 {
+pub(crate) fn resolve_newtype_norm(
+    lang: &str,
+    raw_ty: &str,
+    field_name: &str,
+    newtypes: &BTreeMap<String, NewtypeFacts>,
+) -> NormalizedFieldType {
+    let norm = normalize_type_rich(lang, raw_ty, field_name);
+    unwrap_newtype_with_map(lang, field_name, norm, newtypes)
+}
+
+pub(crate) fn field_from_norm(orig: String, norm: NormalizedFieldType) -> ContractField {
+    ContractField {
+        canonical_name: to_canonical_snake_case(&orig),
+        ty: norm.ty,
+        original_name: orig,
+        numeric_meta: norm.numeric_meta,
+        refinement: norm.refinement,
+    }
+}
+
+pub(crate) fn node_line(node: &Node<'_, StrDoc<BracesLang>>) -> u32 {
     u32::try_from(node.start_pos().line() + 1).unwrap_or(u32::MAX)
 }

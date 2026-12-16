@@ -1,0 +1,18 @@
+id: ts-no-loose-equality
+language: typescript
+severity: error
+message: "Disallow loose equality `==` / `!=` triggering implicit coercion; use strict `===` / `!==` (`== null` is allowed)"
+description: "Counterexample: `'' == 0` and `'0' == false` evaluate to `true` under JS/TS abstract equality coercion, silently passing invalid form values or zero-balance checks. Remedy: use strict `===` / `!==` (keeping `x == null` only for deliberate nullish checks)."
+rule:
+  any:
+    - pattern: $A == $B
+    - pattern: $A != $B
+  not:
+    any:
+      - pattern: $X == null
+      - pattern: null == $X
+      - pattern: $X != null
+      - pattern: null != $X
+metadata:
+  origin: "braces-builtin/ts-correctness"
+  risk_level: L2

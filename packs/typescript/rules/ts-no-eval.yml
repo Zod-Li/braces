@@ -1,0 +1,17 @@
+id: ts-no-eval
+language: typescript
+severity: error
+message: "Disallow dynamic code execution via `eval(...)` or `new Function(...)` due to XSS and code injection risks"
+description: "Counterexample: `eval(formula)` or `new Function(body)()` bypasses Content-Security-Policy and executes arbitrary attacker JavaScript if any part of the string derives from external input. Remedy: replace with `JSON.parse`, a static lookup map, or a safe expression parser."
+rule:
+  any:
+    - pattern: eval($$$ARGS)
+    - pattern: new Function($$$ARGS)
+ignores:
+  - "**/*.test.ts"
+  - "**/*.spec.ts"
+  - "**/tests/**"
+  - "**/__tests__/**"
+metadata:
+  origin: "braces-builtin/ts-security"
+  risk_level: L1

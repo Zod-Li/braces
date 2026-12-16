@@ -1,0 +1,16 @@
+id: py-no-naive-utcnow
+language: python
+severity: warning
+message: "Avoid deprecated naive `datetime.utcnow()` / `datetime.utcfromtimestamp(...)`; use timezone-aware `datetime.now(timezone.utc)`"
+description: "Counterexample: `datetime.utcnow()` returns a timezone-naive object that raises `TypeError` when compared with aware datetimes, shifts silently by local offset on `.timestamp()`, and is deprecated in Python 3.12+. Remedy: import `timezone` from `datetime` and call `datetime.now(timezone.utc)` or `datetime.fromtimestamp(ts, tz=timezone.utc)`."
+rule:
+  any:
+    - pattern: datetime.utcnow()
+    - pattern: datetime.utcfromtimestamp($TS)
+ignores:
+  - "**/tests/**"
+  - "**/test_*.py"
+  - "**/*_test.py"
+metadata:
+  origin: "braces-builtin/python-time-safety"
+  risk_level: L3

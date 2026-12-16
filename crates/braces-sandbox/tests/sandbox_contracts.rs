@@ -2,8 +2,8 @@ use std::io::Cursor;
 
 use braces_ir::{BracesManifest, SandboxMode, SandboxRole};
 use braces_sandbox::{
-    EnforcementBackend, HookOutcome, HookPhase, McpToolBackend, MerkleWitness, SandboxError,
-    SyncWriteMode, builtin_mcp_tools, compile_seatbelt_profile, evaluate_hook_event,
+    EnforcementBackend, HookEvalContext, HookOutcome, HookPhase, McpToolBackend, MerkleWitness,
+    SandboxError, SyncWriteMode, builtin_mcp_tools, compile_seatbelt_profile, evaluate_hook_event,
     run_in_sandbox, serve_mcp_stdio, sync_agent_configs, verify_protected_unchanged,
 };
 
@@ -203,51 +203,58 @@ agents = ["claude-code", "antigravity", "cursor", "codex", "opencode"]
 
 #[test]
 fn hooks_evaluate_blocks_no_verify_and_cross_role_reads_and_asks_on_manifest() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
     let manifest = BracesManifest::default().resolved();
 
-    let no_verify = evaluate_hook_event(
-        &manifest,
-        HookPhase::PreTool,
-        "claude-code",
-        Some(SandboxRole::Worker),
-        r#"{"tool":"Bash","command":"git commit --no-verify -m wip"}"#,
-    )?;
+    let no_verify = evaluate_hook_event(&HookEvalContext {
+        repo_root: root,
+        manifest: &manifest,
+        phase: HookPhase::PreTool,
+        agent: "claude-code",
+        role_opt: Some(SandboxRole::Worker),
+        payload_json: r#"{"tool":"Bash","command":"git commit --no-verify -m wip"}"#,
+    })?;
     assert_eq!(no_verify.outcome, HookOutcome::Block);
 
-    let read_tests = evaluate_hook_event(
-        &manifest,
-        HookPhase::PreTool,
-        "claude-code",
-        Some(SandboxRole::Worker),
-        r#"{"tool":"Read","file_path":"tests/foo.py"}"#,
-    )?;
+    let read_tests = evaluate_hook_event(&HookEvalContext {
+        repo_root: root,
+        manifest: &manifest,
+        phase: HookPhase::PreTool,
+        agent: "claude-code",
+        role_opt: Some(SandboxRole::Worker),
+        payload_json: r#"{"tool":"Read","file_path":"tests/foo.py"}"#,
+    })?;
     assert_eq!(read_tests.outcome, HookOutcome::Block);
 
-    let edit_manifest_worker = evaluate_hook_event(
-        &manifest,
-        HookPhase::PreTool,
-        "claude-code",
-        Some(SandboxRole::Worker),
-        r#"{"tool":"Edit","file_path":"braces.toml"}"#,
-    )?;
+    let edit_manifest_worker = evaluate_hook_event(&HookEvalContext {
+        repo_root: root,
+        manifest: &manifest,
+        phase: HookPhase::PreTool,
+        agent: "claude-code",
+        role_opt: Some(SandboxRole::Worker),
+        payload_json: r#"{"tool":"Edit","file_path":"braces.toml"}"#,
+    })?;
     assert_eq!(edit_manifest_worker.outcome, HookOutcome::Block);
 
-    let edit_manifest_ask = evaluate_hook_event(
-        &manifest,
-        HookPhase::PreTool,
-        "claude-code",
-        None,
-        r#"{"tool":"Edit","file_path":"braces.toml"}"#,
-    )?;
+    let edit_manifest_ask = evaluate_hook_event(&HookEvalContext {
+        repo_root: root,
+        manifest: &manifest,
+        phase: HookPhase::PreTool,
+        agent: "claude-code",
+        role_opt: None,
+        payload_json: r#"{"tool":"Edit","file_path":"braces.toml"}"#,
+    })?;
     assert_eq!(edit_manifest_ask.outcome, HookOutcome::ForceAsk);
 
-    let normal_src = evaluate_hook_event(
-        &manifest,
-        HookPhase::PreTool,
-        "claude-code",
-        Some(SandboxRole::Worker),
-        r#"{"tool":"Edit","file_path":"src/domain/order.py"}"#,
-    )?;
+    let normal_src = evaluate_hook_event(&HookEvalContext {
+        repo_root: root,
+        manifest: &manifest,
+        phase: HookPhase::PreTool,
+        agent: "claude-code",
+        role_opt: Some(SandboxRole::Worker),
+        payload_json: r#"{"tool":"Edit","file_path":"src/domain/order.py"}"#,
+    })?;
     assert_eq!(normal_src.outcome, HookOutcome::Allow);
 
     Ok(())
@@ -256,7 +263,8 @@ fn hooks_evaluate_blocks_no_verify_and_cross_role_reads_and_asks_on_manifest() -
 #[test]
 fn mcp_stdio_handles_initialize_ping_tools_list_and_call() -> TestResult {
     let tools = builtin_mcp_tools();
-    assert_eq!(tools.len(), 5);
+    assert_eq!(tools.len(), 6);
+    assert!(tools.iter().any(|tool| tool.name == "braces_gate"));
 
     let input = concat!(
         r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
@@ -291,7 +299,7 @@ fn mcp_stdio_handles_initialize_ping_tools_list_and_call() -> TestResult {
         .and_then(|res| res.get("tools"))
         .and_then(serde_json::Value::as_array)
         .ok_or("missing result.tools in tools/list response")?;
-    assert_eq!(listed.len(), 5);
+    assert_eq!(listed.len(), 6);
 
     let r4: serde_json::Value = serde_json::from_str(lines[3])?;
     assert_eq!(r4.get("id").and_then(serde_json::Value::as_i64), Some(4));

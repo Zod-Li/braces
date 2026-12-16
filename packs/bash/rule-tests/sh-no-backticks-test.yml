@@ -1,0 +1,7 @@
+id: sh-no-backticks
+valid:
+  - 'now="$(date -u +%Y-%m-%d)"'
+  - 'root="$(cd "$(dirname "$0")" && pwd)"'
+invalid:
+  - 'now=`date -u +%Y-%m-%d`'
+  - 'files=`ls -1`'

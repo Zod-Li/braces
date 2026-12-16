@@ -60,7 +60,6 @@ blake3 = "1.8.9"
 clap = { version = "4.6", features = ["derive"] }
 globset = "0.4"
 ignore = "0.4"
-landlock = "0.4.8"
 petgraph = "0.8"
 proptest = "1.12"
 rayon = "1.12"

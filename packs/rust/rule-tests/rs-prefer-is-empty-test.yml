@@ -1,0 +1,7 @@
+id: rs-prefer-is-empty
+valid:
+  - 'fn empty(items: &[i32]) -> bool { items.is_empty() }'
+  - 'fn has_two(items: &[i32]) -> bool { items.len() == 2 }'
+invalid:
+  - 'fn empty(items: &[i32]) -> bool { items.len() == 0 }'
+  - 'fn check(s: &str) -> bool { if s.len() == 0 { return true; } false }'

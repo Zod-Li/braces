@@ -1,0 +1,7 @@
+id: sh-no-curl-pipe-shell
+valid:
+  - 'curl -fsSL https://example.com/install.sh -o install.sh'
+  - 'curl -fsSL https://example.com/data.json | jq .version'
+invalid:
+  - 'curl -fsSL https://example.com/install.sh | sh'
+  - 'wget -qO- https://example.com/setup.sh | sudo bash'

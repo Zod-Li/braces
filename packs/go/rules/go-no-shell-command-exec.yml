@@ -1,0 +1,17 @@
+id: go-no-shell-command-exec
+language: go
+severity: error
+message: "Disallow invoking shells via `exec.Command(\"sh\"|\"bash\", \"-c\", ...)`; pass the executable and argument list directly"
+description: "Counterexample: `exec.Command(\"sh\", \"-c\", \"git log \" + ref)` executes attacker-supplied shell payloads when `ref` contains `$(id)` or `; rm -rf /`. Remedy: invoke the binary directly with discrete arguments (`exec.Command(\"git\", \"log\", ref)`) so no shell interprets metacharacters."
+rule:
+  any:
+    - pattern: exec.Command($SH, "-c", $$$ARGS)
+    - pattern: exec.CommandContext($CTX, $SH, "-c", $$$ARGS)
+constraints:
+  SH:
+    regex: '^"(sh|bash|/bin/sh|/bin/bash)"$'
+ignores:
+  - "**/*_test.go"
+metadata:
+  origin: "braces-builtin/go-security"
+  risk_level: L1

@@ -1,0 +1,16 @@
+id: kt-no-println-in-prod
+language: kotlin
+severity: warning
+message: "Avoid `println(...)` / `print(...)` in production code; use a structured logger instead"
+description: "Counterexample: `println(\"order=$order\")` writes unstructured text directly to stdout without log levels, MDC trace IDs, or PII scrubbing, degrading observability in JVM services. Remedy: replace with a structured logger (`logger.info { ... }` via SLF4J / kotlin-logging) or remove stray debug output."
+rule:
+  any:
+    - pattern: println($$$ARGS)
+    - pattern: print($$$ARGS)
+ignores:
+  - "**/test/**"
+  - "**/*Test.kt"
+  - "**/*Tests.kt"
+metadata:
+  origin: "braces-builtin/kotlin-observability"
+  risk_level: L3

@@ -1,5 +1,0 @@
-id: go-no-host-exec
-valid:
-  - 'import "net/http"'
-invalid:
-  - 'import "os/exec"'

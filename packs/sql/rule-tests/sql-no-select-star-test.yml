@@ -1,0 +1,7 @@
+id: sql-no-select-star
+valid:
+  - 'SELECT id, symbol, qty FROM orders;'
+  - 'SELECT COUNT(*) FROM orders;'
+invalid:
+  - 'SELECT * FROM orders;'
+  - 'SELECT o.* FROM orders o WHERE o.id = 1;'

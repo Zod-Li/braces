@@ -1,0 +1,12 @@
+id: py-no-float-decimal
+valid:
+  - |
+    def make_price(raw: str) -> Decimal:
+        return Decimal(raw)
+  - |
+    def make_price(raw: float) -> Decimal:
+        return Decimal(str(raw))
+invalid:
+  - |
+    def make_price(raw: float) -> Decimal:
+        return Decimal(raw)

@@ -1,0 +1,7 @@
+id: go-no-errors-new-sprintf
+valid:
+  - 'return fmt.Errorf("invalid order id %q: %w", id, err)'
+  - 'return errors.New("empty request")'
+invalid:
+  - 'return errors.New(fmt.Sprintf("invalid order id %q", id))'
+  - 'err := errors.New(fmt.Sprintf("port %d unavailable", port))'

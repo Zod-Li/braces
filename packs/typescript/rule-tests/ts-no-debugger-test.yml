@@ -1,0 +1,7 @@
+id: ts-no-debugger
+valid:
+  - 'const debugMode = false;'
+  - 'console.error("fatal error");'
+invalid:
+  - 'function check() { debugger; return true; }'
+  - 'if (failed) { debugger; }'

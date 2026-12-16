@@ -1,0 +1,12 @@
+id: go-no-errors-new-sprintf
+language: go
+severity: warning
+message: "Avoid `errors.New(fmt.Sprintf(...))`; use `fmt.Errorf(...)` directly (supports `%w` wrapping)"
+description: "Counterexample: `errors.New(fmt.Sprintf(\"load %s: %v\", path, err))` allocates twice and erases the wrapped error chain so `errors.Is(e, os.ErrNotExist)` and `errors.As` silently return `false`. Remedy: use `fmt.Errorf(\"load %s: %w\", path, err)` to preserve error wrapping and unwrapping semantics."
+rule:
+  pattern:
+    context: "func _() { _ = errors.New(fmt.Sprintf($$$ARGS)) }"
+    selector: call_expression
+metadata:
+  origin: "braces-builtin/go-idiomatic"
+  risk_level: L3

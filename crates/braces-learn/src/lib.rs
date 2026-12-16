@@ -2,6 +2,7 @@
 
 pub mod backtest;
 pub mod error;
+mod semantic_synth;
 pub mod synthesizer;
 
 pub use backtest::{CorpusBacktestReport, WriteRuleMode, backtest_and_persist_rule};

@@ -38,7 +38,7 @@ pub fn evaluate_release_window(
             allowed: true,
             active_freeze: None,
             override_verified: false,
-            reason: format!("UTC {hour_utc:02}:00 不在变更冻结窗口内，允许放行"),
+            reason: format!("UTC {hour_utc:02}:00 is outside release freeze windows; release allowed"),
         });
     };
 
@@ -49,7 +49,7 @@ pub fn evaluate_release_window(
                 active_freeze: Some(win.name.clone()),
                 override_verified: true,
                 reason: format!(
-                    "处于冻结窗口 `{}`，已校验 L1 人类审批回执 `{}` 豁免放行",
+                    "inside freeze window `{}`; verified L1 human override receipt `{}`",
                     win.name,
                     receipt_path.display()
                 ),
@@ -60,7 +60,7 @@ pub fn evaluate_release_window(
             active_freeze: Some(win.name.clone()),
             override_verified: false,
             reason: format!(
-                "处于冻结窗口 `{}` 且审批回执 `{}` 校验失败，拒绝放行",
+                "inside freeze window `{}` and override receipt `{}` failed verification; release blocked",
                 win.name,
                 receipt_path.display()
             ),
@@ -72,7 +72,7 @@ pub fn evaluate_release_window(
         active_freeze: Some(win.name.clone()),
         override_verified: false,
         reason: format!(
-            "UTC {hour_utc:02}:00 命中变更冻结窗口 `{}`（{}），需人类 L1 豁免回执",
+            "UTC {hour_utc:02}:00 falls inside release freeze window `{}` ({}); L1 human override receipt required",
             win.name, win.reason
         ),
     })

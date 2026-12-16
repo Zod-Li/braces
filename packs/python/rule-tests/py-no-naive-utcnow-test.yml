@@ -1,0 +1,7 @@
+id: py-no-naive-utcnow
+valid:
+  - 'now = datetime.now(timezone.utc)'
+  - 'dt = datetime.fromtimestamp(ts, tz=timezone.utc)'
+invalid:
+  - 'now = datetime.utcnow()'
+  - 'dt = datetime.utcfromtimestamp(ts)'

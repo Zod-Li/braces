@@ -1,0 +1,7 @@
+id: ts-no-non-null-assertion
+valid:
+  - 'const id = user?.id ?? "anonymous";'
+  - 'if (!item) throw new Error("missing"); const x = item.name;'
+invalid:
+  - 'const id = user!.id;'
+  - 'const first = list.find(Boolean)!;'

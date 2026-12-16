@@ -1,19 +1,22 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::str::FromStr;
 
 use ast_grep_core::AstGrep;
+use ast_grep_core::tree_sitter::StrDoc;
 use braces_ir::{
-    BracesManifest, DiagnosticFinding, FileEntropyReport, FindingCategory, ScanReport, Severity,
-    SourceSpan, StableFingerprint, TestAssertionFileCount,
+    BracesManifest, DiagnosticFinding, FileEntropyReport, FindingCategory, LanguagePackConfig,
+    ScanReport, Severity, SourceSpan, StableFingerprint, TestAssertionFileCount,
 };
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use ignore::WalkBuilder;
-use rayon::prelude::*;
 
 use crate::entropy::analyze_file_entropy;
 use crate::escape_hatches::{count_test_assertions, is_test_path, scan_escape_hatches};
-use crate::rules::{LoadedRuleSuite, load_rule_suite, scan_file_rules};
+use crate::rules::{LoadedRuleSuite, scan_file_rules};
+use crate::semantic_rules::ScopedTypeEnv;
+use crate::shape::scan_codebase_shape_with_env;
 use crate::{BracesLang, SyntaxError};
 
 /// Per-file syntactic scan output returned before cross-file semantic aggregation.
@@ -23,65 +26,64 @@ pub struct FileScanOutput {
     pub assertions: Option<TestAssertionFileCount>,
 }
 
-/// Scans an entire repository deterministically using AST rules, escape-hatch detectors, and entropy metrics.
-pub fn scan_repository(
-    repo_root: &Path,
-    manifest: &BracesManifest,
-) -> Result<ScanReport, SyntaxError> {
-    let started = Instant::now();
-    let suite = load_rule_suite(repo_root, manifest)?;
-    let files = collect_target_files(repo_root, &manifest.project.ignores)?;
-
-    let per_file: Vec<Result<FileScanOutput, SyntaxError>> = files
-        .par_iter()
-        .map(|(abs, rel, lang)| {
-            let source = fs::read_to_string(abs)?;
-            Ok(scan_source_unit(rel, *lang, &source, manifest, &suite))
-        })
-        .collect();
-
-    let mut report = ScanReport {
-        scanned_files_count: u64::try_from(files.len()).unwrap_or(u64::MAX),
-        ..ScanReport::default()
-    };
-    for item in per_file {
-        let out = item?;
-        report.findings.extend(out.findings);
-        if let Some(ent) = out.entropy {
-            report.file_entropy.push(ent);
-        }
-        if let Some(cnt) = out.assertions {
-            report.test_assertions.push(cnt);
-        }
-    }
-    report.findings.extend(check_prompt_budgets(repo_root, manifest)?);
-    sort_report(&mut report);
-    report.duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    Ok(report)
+/// Borrowed parsed source context passed into [`scan_parsed_unit`].
+pub struct ParsedSourceUnit<'a> {
+    pub rel_path: &'a str,
+    pub lang: BracesLang,
+    pub source: &'a str,
+    pub root: &'a AstGrep<StrDoc<BracesLang>>,
+    pub type_env: &'a ScopedTypeEnv,
 }
 
-/// Runs single-file AST rules, escape-hatch detection, entropy, and assertion counting on `source`.
+/// Runs single-file AST rules, escape hatches, codebase shape, entropy, and assertion counting on a pre-parsed AST.
 #[must_use]
-pub fn scan_source_unit(
-    rel_path: &str,
-    lang: BracesLang,
-    source: &str,
+pub fn scan_parsed_unit(
+    unit: &ParsedSourceUnit<'_>,
     manifest: &BracesManifest,
     suite: &LoadedRuleSuite,
 ) -> FileScanOutput {
-    let root = AstGrep::new(source, lang);
-    let mut findings = scan_file_rules(rel_path, lang, &root, suite);
-    findings.extend(scan_escape_hatches(
-        rel_path,
-        lang,
-        &root,
+    let mut findings = scan_file_rules(unit.rel_path, unit.lang, unit.root, unit.type_env, suite);
+    let escapes = scan_escape_hatches(
+        unit.rel_path,
+        unit.lang,
+        unit.root,
         &manifest.ratchet.escape_hatches,
+        Some(unit.type_env),
+    );
+    let covered_as_any: Vec<SourceSpan> = findings
+        .iter()
+        .filter(|f| matches!(f.rule_id.as_str(), "ts-no-as-any" | "tsx-no-as-any"))
+        .map(|f| f.span)
+        .collect();
+    let covered_js_catch: Vec<SourceSpan> = findings
+        .iter()
+        .filter(|f| f.rule_id == "js-no-empty-catch")
+        .map(|f| f.span)
+        .collect();
+    findings.extend(escapes.into_iter().filter(|ef| {
+        let dup_any = ef.rule_id == "escape-ts-any-type"
+            && covered_as_any.iter().any(|s| span_encloses(*s, ef.span));
+        let dup_js_catch = ef.rule_id == "escape-js-empty-catch"
+            && covered_js_catch.iter().any(|s| span_encloses(*s, ef.span));
+        !(dup_any || dup_js_catch)
+    }));
+    let seam_names = manifest.domain_seam_names();
+    findings.extend(scan_codebase_shape_with_env(
+        unit,
+        &manifest.ratchet.shape,
+        &seam_names,
     ));
-    let entropy = analyze_file_entropy(rel_path, lang, source, &root, &manifest.ratchet.entropy);
-    let assertions = if is_test_path(rel_path) {
+    let entropy = analyze_file_entropy(
+        unit.rel_path,
+        unit.lang,
+        unit.source,
+        unit.root,
+        &manifest.ratchet.entropy,
+    );
+    let assertions = if is_test_path(unit.rel_path) {
         Some(TestAssertionFileCount {
-            file_path: rel_path.to_string(),
-            assertion_count: count_test_assertions(lang, &root),
+            file_path: unit.rel_path.to_string(),
+            assertion_count: count_test_assertions(unit.lang, unit.root),
         })
     } else {
         None
@@ -91,6 +93,88 @@ pub fn scan_source_unit(
         entropy,
         assertions,
     }
+}
+
+const fn span_encloses(outer: SourceSpan, inner: SourceSpan) -> bool {
+    let starts_ok = (outer.start_line < inner.start_line)
+        || (outer.start_line == inner.start_line && outer.start_col <= inner.start_col);
+    let ends_ok = (inner.end_line < outer.end_line)
+        || (inner.end_line == outer.end_line && inner.end_col <= outer.end_col);
+    starts_ok && ends_ok
+}
+
+/// Filters walked repository files according to `[languages.<lang>].enabled` and `roots` globs.
+pub fn filter_files_by_language_roots(
+    files: Vec<(PathBuf, String, BracesLang)>,
+    languages: &BTreeMap<String, LanguagePackConfig>,
+) -> Result<Vec<(PathBuf, String, BracesLang)>, SyntaxError> {
+    if languages.is_empty() {
+        return Ok(files);
+    }
+    let compiled = compile_language_filters(languages)?;
+    let out = files
+        .into_iter()
+        .filter(|(_, rel, lang)| language_allows_file(*lang, rel, &compiled))
+        .collect();
+    Ok(out)
+}
+
+struct CompiledLangFilter {
+    enabled: bool,
+    roots: Option<GlobSet>,
+}
+
+fn compile_language_filters(
+    languages: &BTreeMap<String, LanguagePackConfig>,
+) -> Result<BTreeMap<BracesLang, CompiledLangFilter>, SyntaxError> {
+    let mut map = BTreeMap::new();
+    for (name, cfg) in languages {
+        let Ok(lang) = BracesLang::from_str(name) else {
+            continue;
+        };
+        let roots = if cfg.roots.is_empty() {
+            None
+        } else {
+            Some(build_root_glob_set(&cfg.roots)?)
+        };
+        map.insert(
+            lang,
+            CompiledLangFilter {
+                enabled: cfg.enabled,
+                roots,
+            },
+        );
+    }
+    Ok(map)
+}
+
+fn build_root_glob_set(roots: &[String]) -> Result<GlobSet, SyntaxError> {
+    let mut builder = GlobSetBuilder::new();
+    for raw in roots {
+        let trimmed = raw.trim().trim_end_matches('/');
+        builder.add(Glob::new(trimmed)?);
+        if !trimmed.contains(['*', '?', '[', '{']) {
+            builder.add(Glob::new(&format!("{trimmed}/**"))?);
+        }
+    }
+    Ok(builder.build()?)
+}
+
+fn language_allows_file(
+    lang: BracesLang,
+    rel_path: &str,
+    filters: &BTreeMap<BracesLang, CompiledLangFilter>,
+) -> bool {
+    let Some(filter) = filters.get(&lang) else {
+        return true;
+    };
+    if !filter.enabled {
+        return false;
+    }
+    filter
+        .roots
+        .as_ref()
+        .is_none_or(|gs| gs.is_match(rel_path))
 }
 
 /// Checks `AGENTS.md` and configured prompt line-budget ceilings.
@@ -120,7 +204,7 @@ pub fn check_prompt_budgets(
                 category: FindingCategory::PromptBudget,
                 severity: Severity::Error,
                 message: format!(
-                    "`{rel_path}` 共 {line_count} 行，超过机械熵预算上限 {max_lines} 行；请将规则下沉为 AST/类型检查"
+                    "`{rel_path}` has {line_count} lines, exceeding mechanical prompt budget {max_lines}; move rules into deterministic AST/type checks"
                 ),
                 file_path: rel_path.clone(),
                 span: SourceSpan {
@@ -131,7 +215,7 @@ pub fn check_prompt_budgets(
                 },
                 fingerprint: fp,
                 suppression_reason: None,
-                fix_suggestion: None,
+                description: None,
             });
         }
     }

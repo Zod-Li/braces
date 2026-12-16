@@ -1,0 +1,33 @@
+id: braces-no-whitespace-split-lifetime
+valid:
+  - |
+    fn peel_ref(raw: &str) -> &str {
+        braces_ir::peel_type_modifiers(raw)
+    }
+  - |
+    fn split_go_named_param(raw: &str) -> &str {
+        if let Some((_, rhs)) = raw.split_once(char::is_whitespace) {
+            return rhs.trim();
+        }
+        raw
+    }
+invalid:
+  - |
+    fn bad_strip_lifetime(raw: &str) -> &str {
+        let s = raw.trim();
+        if s.starts_with('\'') {
+            if let Some((_, rest)) = s.split_once(char::is_whitespace) {
+                return rest.trim();
+            }
+        }
+        s
+    }
+  - |
+    fn bad_strip_lifetime_space(raw: &str) -> &str {
+        if let Some(after) = raw.strip_prefix('\'') {
+            if let Some((_, rest)) = after.split_once(' ') {
+                return rest;
+            }
+        }
+        raw
+    }

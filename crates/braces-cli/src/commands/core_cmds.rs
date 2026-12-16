@@ -1,20 +1,42 @@
 use std::fs;
-use std::io::{BufRead, BufReader};
-use std::path::Path;
-use std::process::{Command, Stdio};
+use std::path::{Path, PathBuf};
 
-use braces_db::{DaemonClient, resolve_socket_path, serve_daemon};
 use braces_ir::{BracesManifest, ScanReport, generate_manifest_json_schema, to_sarif_json};
-use braces_ratchet::{RatchetVerdict, evaluate_ratchet, init_baseline, tighten_baseline};
-use braces_semantic::{analyze_architecture_dag, verify_contract_bindings};
-use braces_syntax::{fix_repository, load_rule_suite, verify_rule_suite};
+use braces_ratchet::{RatchetVerdict, evaluate_ratchet};
+use braces_semantic::{
+    DagReport, analyze_architecture_dag_with_extra_edges, verify_contract_bindings,
+};
+use braces_syntax::{LoadedRuleSuite, load_rule_suite, sort_report, verify_rule_suite};
 
-use crate::cli_args::{DaemonAction, OutputFormat, RatchetAction};
+use crate::cli_args::OutputFormat;
 use crate::commands::{
     EXIT_ERROR, EXIT_GATE_VIOLATION, EXIT_OK, load_manifest_ok, load_or_empty_baseline,
     resolve_baseline_path,
 };
-use crate::pipeline::run_full_pipeline;
+use crate::pipeline::{
+    PipelineOutput, merge_external_sarif, run_full_pipeline, run_full_pipeline_default_suite,
+    run_full_pipeline_with_registry,
+};
+use crate::toolchain::{ToolchainCacheCtx, run_toolchain_gates_cached};
+
+pub struct ScanCliArgs<'a> {
+    pub repo_root: &'a Path,
+    pub config_opt: Option<&'a Path>,
+    pub sarif_opt: Option<&'a Path>,
+    pub import_sarif: &'a [PathBuf],
+    pub format: OutputFormat,
+    pub use_cache: bool,
+}
+
+pub struct CheckCliArgs<'a> {
+    pub repo_root: &'a Path,
+    pub config_opt: Option<&'a Path>,
+    pub sarif_opt: Option<&'a Path>,
+    pub import_sarif: &'a [PathBuf],
+    pub run_toolchain: bool,
+    pub format: OutputFormat,
+    pub use_cache: bool,
+}
 
 pub fn cmd_schema(out: Option<&Path>) -> u8 {
     let Ok(schema_json) = generate_manifest_json_schema() else {
@@ -44,12 +66,17 @@ pub fn cmd_test_rules(repo_root: &Path, config_opt: Option<&Path>) -> u8 {
     let Ok((manifest, _)) = load_manifest_ok(repo_root, config_opt) else {
         return EXIT_ERROR;
     };
-    let Ok(suite) = load_rule_suite(repo_root, &manifest).map_err(|e| eprintln!("[braces] failed to load rules: {e}")) else {
+    let Ok(suite) = load_rule_suite(repo_root, &manifest)
+        .map_err(|e| eprintln!("[braces] failed to load rules: {e}"))
+    else {
         return EXIT_ERROR;
     };
     let report = verify_rule_suite(&suite);
     if report.is_ok() {
-        println!("[braces] test-rules PASS: {}/{} rules verified", report.passed, report.total_rules);
+        println!(
+            "[braces] test-rules PASS: {}/{} rules verified",
+            report.passed, report.total_rules
+        );
         EXIT_OK
     } else {
         for fail in &report.failures {
@@ -59,53 +86,58 @@ pub fn cmd_test_rules(repo_root: &Path, config_opt: Option<&Path>) -> u8 {
     }
 }
 
-pub fn cmd_scan(
-    repo_root: &Path,
-    config_opt: Option<&Path>,
-    sarif_opt: Option<&Path>,
-    format: OutputFormat,
-    use_cache: bool,
-) -> u8 {
-    let Ok((manifest, _)) = load_manifest_ok(repo_root, config_opt) else {
+pub fn cmd_scan(args: &ScanCliArgs<'_>) -> u8 {
+    let Ok((manifest, _)) = load_manifest_ok(args.repo_root, args.config_opt) else {
         return EXIT_ERROR;
     };
-    let Ok((report, _)) = run_full_pipeline(repo_root, &manifest, use_cache).map_err(|m| eprintln!("[braces] scan failed: {m}")) else {
+    let Ok((mut report, _)) = run_full_pipeline(args.repo_root, &manifest, args.use_cache)
+        .map_err(|m| eprintln!("[braces] scan failed: {m}"))
+    else {
         return EXIT_ERROR;
     };
-    if let Err(code) = maybe_write_sarif(&report, sarif_opt) {
+    if let Err(msg) = merge_external_sarif(args.import_sarif, &mut report) {
+        eprintln!("[braces] {msg}");
+        return EXIT_ERROR;
+    }
+    if let Err(code) = maybe_write_sarif(&report, args.sarif_opt) {
         return code;
     }
-    print_scan_report(&report, format);
+    print_scan_report(&report, args.format);
     EXIT_OK
 }
 
-pub fn cmd_check(
-    repo_root: &Path,
-    config_opt: Option<&Path>,
-    sarif_opt: Option<&Path>,
-    format: OutputFormat,
-    use_cache: bool,
-) -> u8 {
-    let Ok((manifest, base_dir)) = load_manifest_ok(repo_root, config_opt) else {
+pub fn cmd_check(args: &CheckCliArgs<'_>) -> u8 {
+    let Ok((manifest, base_dir)) = load_manifest_ok(args.repo_root, args.config_opt) else {
         return EXIT_ERROR;
     };
-    if let Err(code) = ensure_rule_tests_pass(repo_root, &manifest) {
-        return code;
-    }
+    let Ok(suite) = load_and_verify_rules(args.repo_root, &manifest) else {
+        return EXIT_GATE_VIOLATION;
+    };
     let baseline_path = resolve_baseline_path(&base_dir, &manifest);
-    let Ok(baseline) = load_or_empty_baseline(&baseline_path).map_err(|m| eprintln!("[braces] {m}")) else {
+    let Ok(baseline) = load_or_empty_baseline(&baseline_path).map_err(|m| eprintln!("[braces] {m}"))
+    else {
         return EXIT_ERROR;
     };
-    let Ok((report, _)) = run_full_pipeline(repo_root, &manifest, use_cache).map_err(|m| eprintln!("[braces] scan failed: {m}")) else {
+    let Ok(mut out) =
+        run_full_pipeline_with_registry(args.repo_root, &manifest, args.use_cache, &suite)
+            .map_err(|m| eprintln!("[braces] scan failed: {m}"))
+    else {
         return EXIT_ERROR;
     };
-    if let Err(code) = maybe_write_sarif(&report, sarif_opt) {
+    if let Err(code) = fold_check_externals(args, &manifest, &mut out) {
         return code;
     }
-    match evaluate_ratchet(&baseline, &report, &manifest.ratchet) {
+    if let Err(code) = maybe_write_sarif(&out.report, args.sarif_opt) {
+        return code;
+    }
+    match evaluate_ratchet(&baseline, &out.report, &manifest.ratchet) {
         Ok(verdict) => {
-            print_verdict(&verdict, format);
-            if verdict.passed { EXIT_OK } else { EXIT_GATE_VIOLATION }
+            print_verdict(&verdict, args.format);
+            if verdict.passed {
+                EXIT_OK
+            } else {
+                EXIT_GATE_VIOLATION
+            }
         }
         Err(err) => {
             eprintln!("[braces] ratchet evaluation failed: {err}");
@@ -114,24 +146,34 @@ pub fn cmd_check(
     }
 }
 
-pub fn cmd_fix(repo_root: &Path, config_opt: Option<&Path>, dry_run: bool) -> u8 {
-    let Ok((manifest, _)) = load_manifest_ok(repo_root, config_opt) else {
-        return EXIT_ERROR;
+fn fold_check_externals(
+    args: &CheckCliArgs<'_>,
+    manifest: &BracesManifest,
+    out: &mut PipelineOutput,
+) -> Result<(), u8> {
+    merge_external_sarif(args.import_sarif, &mut out.report).map_err(|m| {
+        eprintln!("[braces] {m}");
+        EXIT_ERROR
+    })?;
+    let should_run_tc = args.run_toolchain || manifest.toolchain.should_enforce_in_check();
+    let tc_ctx = ToolchainCacheCtx {
+        daemon: &manifest.daemon,
+        use_cache: args.use_cache,
+        manifest_digest: out.pkg_registry.manifest_digest_blake3(),
+        sources_merkle: &out.sources_merkle_blake3,
+        scanned_rel_paths: &out.scanned_rel_paths,
     };
-    match fix_repository(repo_root, &manifest, dry_run) {
-        Ok(rep) => {
-            println!(
-                "[braces] fix complete (dry_run={dry_run}): files={}, replacements={}",
-                rep.modified_files.len(),
-                rep.replacements_applied
-            );
-            EXIT_OK
-        }
-        Err(err) => {
-            eprintln!("[braces] fix failed: {err}");
-            EXIT_ERROR
-        }
+    let tc_findings =
+        run_toolchain_gates_cached(args.repo_root, &manifest.toolchain, should_run_tc, &tc_ctx)
+            .map_err(|m| {
+                eprintln!("[braces] toolchain gate error: {m}");
+                EXIT_ERROR
+            })?;
+    if !tc_findings.is_empty() {
+        out.report.findings.extend(tc_findings);
+        sort_report(&mut out.report);
     }
+    Ok(())
 }
 
 pub fn cmd_dag(
@@ -143,30 +185,56 @@ pub fn cmd_dag(
     let Ok((manifest, _)) = load_manifest_ok(repo_root, config_opt) else {
         return EXIT_ERROR;
     };
-    let Ok((_, facts)) = run_full_pipeline(repo_root, &manifest, use_cache).map_err(|m| eprintln!("[braces] dag scan failed: {m}")) else {
+    let Ok(out) = run_full_pipeline_default_suite(repo_root, &manifest, use_cache)
+        .map_err(|m| eprintln!("[braces] dag scan failed: {m}"))
+    else {
         return EXIT_ERROR;
     };
-    let mut cfg = manifest.architecture.dag;
-    if cfg.enabled.is_none() {
-        cfg.enabled = Some(true);
+    let rep = if let Some(existing) = out.dag_report {
+        existing
+    } else {
+        let mut cfg = manifest.architecture.dag;
+        if cfg.enabled.is_none() {
+            cfg.enabled = Some(true);
+        }
+        let Ok(computed) = analyze_architecture_dag_with_extra_edges(
+            &out.facts,
+            &cfg,
+            out.pkg_registry.manifest_edges(),
+        )
+        .map_err(|e| eprintln!("[braces] dag evaluation failed: {e}")) else {
+            return EXIT_ERROR;
+        };
+        computed
+    };
+    print_dag_report(&rep, format);
+    if rep.findings.is_empty() {
+        EXIT_OK
+    } else {
+        EXIT_GATE_VIOLATION
     }
-    let Ok(rep) = analyze_architecture_dag(&facts, &cfg).map_err(|e| eprintln!("[braces] dag evaluation failed: {e}")) else {
-        return EXIT_ERROR;
-    };
+}
+
+fn print_dag_report(rep: &DagReport, format: OutputFormat) {
     if format == OutputFormat::Json {
         if let Ok(json) = serde_json::to_string_pretty(&rep.findings) {
             println!("{json}");
         }
-    } else {
-        println!(
-            "[braces] dag: edges={}, cycles={}, dead_symbols={}, findings={}",
-            rep.edges_count, rep.cycle_count, rep.dead_symbols_count, rep.findings.len()
-        );
-        for f in &rep.findings {
-            eprintln!("{}:{}: [{}] {}", f.file_path, f.span.start_line, f.rule_id, f.message);
-        }
+        return;
     }
-    if rep.findings.is_empty() { EXIT_OK } else { EXIT_GATE_VIOLATION }
+    println!(
+        "[braces] dag: edges={}, cycles={}, dead_symbols={}, findings={}",
+        rep.edges_count,
+        rep.cycle_count,
+        rep.dead_symbols_count,
+        rep.findings.len()
+    );
+    for f in &rep.findings {
+        eprintln!(
+            "{}:{}: [{}] {}",
+            f.file_path, f.span.start_line, f.rule_id, f.message
+        );
+    }
 }
 
 pub fn cmd_contracts(
@@ -178,156 +246,70 @@ pub fn cmd_contracts(
     let Ok((manifest, _)) = load_manifest_ok(repo_root, config_opt) else {
         return EXIT_ERROR;
     };
-    let Ok((_, facts)) = run_full_pipeline(repo_root, &manifest, use_cache).map_err(|m| eprintln!("[braces] contracts scan failed: {m}")) else {
+    let Ok(out) = run_full_pipeline_default_suite(repo_root, &manifest, use_cache)
+        .map_err(|m| eprintln!("[braces] contracts scan failed: {m}"))
+    else {
         return EXIT_ERROR;
     };
-    let rep = verify_contract_bindings(&facts, &manifest.contracts);
+    let rep = out
+        .contract_report
+        .unwrap_or_else(|| verify_contract_bindings(&out.facts, &manifest.contracts));
     if format == OutputFormat::Json {
         if let Ok(json) = serde_json::to_string_pretty(&rep.findings) {
             println!("{json}");
         }
     } else {
-        println!("[braces] contracts: bindings={}, findings={}", rep.checked_bindings, rep.findings.len());
+        println!(
+            "[braces] contracts: bindings={}, findings={}",
+            rep.checked_bindings,
+            rep.findings.len()
+        );
         for f in &rep.findings {
-            eprintln!("{}:{}: [{}] {}", f.file_path, f.span.start_line, f.rule_id, f.message);
+            eprintln!(
+                "{}:{}: [{}] {}",
+                f.file_path, f.span.start_line, f.rule_id, f.message
+            );
         }
     }
-    if rep.findings.is_empty() { EXIT_OK } else { EXIT_GATE_VIOLATION }
-}
-
-pub fn cmd_daemon(action: DaemonAction, repo_root: &Path, config_opt: Option<&Path>) -> u8 {
-    let Ok((manifest, _)) = load_manifest_ok(repo_root, config_opt) else {
-        return EXIT_ERROR;
-    };
-    match action {
-        DaemonAction::Serve => {
-            println!("READY");
-            serve_daemon(repo_root, &manifest.daemon).map_or_else(|e| { eprintln!("[bracesd] {e}"); EXIT_ERROR }, |()| EXIT_OK)
-        }
-        DaemonAction::Start => start_background_daemon(repo_root, config_opt, &manifest),
-        DaemonAction::Status => check_daemon_status(repo_root, &manifest),
-        DaemonAction::Stop => stop_background_daemon(repo_root, &manifest),
+    if rep.findings.is_empty() {
+        EXIT_OK
+    } else {
+        EXIT_GATE_VIOLATION
     }
 }
 
-pub fn cmd_ratchet(action: RatchetAction, repo_root: &Path, config_opt: Option<&Path>, use_cache: bool) -> u8 {
-    let Ok((manifest, base_dir)) = load_manifest_ok(repo_root, config_opt) else {
-        return EXIT_ERROR;
-    };
-    let baseline_path = resolve_baseline_path(&base_dir, &manifest);
-    match action {
-        RatchetAction::Stats => print_baseline_stats(&baseline_path),
-        RatchetAction::Init => run_ratchet_init(repo_root, &manifest, &baseline_path, use_cache),
-        RatchetAction::Tighten => run_ratchet_tighten(repo_root, &manifest, &baseline_path, use_cache),
-    }
-}
-
-fn ensure_rule_tests_pass(repo_root: &Path, manifest: &BracesManifest) -> Result<(), u8> {
-    let suite = load_rule_suite(repo_root, manifest).map_err(|e| { eprintln!("[braces] failed to load rules: {e}"); EXIT_ERROR })?;
+fn load_and_verify_rules(
+    repo_root: &Path,
+    manifest: &BracesManifest,
+) -> Result<LoadedRuleSuite, u8> {
+    let suite = load_rule_suite(repo_root, manifest).map_err(|e| {
+        eprintln!("[braces] failed to load rules: {e}");
+        EXIT_ERROR
+    })?;
     let rep = verify_rule_suite(&suite);
     if rep.is_ok() {
-        return Ok(());
+        return Ok(suite);
     }
     for fail in &rep.failures {
-        eprintln!("[braces] rule self-test FAIL `{}`: {}", fail.rule_id, fail.reason);
+        eprintln!(
+            "[braces] rule self-test FAIL `{}`: {}",
+            fail.rule_id, fail.reason
+        );
     }
     Err(EXIT_GATE_VIOLATION)
 }
 
-fn run_ratchet_init(repo_root: &Path, manifest: &BracesManifest, baseline_path: &Path, use_cache: bool) -> u8 {
-    let Ok((report, _)) = run_full_pipeline(repo_root, manifest, use_cache).map_err(|m| eprintln!("[braces] scan failed: {m}")) else {
-        return EXIT_ERROR;
-    };
-    let baseline = init_baseline(&report, &manifest.ratchet.entropy);
-    if let Err(err) = baseline.save(baseline_path) {
-        eprintln!("[braces] failed to save baseline: {err}");
-        return EXIT_ERROR;
-    }
-    println!(
-        "[braces] initialized baseline `{}`: fingerprints={}, file_outliers={}, func_outliers={}, test_assertions={}",
-        baseline_path.display(), baseline.fingerprints.len(), baseline.file_loc_ceilings.len(), baseline.function_entropy_ceilings.len(), baseline.total_test_assertions
-    );
-    EXIT_OK
-}
-
-fn run_ratchet_tighten(repo_root: &Path, manifest: &BracesManifest, baseline_path: &Path, use_cache: bool) -> u8 {
-    let Ok(old) = load_or_empty_baseline(baseline_path).map_err(|m| eprintln!("[braces] {m}")) else {
-        return EXIT_ERROR;
-    };
-    let Ok((report, _)) = run_full_pipeline(repo_root, manifest, use_cache).map_err(|m| eprintln!("[braces] scan failed: {m}")) else {
-        return EXIT_ERROR;
-    };
-    match tighten_baseline(&old, &report, &manifest.ratchet) {
-        Ok((next, sum)) => {
-            if let Err(err) = next.save(baseline_path) {
-                eprintln!("[braces] failed to save tightened baseline: {err}");
-                return EXIT_ERROR;
-            }
-            println!(
-                "[braces] tightened `{}`: fingerprints {} -> {}, file_outliers {} -> {}, func_outliers {} -> {}, test_assertions={}",
-                baseline_path.display(), sum.fingerprints_before, sum.fingerprints_after, sum.file_outliers_before, sum.file_outliers_after, sum.func_outliers_before, sum.func_outliers_after, sum.total_test_assertions
-            );
-            EXIT_OK
-        }
-        Err(err) => {
-            eprintln!("[braces] tighten refused: {err}");
-            EXIT_GATE_VIOLATION
-        }
-    }
-}
-
-fn print_baseline_stats(baseline_path: &Path) -> u8 {
-    match load_or_empty_baseline(baseline_path).and_then(|b| serde_json::to_string_pretty(&b).map_err(|e| e.to_string())) {
-        Ok(json) => { println!("{json}"); EXIT_OK }
-        Err(msg) => { eprintln!("[braces] {msg}"); EXIT_ERROR }
-    }
-}
-
-fn start_background_daemon(repo_root: &Path, config_opt: Option<&Path>, manifest: &BracesManifest) -> u8 {
-    if let Some(client) = DaemonClient::try_connect(repo_root, manifest.daemon.cache_dir.as_deref()) {
-        println!("[bracesd] already running: {}", client.status().map_or_else(|_| String::new(), |s| s.socket_path.display().to_string()));
-        return EXIT_OK;
-    }
-    let Ok(exe) = std::env::current_exe() else { return EXIT_ERROR };
-    let mut cmd = Command::new(exe);
-    cmd.arg("daemon").arg("serve").arg("--path").arg(repo_root);
-    if let Some(cfg) = config_opt {
-        cmd.arg("--config").arg(cfg);
-    }
-    cmd.stdout(Stdio::piped()).stderr(Stdio::null());
-    let Ok(mut child) = cmd.spawn() else { return EXIT_ERROR };
-    if let Some(stdout) = child.stdout.take() {
-        let mut line = String::new();
-        let _ = BufReader::new(stdout).read_line(&mut line);
-    }
-    println!("[bracesd] started at {}", resolve_socket_path(repo_root, manifest.daemon.cache_dir.as_deref()).display());
-    EXIT_OK
-}
-
-fn check_daemon_status(repo_root: &Path, manifest: &BracesManifest) -> u8 {
-    if let Some(client) = DaemonClient::try_connect(repo_root, manifest.daemon.cache_dir.as_deref())
-        && let Ok(st) = client.status()
-        && let Ok(json) = serde_json::to_string_pretty(&st)
-    {
-        println!("{json}");
-        return EXIT_OK;
-    }
-    println!(r#"{{"running": false}}"#);
-    EXIT_GATE_VIOLATION
-}
-
-fn stop_background_daemon(repo_root: &Path, manifest: &BracesManifest) -> u8 {
-    if let Some(client) = DaemonClient::try_connect(repo_root, manifest.daemon.cache_dir.as_deref()) {
-        return client.shutdown().map_or(EXIT_ERROR, |()| { println!("[bracesd] stopped"); EXIT_OK });
-    }
-    println!("[bracesd] not running");
-    EXIT_OK
-}
-
 fn maybe_write_sarif(report: &ScanReport, sarif_opt: Option<&Path>) -> Result<(), u8> {
-    let Some(path) = sarif_opt else { return Ok(()) };
-    let sarif = to_sarif_json(report).map_err(|e| { eprintln!("[braces] SARIF error: {e}"); EXIT_ERROR })?;
-    if let Some(parent) = path.parent() && !parent.as_os_str().is_empty() {
+    let Some(path) = sarif_opt else {
+        return Ok(());
+    };
+    let sarif = to_sarif_json(report).map_err(|e| {
+        eprintln!("[braces] SARIF error: {e}");
+        EXIT_ERROR
+    })?;
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
         fs::create_dir_all(parent).map_err(|_| EXIT_ERROR)?;
     }
     fs::write(path, format!("{sarif}\n")).map_err(|_| EXIT_ERROR)?;
@@ -336,29 +318,59 @@ fn maybe_write_sarif(report: &ScanReport, sarif_opt: Option<&Path>) -> Result<()
 
 fn print_scan_report(report: &ScanReport, format: OutputFormat) {
     if format == OutputFormat::Json {
-        if let Ok(json) = serde_json::to_string_pretty(report) { println!("{json}"); }
+        if let Ok(json) = serde_json::to_string_pretty(report) {
+            println!("{json}");
+        }
         return;
     }
     println!(
         "[braces] scanned {} files in {}ms (cache hits={}, misses={}): findings={}, entropy_files={}, test_files={}",
-        report.scanned_files_count, report.duration_ms, report.cache_hits, report.cache_misses, report.findings.len(), report.file_entropy.len(), report.test_assertions.len()
+        report.scanned_files_count,
+        report.duration_ms,
+        report.cache_hits,
+        report.cache_misses,
+        report.findings.len(),
+        report.file_entropy.len(),
+        report.test_assertions.len()
     );
     for f in &report.findings {
-        println!("{}:{}:{}: [{}] {}: {}", f.file_path, f.span.start_line, f.span.start_col, f.rule_id, f.fingerprint.symbol_qualname, f.message);
+        println!(
+            "{}:{}:{}: [{}] {}: {}",
+            f.file_path,
+            f.span.start_line,
+            f.span.start_col,
+            f.rule_id,
+            f.fingerprint.symbol_qualname,
+            f.message
+        );
+        if let Some(desc) = &f.description {
+            println!("  why: {desc}");
+        }
     }
 }
 
 fn print_verdict(verdict: &RatchetVerdict, format: OutputFormat) {
     if format == OutputFormat::Json {
-        if let Ok(json) = serde_json::to_string_pretty(verdict) { println!("{json}"); }
+        if let Ok(json) = serde_json::to_string_pretty(verdict) {
+            println!("{json}");
+        }
         return;
     }
     if verdict.passed {
-        println!("[braces] check PASS: 0 ratchet violations (scanned findings={}, test_assertions={})", verdict.total_findings, verdict.total_test_assertions);
+        println!(
+            "[braces] check PASS: 0 ratchet violations (scanned findings={}, test_assertions={})",
+            verdict.total_findings, verdict.total_test_assertions
+        );
         return;
     }
     for v in &verdict.violations {
         eprintln!("{}:{}: [{}] {}", v.file_path, v.line, v.rule_id, v.message);
+        if let Some(desc) = &v.description {
+            eprintln!("  why: {desc}");
+        }
     }
-    eprintln!("[braces] check FAIL: {} ratchet violation(s)", verdict.violations.len());
+    eprintln!(
+        "[braces] check FAIL: {} ratchet violation(s)",
+        verdict.violations.len()
+    );
 }

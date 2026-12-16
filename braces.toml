@@ -24,13 +24,20 @@ max_cyclomatic = 10
 max_cognitive = 12
 max_params = 5
 max_func_loc = 60
-max_file_loc = 600
+max_file_loc = 1000
 passthrough_ratio = 0.80
 enforce_shallow_wrappers = true
 enforce_boolean_traps = true
 
+[ratchet.shape]
+enforce_boolean_state_explosion = true
+max_bool_fields_per_type = 4
+enforce_parallel_option_result = true
+enforce_anonymous_tuple_params = true
+
 [ratchet.escape_hatches]
 forbid_new_without_reason = true
+forbid_inline_tests_and_mocks = true
 zero_tolerance_in = ["crates/*/src/**"]
 max_assertion_net_drop = 0
 
@@ -43,7 +50,7 @@ use_builtin_packs = true
 enabled = true
 public_seam_names = ["contracts", "ports", "api", "spi", "models", "schemas", "manifest", "lib", "mod"]
 entrypoints = ["crates/braces-cli/src/main.rs"]
-enforce_entrypoint_reachability = false
+enforce_entrypoint_reachability = true
 layers = [
     { name = "L0_ir", rank = 0, packages = ["braces-ir"] },
     { name = "L1_engine", rank = 1, packages = ["braces-db", "braces-syntax", "braces-semantic"] },

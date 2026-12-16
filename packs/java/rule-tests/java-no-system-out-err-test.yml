@@ -1,0 +1,7 @@
+id: java-no-system-out-err
+valid:
+  - 'log.info("order created: {}", orderId);'
+  - 'logger.warn("retrying request");'
+invalid:
+  - 'System.out.println("debug order " + orderId);'
+  - 'System.err.printf("error=%s%n", msg);'

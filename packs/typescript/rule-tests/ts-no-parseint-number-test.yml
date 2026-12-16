@@ -1,0 +1,9 @@
+id: ts-no-parseint-number
+valid:
+  - |
+    function parseQty(raw: string): number { return parseInt(raw, 10); }
+  - |
+    function truncQty(val: number): number { return Math.trunc(val); }
+invalid:
+  - |
+    function truncQty(val: number): number { return parseInt(val); }

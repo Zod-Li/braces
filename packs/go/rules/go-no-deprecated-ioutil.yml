@@ -1,0 +1,11 @@
+id: go-no-deprecated-ioutil
+language: go
+severity: warning
+message: "Disallow deprecated `io/ioutil` import; use standard `os` and `io` packages instead"
+description: "Counterexample: `ioutil.ReadAll` and `ioutil.WriteFile` have been deprecated since Go 1.16 and signal stale boilerplate that agents propagate across new modules instead of modern `io`/`os` APIs. Remedy: replace with `io.ReadAll`, `io.Discard`, `os.ReadFile`, `os.WriteFile`, `os.ReadDir`, and `os.CreateTemp`."
+rule:
+  kind: import_spec
+  regex: '"io/ioutil"'
+metadata:
+  origin: "braces-builtin/go-modernization"
+  risk_level: L3

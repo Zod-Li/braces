@@ -1,0 +1,16 @@
+id: py-no-float-decimal
+language: python
+severity: error
+message: "Disallow constructing `Decimal(...)` directly from a binary `float`; convert via `Decimal(str(...))` or an exact string literal"
+description: "Counterexample: `Decimal(0.1 + 0.2)` materializes IEEE-754 binary noise as `Decimal('0.3000000000000000444089209850062616169452667236328125')`, breaking exact ledger totals and database `NUMERIC` comparisons. Remedy: parse exact string payloads at the boundary (`Decimal('0.1')`) or convert floats explicitly via `Decimal(str(x))` with domain quantization."
+rule:
+  pattern: Decimal($X)
+semantic:
+  X:
+    type_matches:
+      - float
+      - f64
+      - double
+metadata:
+  origin: "braces-builtin/python-monetary"
+  risk_level: L1

@@ -2,10 +2,12 @@
 
 pub mod cache;
 pub mod daemon;
+pub mod daemon_rpc;
 pub mod error;
+pub mod smart_cache;
 
-pub use cache::{CacheStatsSummary, ContentCache, compute_unit_cache_key, resolve_cache_dir};
-pub use daemon::{
-    DaemonClient, DaemonRequest, DaemonStatus, SmartCache, resolve_socket_path, serve_daemon,
-};
+pub use cache::{CacheStatsSummary, ContentCache, resolve_cache_dir};
+pub use daemon::serve_daemon;
+pub use daemon_rpc::{DaemonClient, DaemonRequest, DaemonStatus, resolve_socket_path};
 pub use error::DbError;
+pub use smart_cache::SmartCache;

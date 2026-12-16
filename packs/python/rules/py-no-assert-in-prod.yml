@@ -1,0 +1,15 @@
+id: py-no-assert-in-prod
+language: python
+severity: warning
+message: "Avoid `assert` for runtime validation in production code (`python -O` strips assertions); raise an explicit exception instead"
+description: "Counterexample: `assert user.is_admin` is completely stripped from bytecode when Python runs with `-O` / `PYTHONOPTIMIZE=1`, silently turning authorization and invariant checks into no-ops. Remedy: enforce runtime preconditions with explicit `if not cond: raise ValueError(...)` or domain-specific exceptions."
+rule:
+  kind: assert_statement
+ignores:
+  - "**/tests/**"
+  - "**/test_*.py"
+  - "**/*_test.py"
+  - "**/conftest.py"
+metadata:
+  origin: "braces-builtin/python-reliability"
+  risk_level: L2

@@ -4,11 +4,14 @@ use braces_attest::{BlastRadiusInput, classify_blast_radius};
 use braces_ir::BracesManifest;
 use braces_ratchet::{RatchetBaseline, evaluate_ratchet};
 use braces_sandbox::McpToolBackend;
-use braces_semantic::{analyze_architecture_dag, verify_contract_bindings};
+use braces_semantic::{analyze_architecture_dag_with_extra_edges, verify_contract_bindings};
+use braces_syntax::{load_rule_suite, sort_report, verify_rule_suite};
 use serde_json::{Value, json};
 
+use crate::commands::gate_cmds::{GateRunOptions, evaluate_workspace_gate};
 use crate::commands::{load_manifest_and_base, load_or_empty_baseline, resolve_baseline_path};
-use crate::pipeline::run_full_pipeline;
+use crate::pipeline::{run_full_pipeline_default_suite, run_full_pipeline_with_registry};
+use crate::toolchain::{ToolchainCacheCtx, run_toolchain_gates_cached};
 
 /// Live deterministic backend backing `braces mcp serve`.
 pub struct LiveMcpBackend {
@@ -30,6 +33,7 @@ impl McpToolBackend for LiveMcpBackend {
         };
 
         match tool_name {
+            "braces_gate" => handle_gate(&root, &manifest, &base_dir),
             "braces_check" => handle_check(&root, &manifest, &base_dir),
             "braces_classify_risk" => handle_classify(&args, &manifest),
             "braces_verify_contracts" => handle_contracts(&root, &manifest),
@@ -40,11 +44,50 @@ impl McpToolBackend for LiveMcpBackend {
     }
 }
 
+fn handle_gate(root: &Path, manifest: &BracesManifest, base_dir: &Path) -> Result<Value, String> {
+    let opts = GateRunOptions {
+        run_toolchain: manifest.toolchain.should_enforce_in_gate(),
+        use_cache: true,
+    };
+    let report = evaluate_workspace_gate(root, manifest, base_dir, &opts)?;
+    Ok(report.to_json_value())
+}
+
 fn handle_check(root: &Path, manifest: &BracesManifest, base_dir: &Path) -> Result<Value, String> {
+    let suite = load_rule_suite(root, manifest).map_err(|e| format!("rule load: {e}"))?;
+    let rule_rep = verify_rule_suite(&suite);
+    if !rule_rep.is_ok() {
+        let reasons: Vec<String> = rule_rep
+            .failures
+            .iter()
+            .map(|f| format!("`{}`: {}", f.rule_id, f.reason))
+            .collect();
+        return Err(format!("rule self-test failed: {}", reasons.join("; ")));
+    }
     let baseline_path = resolve_baseline_path(base_dir, manifest);
     let baseline = load_or_empty_baseline(&baseline_path)?;
-    let (report, _) = run_full_pipeline(root, manifest, true)?;
-    let verdict = evaluate_ratchet(&baseline, &report, &manifest.ratchet).map_err(|e| e.to_string())?;
+    let mut out = run_full_pipeline_with_registry(root, manifest, true, &suite)?;
+
+    let tc_ctx = ToolchainCacheCtx {
+        daemon: &manifest.daemon,
+        use_cache: true,
+        manifest_digest: out.pkg_registry.manifest_digest_blake3(),
+        sources_merkle: &out.sources_merkle_blake3,
+        scanned_rel_paths: &out.scanned_rel_paths,
+    };
+    let tc_findings = run_toolchain_gates_cached(
+        root,
+        &manifest.toolchain,
+        manifest.toolchain.should_enforce_in_check(),
+        &tc_ctx,
+    )?;
+    if !tc_findings.is_empty() {
+        out.report.findings.extend(tc_findings);
+        sort_report(&mut out.report);
+    }
+
+    let verdict =
+        evaluate_ratchet(&baseline, &out.report, &manifest.ratchet).map_err(|e| e.to_string())?;
     serde_json::to_value(verdict).map_err(|e| e.to_string())
 }
 
@@ -59,9 +102,16 @@ fn handle_classify(args: &Value, manifest: &BracesManifest) -> Result<Value, Str
                 .collect()
         })
         .unwrap_or_default();
-    let loc_delta = u32::try_from(args.get("estimated_loc_delta").and_then(Value::as_u64).unwrap_or(0))
-        .unwrap_or(u32::MAX);
-    let assertion_drop = args.get("test_assertion_drop").and_then(Value::as_i64).unwrap_or(0);
+    let loc_delta = u32::try_from(
+        args.get("estimated_loc_delta")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+    )
+    .unwrap_or(u32::MAX);
+    let assertion_drop = args
+        .get("test_assertion_drop")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
     let input = BlastRadiusInput {
         changed_files,
         estimated_loc_delta: loc_delta,
@@ -73,14 +123,29 @@ fn handle_classify(args: &Value, manifest: &BracesManifest) -> Result<Value, Str
 }
 
 fn handle_contracts(root: &Path, manifest: &BracesManifest) -> Result<Value, String> {
-    let (_, facts) = run_full_pipeline(root, manifest, true)?;
-    let rep = verify_contract_bindings(&facts, &manifest.contracts);
+    let out = run_full_pipeline_default_suite(root, manifest, true)?;
+    let rep = out
+        .contract_report
+        .unwrap_or_else(|| verify_contract_bindings(&out.facts, &manifest.contracts));
     Ok(json!({ "checked_bindings": rep.checked_bindings, "findings": rep.findings }))
 }
 
 fn handle_dag(root: &Path, manifest: &BracesManifest) -> Result<Value, String> {
-    let (_, facts) = run_full_pipeline(root, manifest, true)?;
-    let rep = analyze_architecture_dag(&facts, &manifest.architecture.dag).map_err(|e| e.to_string())?;
+    let out = run_full_pipeline_default_suite(root, manifest, true)?;
+    let rep = if let Some(existing) = out.dag_report {
+        existing
+    } else {
+        let mut cfg = manifest.architecture.dag.clone();
+        if cfg.enabled.is_none() {
+            cfg.enabled = Some(true);
+        }
+        analyze_architecture_dag_with_extra_edges(
+            &out.facts,
+            &cfg,
+            out.pkg_registry.manifest_edges(),
+        )
+        .map_err(|e| e.to_string())?
+    };
     Ok(json!({
         "edges_count": rep.edges_count,
         "cycle_count": rep.cycle_count,

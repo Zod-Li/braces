@@ -1,0 +1,7 @@
+id: py-no-is-literal-comparison
+valid:
+  - 'if value is None: return'
+  - 'if status == "ok" and count != 0: run()'
+invalid:
+  - 'if status is "ok": run()'
+  - 'if count is not 0: run()'

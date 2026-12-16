@@ -1,0 +1,10 @@
+id: java-no-equals-null
+language: java
+severity: error
+message: "Disallow calling `x.equals(null)` (throws `NullPointerException` when `x` is null); use `x == null` instead"
+description: "Counterexample: `if (orderId.equals(null))` throws a `NullPointerException` whenever `orderId` is actually `null` and always returns `false` when non-null, inverting the author's null-check intent. Remedy: test nullity directly with `orderId == null` or `Objects.isNull(orderId)`."
+rule:
+  pattern: $X.equals(null)
+metadata:
+  origin: "braces-builtin/java-correctness"
+  risk_level: L2

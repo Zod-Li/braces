@@ -1,0 +1,15 @@
+id: tsx-no-console-log
+language: tsx
+severity: warning
+message: "Avoid leaving `console.log(...)` in production frontend components; use a unified logger or remove debug output"
+description: "Counterexample: `console.log('render props', user)` runs on every React re-render, leaking customer data in browser DevTools and degrading UI frame times in production bundles. Remedy: remove debug logs before commit or route diagnostic events through a structured client telemetry logger."
+rule:
+  pattern: console.log($$$ARGS)
+ignores:
+  - "**/*.test.tsx"
+  - "**/*.spec.tsx"
+  - "**/tests/**"
+  - "**/__tests__/**"
+metadata:
+  origin: "braces-builtin/ts-observability"
+  risk_level: L3

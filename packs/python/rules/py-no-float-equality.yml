@@ -1,0 +1,23 @@
+id: py-no-float-equality
+language: python
+severity: warning
+message: "Avoid exact `==`/`!=` comparison on `float` values; use `math.isclose(...)` or `Decimal`"
+description: "Counterexample: `(0.1 + 0.2) == 0.3` evaluates to `False` in Python (`0.30000000000000004 != 0.3`), causing flaky reconciliation guards and infinite convergence loops. Remedy: compare floats with `math.isclose(a, b, rel_tol=..., abs_tol=...)` or use `Decimal` / integer minor units for exact quantities."
+rule:
+  any:
+    - pattern: $A == $B
+    - pattern: $A != $B
+semantic:
+  A:
+    type_matches:
+      - float
+      - f64
+      - double
+  B:
+    type_matches:
+      - float
+      - f64
+      - double
+metadata:
+  origin: "braces-builtin/python-numeric"
+  risk_level: L2

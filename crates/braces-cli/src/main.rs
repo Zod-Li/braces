@@ -2,6 +2,9 @@ mod cli_args;
 mod commands;
 mod mcp_backend;
 mod pipeline;
+mod sig_slice;
+mod sig_sym_deps;
+mod toolchain;
 
 use std::process::ExitCode;
 
@@ -20,15 +23,42 @@ fn dispatch(cmd: Command) -> u8 {
         Command::TestRules { path, config } => {
             commands::core_cmds::cmd_test_rules(&path, config.as_deref())
         }
-        Command::Scan { path, config, sarif, format, no_cache } => {
-            commands::core_cmds::cmd_scan(&path, config.as_deref(), sarif.as_deref(), format, !no_cache)
+        Command::Scan { path, config, sarif, import_sarif, format, no_cache } => {
+            commands::core_cmds::cmd_scan(&commands::core_cmds::ScanCliArgs {
+                repo_root: &path,
+                config_opt: config.as_deref(),
+                sarif_opt: sarif.as_deref(),
+                import_sarif: &import_sarif,
+                format,
+                use_cache: !no_cache,
+            })
         }
-        Command::Check { path, config, sarif, format, no_cache } => {
-            commands::core_cmds::cmd_check(&path, config.as_deref(), sarif.as_deref(), format, !no_cache)
+        Command::Check { path, config, sarif, import_sarif, toolchain, format, no_cache } => {
+            commands::core_cmds::cmd_check(&commands::core_cmds::CheckCliArgs {
+                repo_root: &path,
+                config_opt: config.as_deref(),
+                sarif_opt: sarif.as_deref(),
+                import_sarif: &import_sarif,
+                run_toolchain: toolchain,
+                format,
+                use_cache: !no_cache,
+            })
         }
-        Command::Fix { path, config, dry_run } => {
-            commands::core_cmds::cmd_fix(&path, config.as_deref(), dry_run)
+        Command::Gate { path, config, toolchain, format, no_cache } => {
+            commands::gate_cmds::cmd_gate(&commands::gate_cmds::GateCliArgs {
+                repo_root: &path,
+                config_opt: config.as_deref(),
+                run_toolchain: toolchain,
+                format,
+                use_cache: !no_cache,
+            })
         }
+        other => dispatch_analysis(other),
+    }
+}
+
+fn dispatch_analysis(cmd: Command) -> u8 {
+    match cmd {
         Command::Dag { path, config, format, no_cache } => {
             commands::core_cmds::cmd_dag(&path, config.as_deref(), format, !no_cache)
         }
@@ -36,7 +66,7 @@ fn dispatch(cmd: Command) -> u8 {
             commands::core_cmds::cmd_contracts(&path, config.as_deref(), format, !no_cache)
         }
         Command::Ratchet { action, path, config, no_cache } => {
-            commands::core_cmds::cmd_ratchet(action, &path, config.as_deref(), !no_cache)
+            commands::daemon_ratchet_cmds::cmd_ratchet(action, &path, config.as_deref(), !no_cache)
         }
         other => dispatch_governance(other),
     }
@@ -45,7 +75,7 @@ fn dispatch(cmd: Command) -> u8 {
 fn dispatch_governance(cmd: Command) -> u8 {
     match cmd {
         Command::Daemon { action, path, config } => {
-            commands::core_cmds::cmd_daemon(action, &path, config.as_deref())
+            commands::daemon_ratchet_cmds::cmd_daemon(action, &path, config.as_deref())
         }
         Command::Sandbox { action, path, config } => {
             commands::sandbox_cmds::cmd_sandbox(action, &path, config.as_deref())
@@ -53,24 +83,24 @@ fn dispatch_governance(cmd: Command) -> u8 {
         Command::SyncAgents { path, config, dry_run } => {
             commands::sandbox_cmds::cmd_sync_agents(&path, config.as_deref(), dry_run)
         }
-        Command::Hook { phase, agent, role, payload, path, config } => {
+        Command::Hook { phase, payload, target, ws } => {
             commands::sandbox_cmds::cmd_hook(&commands::sandbox_cmds::HookCliArgs {
                 phase,
-                agent: &agent,
-                role,
+                agent: &target.agent,
+                role: target.role,
                 payload_opt: payload.as_deref(),
-                repo_root: &path,
-                config_opt: config.as_deref(),
+                repo_root: &ws.path,
+                config_opt: ws.config.as_deref(),
             })
         }
         Command::Mcp { action, path, config } => {
             commands::sandbox_cmds::cmd_mcp(action, &path, config.as_deref())
         }
         Command::Guard { action, path, config } => {
-            commands::sandbox_cmds::cmd_guard(action, &path, config.as_deref())
+            commands::attest_cmds::cmd_guard(action, &path, config.as_deref())
         }
         Command::Attest { action, path, config } => {
-            commands::sandbox_cmds::cmd_attest(action, &path, config.as_deref())
+            commands::attest_cmds::cmd_attest(action, &path, config.as_deref())
         }
         other => dispatch_verify_and_learn(other),
     }
@@ -109,6 +139,23 @@ fn dispatch_verify_and_learn(cmd: Command) -> u8 {
                 &path,
                 config.as_deref(),
             )
+        }
+        other => dispatch_packs(other),
+    }
+}
+
+fn dispatch_packs(cmd: Command) -> u8 {
+    match cmd {
+        Command::ListRules { path, config, lang, format } => {
+            commands::pack_cmds::cmd_list_rules(&path, config.as_deref(), lang.as_deref(), format)
+        }
+        Command::Init { path, force } => commands::pack_cmds::cmd_init(&path, force),
+        Command::Onboard { path, force, dry_run } => {
+            commands::pack_cmds::cmd_onboard(&commands::pack_cmds::OnboardCliArgs {
+                repo_root: &path,
+                force,
+                dry_run,
+            })
         }
         _ => commands::EXIT_ERROR,
     }

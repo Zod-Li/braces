@@ -1,0 +1,7 @@
+id: py-no-eval-exec
+valid:
+  - 'import ast; value = ast.literal_eval(raw)'
+  - 'data = json.loads(raw)'
+invalid:
+  - 'value = eval(user_expr)'
+  - 'exec(script_body)'

@@ -1,0 +1,7 @@
+id: go-no-context-todo
+valid:
+  - 'ctx, cancel := context.WithTimeout(parentCtx, time.Second)'
+  - 'req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)'
+invalid:
+  - 'resp, err := client.Do(context.TODO(), req)'
+  - 'ctx := context.TODO()'

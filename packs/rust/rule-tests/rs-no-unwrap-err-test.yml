@@ -1,0 +1,7 @@
+id: rs-no-unwrap-err
+valid:
+  - 'fn take_err<T, E>(r: Result<T, E>) -> Option<E> { r.err() }'
+  - 'fn check<T, E>(r: Result<T, E>) -> bool { r.is_err() }'
+invalid:
+  - 'fn must_fail<T, E: std::fmt::Debug>(r: Result<T, E>) -> E { r.unwrap_err() }'
+  - 'fn must_fail_msg<T, E: std::fmt::Debug>(r: Result<T, E>) -> E { r.expect_err("expected err") }'

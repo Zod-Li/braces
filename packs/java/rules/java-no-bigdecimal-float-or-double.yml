@@ -1,7 +1,8 @@
 id: java-no-bigdecimal-float-or-double
 language: java
 severity: error
-message: "禁止使用 float/double 字面量或变量构造 BigDecimal；请改用 BigDecimal.valueOf(...) 或字符串构造"
+message: "Disallow constructing `BigDecimal` from `float`/`double` literals or variables; use `BigDecimal.valueOf(...)` or a `String` constructor"
+description: "Counterexample: `new BigDecimal(0.1)` produces `0.1000000000000000055511151231257827021181583404541015625`, silently leaking binary floating-point noise into ledger sums, tax calculations, and invoice equality checks. Remedy: pass exact decimal strings (`new BigDecimal(\"0.1\")`) at ingestion boundaries, or convert a trusted `double` via `BigDecimal.valueOf(d)`."
 rule:
   pattern: new BigDecimal($X)
 semantic:
@@ -13,7 +14,6 @@ semantic:
       - Float
       - java.lang.Double
       - java.lang.Float
-fix: BigDecimal.valueOf($X)
 metadata:
   origin: "braces-builtin/java-monetary"
   risk_level: L1

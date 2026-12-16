@@ -17,5 +17,11 @@ braces-ir = { path = "../braces-ir" }
 braces-syntax = { path = "../braces-syntax" }
 globset.workspace = true
 petgraph.workspace = true
+serde_json.workspace = true
 sqlparser.workspace = true
 thiserror.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile.workspace = true

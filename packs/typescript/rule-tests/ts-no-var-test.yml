@@ -1,0 +1,7 @@
+id: ts-no-var
+valid:
+  - 'const count = 1;'
+  - 'let total = 0;'
+invalid:
+  - 'var count = 1;'
+  - 'for (var i = 0; i < 3; i++) {}'

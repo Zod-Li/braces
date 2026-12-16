@@ -1,0 +1,41 @@
+id: go-no-defer-in-loop
+valid:
+  - |
+    func processAll(paths []string) error {
+        for _, p := range paths {
+            if err := func() error {
+                f, err := os.Open(p)
+                if err != nil {
+                    return err
+                }
+                defer f.Close()
+                return readFile(f)
+            }(); err != nil {
+                return err
+            }
+        }
+        return nil
+    }
+  - |
+    func readOne(p string) error {
+        f, err := os.Open(p)
+        if err != nil {
+            return err
+        }
+        defer f.Close()
+        return readFile(f)
+    }
+invalid:
+  - |
+    func processBad(paths []string) {
+        for _, p := range paths {
+            f, _ := os.Open(p)
+            defer f.Close()
+        }
+    }
+  - |
+    func loopBad(items []Item) {
+        for i := 0; i < len(items); i++ {
+            defer cleanup(items[i])
+        }
+    }

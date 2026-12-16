@@ -1,0 +1,16 @@
+id: py-no-eval-exec
+language: python
+severity: error
+message: "Disallow dynamic code execution via `eval(...)` or `exec(...)` due to code injection risks"
+description: "Counterexample: `eval(expr)` executes `__import__('os').system('id')` even with naive `__builtins__` restrictions, turning user-controlled formulas or config values into full arbitrary code execution. Remedy: use `ast.literal_eval` for Python literals, `json.loads` for data, or an explicit allowlisted AST evaluator."
+rule:
+  any:
+    - pattern: eval($$$ARGS)
+    - pattern: exec($$$ARGS)
+ignores:
+  - "**/tests/**"
+  - "**/test_*.py"
+  - "**/*_test.py"
+metadata:
+  origin: "braces-builtin/python-security"
+  risk_level: L1

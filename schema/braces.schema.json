@@ -8,10 +8,12 @@
       "$ref": "#/$defs/ArchitectureConfig",
       "default": {
         "dag": {
+          "deny_imports": [],
           "enabled": null,
           "enforce_entrypoint_reachability": false,
           "entrypoints": [],
           "layers": [],
+          "library_roots": [],
           "public_seam_names": [
             "contracts",
             "ports",
@@ -21,7 +23,8 @@
             "schemas",
             "manifest",
             "lib",
-            "mod"
+            "mod",
+            "index"
           ]
         }
       }
@@ -104,6 +107,11 @@
         "agents": [],
         "ignores": [
           ".git/**",
+          ".githooks/**",
+          ".claude/**",
+          ".agents/**",
+          ".cursor/**",
+          ".codex/**",
           "target/**",
           "node_modules/**",
           ".scratch/**",
@@ -125,11 +133,13 @@
         "baseline_file": "config/braces_fingerprints.json",
         "entropy": {
           "enforce_boolean_traps": true,
+          "enforce_shallow_modules": true,
           "enforce_shallow_wrappers": true,
           "max_cognitive": 12,
           "max_cyclomatic": 10,
           "max_file_loc": 600,
           "max_func_loc": 60,
+          "max_module_shallow_ratio": 0.75,
           "max_params": 5,
           "passthrough_ratio": 0.8,
           "public_seam_segments": [
@@ -155,9 +165,33 @@
             "qty",
             "quantity"
           ],
+          "forbid_inline_tests_and_mocks": null,
           "forbid_new_without_reason": true,
           "max_assertion_net_drop": 0,
           "zero_tolerance_in": []
+        },
+        "shape": {
+          "discriminant_fields": [
+            "status",
+            "state",
+            "kind",
+            "phase",
+            "side",
+            "order_type",
+            "role"
+          ],
+          "enforce_anonymous_tuple_params": true,
+          "enforce_boolean_state_explosion": true,
+          "enforce_monetary_seam_refinement": true,
+          "enforce_nullable_product_explosion": true,
+          "enforce_parallel_option_result": true,
+          "enforce_sparse_tag_payload": true,
+          "enforce_stringly_typed_discriminants": true,
+          "max_bool_fields_per_type": 3,
+          "max_nullable_fields_per_type": 4,
+          "max_positional_primitive_run": 4,
+          "refined_seam_fields": [],
+          "refinement_rules": []
         }
       }
     },
@@ -167,6 +201,7 @@
         "dirs": [
           "lint/rules"
         ],
+        "disabled_rules": [],
         "test_dirs": [
           "lint/rule-tests"
         ],
@@ -176,6 +211,22 @@
     "sandbox": {
       "$ref": "#/$defs/SandboxConfig",
       "default": {
+        "control_plane_paths": [
+          ".git/hooks/**",
+          ".githooks/**",
+          ".claude/settings.json",
+          ".claude/settings.local.json",
+          ".agents/hooks.json",
+          ".agents/hooks/**",
+          ".agents/plugins/braces/**",
+          ".cursor/hooks.json",
+          ".cursor/mcp.json",
+          ".codex/config.toml",
+          "opencode.json",
+          ".git/braces/**"
+        ],
+        "default_hook_role": null,
+        "max_stop_retries": 3,
         "mode": "kernel-enforced",
         "roles": {
           "architect": {
@@ -251,9 +302,29 @@
     "schema_version": {
       "type": "string",
       "default": "2.0"
+    },
+    "toolchain": {
+      "$ref": "#/$defs/ToolchainConfig",
+      "default": {
+        "enforce_in_check": false,
+        "enforce_in_gate": null,
+        "format_check_commands": [],
+        "typecheck_commands": []
+      }
     }
   },
   "$defs": {
+    "AgentKind": {
+      "description": "Supported coding-agent integration targets configured under `[project].agents`.",
+      "type": "string",
+      "enum": [
+        "claude-code",
+        "antigravity",
+        "cursor",
+        "codex",
+        "opencode"
+      ]
+    },
     "ArchitectureConfig": {
       "description": "Top-level architecture verification settings.",
       "type": "object",
@@ -261,10 +332,12 @@
         "dag": {
           "$ref": "#/$defs/DagConfig",
           "default": {
+            "deny_imports": [],
             "enabled": null,
             "enforce_entrypoint_reachability": false,
             "entrypoints": [],
             "layers": [],
+            "library_roots": [],
             "public_seam_names": [
               "contracts",
               "ports",
@@ -274,7 +347,8 @@
               "schemas",
               "manifest",
               "lib",
-              "mod"
+              "mod",
+              "index"
             ]
           }
         }
@@ -302,7 +376,7 @@
           }
         },
         "format": {
-          "type": "string",
+          "$ref": "#/$defs/AttestationFormat",
           "default": "in-toto-v1"
         },
         "l1_paths": {
@@ -332,6 +406,13 @@
           "minimum": 0
         }
       }
+    },
+    "AttestationFormat": {
+      "description": "Attestation serialization format (`[attestation].format`).",
+      "type": "string",
+      "enum": [
+        "in-toto-v1"
+      ]
     },
     "ContractBindingSpec": {
       "description": "Polyglot algebraic contract binding across SQL / Rust / Python / Go / Java / TS.",
@@ -374,7 +455,23 @@
         "lossless_numeric_precision",
         "aligned_nullability",
         "complete_fields",
-        "unix_nanos_only"
+        "unix_nanos_only",
+        "preserved_refinements"
+      ]
+    },
+    "ContractLang": {
+      "description": "Supported cross-language contract source language (`[[contracts.bindings.sources]]`).",
+      "type": "string",
+      "enum": [
+        "sql",
+        "rust",
+        "python",
+        "go",
+        "java",
+        "kotlin",
+        "typescript",
+        "tsx",
+        "javascript"
       ]
     },
     "ContractSourceSpec": {
@@ -382,7 +479,7 @@
       "type": "object",
       "properties": {
         "lang": {
-          "type": "string"
+          "$ref": "#/$defs/ContractLang"
         },
         "path": {
           "type": "string"
@@ -437,6 +534,13 @@
       "description": "Cross-language unidirectional layer DAG and entrypoint reachability settings.",
       "type": "object",
       "properties": {
+        "deny_imports": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ForbiddenImportRule"
+          }
+        },
         "enabled": {
           "type": [
             "boolean",
@@ -462,6 +566,13 @@
             "$ref": "#/$defs/LayerSpec"
           }
         },
+        "library_roots": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
         "public_seam_names": {
           "type": "array",
           "default": [
@@ -473,7 +584,8 @@
             "schemas",
             "manifest",
             "lib",
-            "mod"
+            "mod",
+            "index"
           ],
           "items": {
             "type": "string"
@@ -486,6 +598,10 @@
       "type": "object",
       "properties": {
         "enforce_boolean_traps": {
+          "type": "boolean",
+          "default": true
+        },
+        "enforce_shallow_modules": {
           "type": "boolean",
           "default": true
         },
@@ -516,6 +632,11 @@
           "format": "uint32",
           "default": 60,
           "minimum": 0
+        },
+        "max_module_shallow_ratio": {
+          "type": "number",
+          "format": "double",
+          "default": 0.75
         },
         "max_params": {
           "type": "integer",
@@ -567,6 +688,13 @@
             "type": "string"
           }
         },
+        "forbid_inline_tests_and_mocks": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "default": null
+        },
         "forbid_new_without_reason": {
           "type": [
             "boolean",
@@ -591,6 +719,29 @@
           }
         }
       }
+    },
+    "ForbiddenImportRule": {
+      "description": "Explicit cross-package or external dependency ban rule (`[architecture.dag.deny_imports]`).",
+      "type": "object",
+      "properties": {
+        "deny": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "from": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string",
+          "default": ""
+        }
+      },
+      "required": [
+        "from",
+        "deny"
+      ]
     },
     "FormalConfig": {
       "description": "Unified formal specification and trace conformance settings (`[formal]`).",
@@ -774,13 +925,18 @@
           "type": "array",
           "default": [],
           "items": {
-            "type": "string"
+            "$ref": "#/$defs/AgentKind"
           }
         },
         "ignores": {
           "type": "array",
           "default": [
             ".git/**",
+            ".githooks/**",
+            ".claude/**",
+            ".agents/**",
+            ".cursor/**",
+            ".codex/**",
             "target/**",
             "node_modules/**",
             ".scratch/**",
@@ -829,11 +985,13 @@
           "$ref": "#/$defs/EntropyLimits",
           "default": {
             "enforce_boolean_traps": true,
+            "enforce_shallow_modules": true,
             "enforce_shallow_wrappers": true,
             "max_cognitive": 12,
             "max_cyclomatic": 10,
             "max_file_loc": 600,
             "max_func_loc": 60,
+            "max_module_shallow_ratio": 0.75,
             "max_params": 5,
             "passthrough_ratio": 0.8,
             "public_seam_segments": [
@@ -862,12 +1020,80 @@
               "qty",
               "quantity"
             ],
+            "forbid_inline_tests_and_mocks": null,
             "forbid_new_without_reason": true,
             "max_assertion_net_drop": 0,
             "zero_tolerance_in": []
           }
+        },
+        "shape": {
+          "$ref": "#/$defs/ShapePolicy",
+          "default": {
+            "discriminant_fields": [
+              "status",
+              "state",
+              "kind",
+              "phase",
+              "side",
+              "order_type",
+              "role"
+            ],
+            "enforce_anonymous_tuple_params": true,
+            "enforce_boolean_state_explosion": true,
+            "enforce_monetary_seam_refinement": true,
+            "enforce_nullable_product_explosion": true,
+            "enforce_parallel_option_result": true,
+            "enforce_sparse_tag_payload": true,
+            "enforce_stringly_typed_discriminants": true,
+            "max_bool_fields_per_type": 3,
+            "max_nullable_fields_per_type": 4,
+            "max_positional_primitive_run": 4,
+            "refined_seam_fields": [],
+            "refinement_rules": []
+          }
         }
       }
+    },
+    "RefinementDomainKind": {
+      "description": "Value-domain refinement class enforced on public seam fields (`[[ratchet.shape.refinement_rules]]`).",
+      "oneOf": [
+        {
+          "description": "Non-negative monetary value: forbids raw floats, raw strings, and signed raw integers.",
+          "type": "string",
+          "const": "non-negative-monetary"
+        },
+        {
+          "description": "Signed monetary value (e.g. `PnL`, balance): forbids raw floats and raw strings.",
+          "type": "string",
+          "const": "signed-monetary"
+        },
+        {
+          "description": "Non-negative quantity/count: forbids raw floats, raw strings, and signed raw integers.",
+          "type": "string",
+          "const": "non-negative-quantity"
+        },
+        {
+          "description": "Domain-branded newtype required: forbids all raw primitive types (strings, ints, floats, bools).",
+          "type": "string",
+          "const": "domain-newtype"
+        }
+      ]
+    },
+    "RefinementFieldRule": {
+      "description": "Explicit field-to-refinement domain rule enforced on public seam records.",
+      "type": "object",
+      "properties": {
+        "domain": {
+          "$ref": "#/$defs/RefinementDomainKind"
+        },
+        "field": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "field",
+        "domain"
+      ]
     },
     "RoleSandboxPolicy": {
       "description": "Filesystem and network boundary policy for a single [`SandboxRole`].",
@@ -913,6 +1139,13 @@
             "type": "string"
           }
         },
+        "disabled_rules": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
         "test_dirs": {
           "type": "array",
           "default": [
@@ -932,6 +1165,43 @@
       "description": "OS kernel / worktree cognitive isolation settings (`[sandbox]`).",
       "type": "object",
       "properties": {
+        "control_plane_paths": {
+          "type": "array",
+          "default": [
+            ".git/hooks/**",
+            ".githooks/**",
+            ".claude/settings.json",
+            ".claude/settings.local.json",
+            ".agents/hooks.json",
+            ".agents/hooks/**",
+            ".agents/plugins/braces/**",
+            ".cursor/hooks.json",
+            ".cursor/mcp.json",
+            ".codex/config.toml",
+            "opencode.json",
+            ".git/braces/**"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "default_hook_role": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SandboxRole"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "max_stop_retries": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 3,
+          "minimum": 0
+        },
         "mode": {
           "$ref": "#/$defs/SandboxMode",
           "default": "kernel-enforced"
@@ -1036,6 +1306,135 @@
         "worktree-witness",
         "disabled"
       ]
+    },
+    "SandboxRole": {
+      "description": "Epistemic role executed inside an isolated sandbox boundary.",
+      "type": "string",
+      "enum": [
+        "architect",
+        "contract",
+        "worker",
+        "blind-tdd",
+        "verifier"
+      ]
+    },
+    "ShapePolicy": {
+      "description": "Codebase-shape illegal-state-unrepresentable and refinement-type policy (`[ratchet.shape]`).",
+      "type": "object",
+      "properties": {
+        "discriminant_fields": {
+          "type": "array",
+          "default": [
+            "status",
+            "state",
+            "kind",
+            "phase",
+            "side",
+            "order_type",
+            "role"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "enforce_anonymous_tuple_params": {
+          "type": "boolean",
+          "default": true
+        },
+        "enforce_boolean_state_explosion": {
+          "type": "boolean",
+          "default": true
+        },
+        "enforce_monetary_seam_refinement": {
+          "type": "boolean",
+          "default": true
+        },
+        "enforce_nullable_product_explosion": {
+          "type": "boolean",
+          "default": true
+        },
+        "enforce_parallel_option_result": {
+          "type": "boolean",
+          "default": true
+        },
+        "enforce_sparse_tag_payload": {
+          "type": "boolean",
+          "default": true
+        },
+        "enforce_stringly_typed_discriminants": {
+          "type": "boolean",
+          "default": true
+        },
+        "max_bool_fields_per_type": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 3,
+          "minimum": 0
+        },
+        "max_nullable_fields_per_type": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 4,
+          "minimum": 0
+        },
+        "max_positional_primitive_run": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 4,
+          "minimum": 0
+        },
+        "refined_seam_fields": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "refinement_rules": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/RefinementFieldRule"
+          }
+        }
+      }
+    },
+    "ToolchainConfig": {
+      "description": "External compiler typechecker and formatter gate settings (`[toolchain]`).",
+      "type": "object",
+      "properties": {
+        "enforce_in_check": {
+          "type": "boolean",
+          "default": false
+        },
+        "enforce_in_gate": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "default": null
+        },
+        "format_check_commands": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "typecheck_commands": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
     }
   }
 }

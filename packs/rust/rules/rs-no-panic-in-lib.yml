@@ -1,0 +1,17 @@
+id: rs-no-panic-in-lib
+language: rust
+severity: warning
+message: "Avoid calling `panic!(...)` directly in production code; return a `Result` instead"
+description: "Counterexample: `panic!(\"unexpected state {}\", s)` crashes the host process or poisons `Mutex` locks across unrelated requests when a library encounters invalid input or upstream drift. Remedy: return a typed `Result<T, DomainError>` so callers can recover, retry, or fail closed cleanly."
+rule:
+  pattern: panic!($$$ARGS)
+ignores:
+  - "**/tests/**"
+  - "**/*_test.rs"
+  - "**/*_tests.rs"
+  - "**/benches/**"
+  - "**/examples/**"
+  - "**/build.rs"
+metadata:
+  origin: "braces-builtin/rust-no-panic"
+  risk_level: L2

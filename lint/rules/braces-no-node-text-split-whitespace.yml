@@ -1,0 +1,14 @@
+id: braces-no-node-text-split-whitespace
+language: rust
+severity: error
+message: "Do not tokenize CST node text via `.text().split_whitespace()`; inline block comments (`async/*x*/unsafe`, `const /* unsafe */`) break whitespace tokenization. Inspect CST keyword/modifier children directly or delegate to `jvm_modifiers::has_jvm_modifier_any`."
+description: "Counterexample: `c.text().split_whitespace().any(|t| t == \"unsafe\")` misses `pub async/*x*/unsafe fn` and false-positives on `pub const /* do not use unsafe */ extern \"C\" fn`. Remedy: traverse unnamed CST children (`!tok.is_named() && tok.text().trim() == \"unsafe\"`) or reuse `jvm_modifiers::has_jvm_modifier_any`."
+rule:
+  pattern: $NODE.text().split_whitespace()
+ignores:
+  - "**/tests/**"
+  - "**/*_test.rs"
+  - "**/*_tests.rs"
+metadata:
+  origin: "braces-self-dogfood/cst-modifier-hygiene"
+  risk_level: L2

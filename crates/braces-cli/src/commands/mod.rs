@@ -1,6 +1,10 @@
+pub mod attest_cmds;
 pub mod core_cmds;
+pub mod daemon_ratchet_cmds;
+pub mod gate_cmds;
 pub mod learn_plugin_cmds;
 pub mod mutate_formal_cmds;
+pub mod pack_cmds;
 pub mod sandbox_cmds;
 
 use std::fs;

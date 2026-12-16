@@ -1,0 +1,17 @@
+id: ts-no-console-log
+language: typescript
+severity: warning
+message: "Avoid leaving `console.log(...)` in production code; use structured logging or `console.warn`/`console.error`"
+description: "Counterexample: `console.log('jwt', headers)` bypasses structured logging, correlation IDs, and secret redaction filters in Node/browser production runtimes. Remedy: remove stray debug output or log through the service's structured logger with explicit severity levels."
+rule:
+  pattern: console.log($$$ARGS)
+ignores:
+  - "**/*.test.ts"
+  - "**/*.spec.ts"
+  - "**/tests/**"
+  - "**/__tests__/**"
+  - "**/scripts/**"
+  - "**/bin/**"
+metadata:
+  origin: "braces-builtin/ts-observability"
+  risk_level: L3

@@ -1,0 +1,17 @@
+id: kt-no-bigdecimal-float-or-double
+language: kotlin
+severity: error
+message: "Disallow constructing `BigDecimal` from `Double`/`Float` in Kotlin; use `BigDecimal.valueOf(...)` or a `String` constructor"
+description: "Counterexample: `BigDecimal(0.1)` in Kotlin calls the Java `double` constructor and creates `0.1000000000000000055511151231257827021181583404541015625`, corrupting financial totals and `compareTo` assertions. Remedy: construct from exact decimal strings (`BigDecimal(\"0.1\")`) or use `BigDecimal.valueOf(d)` when bridging from a `Double`."
+rule:
+  pattern: BigDecimal($X)
+semantic:
+  X:
+    type_matches:
+      - Double
+      - Float
+      - double
+      - float
+metadata:
+  origin: "braces-builtin/kotlin-monetary"
+  risk_level: L1

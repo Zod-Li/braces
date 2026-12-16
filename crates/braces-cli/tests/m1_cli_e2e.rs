@@ -43,14 +43,14 @@ fn run_braces(args: &[&str]) -> Result<Output, std::io::Error> {
 }
 
 #[test]
-fn m1_cli_test_rules_and_fix_dry_run_and_write() -> TestResult {
-    let tmp = TempDir::new("fix")?;
+fn m1_cli_test_rules_rejects_removed_fix_subcommand_and_emits_why_descriptions() -> TestResult {
+    let tmp = TempDir::new("no-fix")?;
     tmp.write(
         "braces.toml",
         r#"schema_version = "2.0"
 
 [project]
-name = "m1-fix-test"
+name = "m1-no-fix-test"
 profiles = ["strict-architecture"]
 
 [rules]
@@ -75,25 +75,52 @@ public class OrderCalc {
     let tr = run_braces(&["test-rules", "--path", root, "--config", cfg])?;
     assert_eq!(tr.status.code(), Some(0));
 
-    let dry = run_braces(&["fix", "--path", root, "--config", cfg, "--dry-run"])?;
-    assert_eq!(dry.status.code(), Some(0));
+    // Removed `braces fix` subcommand must be rejected by CLI parser (non-zero exit) and not touch files.
+    let fix_rejected = run_braces(&["fix", "--path", root, "--config", cfg])?;
+    assert_ne!(
+        fix_rejected.status.code(),
+        Some(0),
+        "removed `braces fix` subcommand must fail with non-zero exit code"
+    );
     assert_eq!(
         std::fs::read_to_string(tmp.path.join("src/OrderCalc.java"))?,
-        orig_java,
-        "dry-run must not mutate file on disk"
+        orig_java
     );
 
-    let applied = run_braces(&["fix", "--path", root, "--config", cfg])?;
-    assert_eq!(applied.status.code(), Some(0));
-    let updated_java = std::fs::read_to_string(tmp.path.join("src/OrderCalc.java"))?;
-    assert!(updated_java.contains("BigDecimal.valueOf(rate)"));
-    assert!(!updated_java.contains("new BigDecimal(rate)"));
+    // `braces scan` text and JSON outputs propagate the counterexample `description`.
+    let scan_text = run_braces(&["scan", "--path", root, "--config", cfg, "--no-cache"])?;
+    assert_eq!(scan_text.status.code(), Some(0));
+    let text_stdout = String::from_utf8(scan_text.stdout)?;
+    assert!(
+        text_stdout.contains("java-no-bigdecimal-float-or-double")
+            && text_stdout.contains("why: ")
+            && text_stdout.contains("Counterexample:"),
+        "expected `why: ... Counterexample:` in scan text output, got:\n{text_stdout}"
+    );
 
-    // After fix, ratchet init + check should pass cleanly.
-    let init = run_braces(&["ratchet", "--path", root, "--config", cfg, "init"])?;
-    assert_eq!(init.status.code(), Some(0));
-    let check = run_braces(&["check", "--path", root, "--config", cfg])?;
-    assert_eq!(check.status.code(), Some(0));
+    let scan_json = run_braces(&[
+        "scan",
+        "--path",
+        root,
+        "--config",
+        cfg,
+        "--no-cache",
+        "--format",
+        "json",
+    ])?;
+    assert_eq!(scan_json.status.code(), Some(0));
+    let payload: serde_json::Value = serde_json::from_slice(&scan_json.stdout)?;
+    let findings = payload["findings"]
+        .as_array()
+        .ok_or("missing findings array")?;
+    let java_finding = findings
+        .iter()
+        .find(|f| f["rule_id"].as_str() == Some("java-no-bigdecimal-float-or-double"))
+        .ok_or("expected java-no-bigdecimal-float-or-double finding")?;
+    let desc = java_finding["description"]
+        .as_str()
+        .ok_or("expected description on JSON scan finding")?;
+    assert!(desc.contains("Counterexample:") && desc.contains("Remedy:"));
 
     Ok(())
 }
@@ -280,7 +307,7 @@ use_builtin_packs = true
     );
     assert_eq!(warm_misses, 0);
 
-    // Ratchet init -> check passes; introducing lookahead violation fails check.
+    // Ratchet init -> check passes; introducing builtin rule violation fails check.
     let init = run_braces(&["ratchet", "--path", root, "--config", cfg, "init"])?;
     assert_eq!(init.status.code(), Some(0));
     let check_ok = run_braces(&["check", "--path", root, "--config", cfg])?;
@@ -288,7 +315,7 @@ use_builtin_packs = true
 
     tmp.write(
         "src/alpha.py",
-        "def leak(df):\n    return df.shift(-1)\n",
+        "from datetime import datetime\n\ndef leak():\n    return datetime.utcnow()\n",
     )?;
     let check_fail = run_braces(&["check", "--path", root, "--config", cfg])?;
     assert_eq!(check_fail.status.code(), Some(1));

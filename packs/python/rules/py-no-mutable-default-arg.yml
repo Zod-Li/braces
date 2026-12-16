@@ -1,0 +1,18 @@
+id: py-no-mutable-default-arg
+language: python
+severity: error
+message: "Disallow mutable default arguments (`[]`, `{}`, `set()`); default to `None` and initialize inside the function body"
+description: "Counterexample: `def add_item(x, items=[]): items.append(x); return items` shares a single list across every call, leaking one customer's cart items into subsequent requests. Remedy: default to `items: list[T] | None = None` and allocate `items = [] if items is None else list(items)` inside the body."
+rule:
+  any:
+    - kind: default_parameter
+    - kind: typed_default_parameter
+  has:
+    field: value
+    any:
+      - kind: list
+      - kind: dictionary
+      - kind: set
+metadata:
+  origin: "braces-builtin/python-correctness"
+  risk_level: L2

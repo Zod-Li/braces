@@ -1,6 +1,0 @@
-id: rs-no-stringly-side
-valid:
-  - 'fn f(s: Side) -> bool { matches!(s, Side::Long) }'
-  - 'fn g(v: &str) -> bool { v.eq_ignore_ascii_case("nyse") }'
-invalid:
-  - 'fn h(side: &str) -> bool { side.eq_ignore_ascii_case("LONG") }'

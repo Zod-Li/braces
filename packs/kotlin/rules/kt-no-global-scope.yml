@@ -1,0 +1,17 @@
+id: kt-no-global-scope
+language: kotlin
+severity: error
+message: "Disallow unstructured concurrency via `GlobalScope.launch` / `GlobalScope.async`; use a bounded `CoroutineScope`"
+description: "Counterexample: `GlobalScope.launch { syncCache() }` detaches work from structured concurrency, leaking coroutines past request/activity lifecycles and silently dropping exceptions or cancellation signals. Remedy: inject a lifecycle-bound `CoroutineScope` or use `coroutineScope { ... }` / `supervisorScope { ... }`."
+rule:
+  kind: call_expression
+  has:
+    kind: navigation_expression
+    regex: '^GlobalScope\.(launch|async)$'
+ignores:
+  - "**/test/**"
+  - "**/*Test.kt"
+  - "**/*Tests.kt"
+metadata:
+  origin: "braces-builtin/kotlin-concurrency"
+  risk_level: L2

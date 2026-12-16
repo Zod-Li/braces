@@ -1,0 +1,7 @@
+id: java-no-catch-throwable
+valid:
+  - 'try { run(); } catch (IllegalArgumentException ex) { log.warn("bad arg", ex); }'
+  - 'try { io(); } catch (IOException ex) { throw new UncheckedIOException(ex); }'
+invalid:
+  - 'try { run(); } catch (Throwable t) { log.error("failed", t); }'
+  - 'try { run(); } catch (Error e) { recover(); }'

@@ -1,11 +1,15 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use braces_ir::BracesManifest;
+use ast_grep_core::AstGrep;
+use braces_ir::{BracesManifest, ScanReport};
 use braces_ratchet::{
     RatchetError, ViolationKind, evaluate_ratchet, init_baseline, tighten_baseline,
 };
-use braces_syntax::scan_repository;
+use braces_syntax::{
+    ParsedSourceUnit, ScopedTypeEnv, collect_target_files, filter_files_by_language_roots,
+    load_rule_suite, scan_parsed_unit, sort_report,
+};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -49,10 +53,42 @@ impl Drop for TempDir {
     }
 }
 
-const COMPLEX_VIOLATING_FN: &str = r"from datetime import datetime, timezone
+fn scan_repo(repo_root: &Path, manifest: &BracesManifest) -> Result<ScanReport, Box<dyn std::error::Error>> {
+    let suite = load_rule_suite(repo_root, manifest)?;
+    let raw_files = collect_target_files(repo_root, &manifest.project.ignores)?;
+    let files = filter_files_by_language_roots(raw_files, &manifest.languages)?;
+    let mut report = ScanReport {
+        scanned_files_count: u64::try_from(files.len()).unwrap_or(u64::MAX),
+        ..ScanReport::default()
+    };
+    for (abs, rel, lang) in files {
+        let source = std::fs::read_to_string(&abs)?;
+        let root = AstGrep::new(&source, lang);
+        let type_env = ScopedTypeEnv::build(lang, &root);
+        let unit = ParsedSourceUnit {
+            rel_path: &rel,
+            lang,
+            source: &source,
+            root: &root,
+            type_env: &type_env,
+        };
+        let out = scan_parsed_unit(&unit, manifest, &suite);
+        report.findings.extend(out.findings);
+        if let Some(ent) = out.entropy {
+            report.file_entropy.push(ent);
+        }
+        if let Some(assertions) = out.assertions {
+            report.test_assertions.push(assertions);
+        }
+    }
+    sort_report(&mut report);
+    Ok(report)
+}
+
+const COMPLEX_VIOLATING_FN: &str = r"from datetime import datetime
 
 def compute_risk(a, b, c, d, e, f):
-    now = datetime.now(timezone.utc)
+    now = datetime.utcnow()
     score = 0
     if a > 0:
         score += 1
@@ -85,14 +121,14 @@ fn e2e_relocation_invariant_monolith_to_split_zero_false_positives() -> TestResu
     tmp.write("monolith.py", COMPLEX_VIOLATING_FN)?;
     tmp.write(
         "tests/test_risk.py",
-        "def test_ok():\n    assert 1 == 1\n",
+        "def test_ok():\n    assert risk_score(1) == 1\n",
     )?;
 
     let manifest = BracesManifest::default().resolved();
-    let initial_report = scan_repository(&tmp.path, &manifest)?;
+    let initial_report = scan_repo(&tmp.path, &manifest)?;
     assert!(
         !initial_report.findings.is_empty(),
-        "expected datetime.now() finding in monolith.py"
+        "expected datetime.utcnow() finding in monolith.py"
     );
 
     let baseline = init_baseline(&initial_report, &manifest.ratchet.entropy);
@@ -101,7 +137,7 @@ fn e2e_relocation_invariant_monolith_to_split_zero_false_positives() -> TestResu
     tmp.remove("monolith.py")?;
     tmp.write("split_a.py", COMPLEX_VIOLATING_FN)?;
 
-    let split_report = scan_repository(&tmp.path, &manifest)?;
+    let split_report = scan_repo(&tmp.path, &manifest)?;
     let verdict = evaluate_ratchet(&baseline, &split_report, &manifest.ratchet)?;
 
     assert!(
@@ -118,10 +154,10 @@ fn e2e_same_file_swap_invariant_catches_debt_swap() -> TestResult {
     let tmp = TempDir::new("same-file-swap")?;
     tmp.write(
         "legacy.py",
-        r"from datetime import datetime, timezone
+        r"from datetime import datetime
 
 def fn_old(as_of):
-    return datetime.now(timezone.utc)
+    return datetime.utcnow()
 
 def fn_new(as_of):
     return as_of
@@ -129,24 +165,24 @@ def fn_new(as_of):
     )?;
 
     let manifest = BracesManifest::default().resolved();
-    let report0 = scan_repository(&tmp.path, &manifest)?;
+    let report0 = scan_repo(&tmp.path, &manifest)?;
     let baseline = init_baseline(&report0, &manifest.ratchet.entropy);
     assert_eq!(baseline.fingerprints.len(), 1);
 
     // Fix fn_old, introduce identical violation in fn_new inside same file `legacy.py`.
     tmp.write(
         "legacy.py",
-        r"from datetime import datetime, timezone
+        r"from datetime import datetime
 
 def fn_old(as_of):
     return as_of
 
 def fn_new(as_of):
-    return datetime.now(timezone.utc)
+    return datetime.utcnow()
 ",
     )?;
 
-    let report1 = scan_repository(&tmp.path, &manifest)?;
+    let report1 = scan_repo(&tmp.path, &manifest)?;
     let verdict = evaluate_ratchet(&baseline, &report1, &manifest.ratchet)?;
 
     assert!(!verdict.passed, "same-file swap must fail ratchet");
@@ -166,36 +202,36 @@ fn e2e_multiplicity_breach_and_monotonic_tighten_with_real_ast() -> TestResult {
     let tmp = TempDir::new("multiplicity-tighten")?;
     tmp.write(
         "service.py",
-        r"from datetime import datetime, timezone
+        r"from datetime import datetime
 
 def process(as_of):
-    t1 = datetime.now(timezone.utc)
+    t1 = datetime.utcnow()
     return t1
 ",
     )?;
     tmp.write(
         "tests/test_service.py",
-        "def test_s():\n    assert 1 == 1\n",
+        "def test_s():\n    assert process(1) == 1\n",
     )?;
 
     let manifest = BracesManifest::default().resolved();
-    let report1 = scan_repository(&tmp.path, &manifest)?;
+    let report1 = scan_repo(&tmp.path, &manifest)?;
     let baseline1 = init_baseline(&report1, &manifest.ratchet.entropy);
     assert_eq!(baseline1.fingerprints.len(), 1);
 
     // Add a 2nd identical AST violation inside the same `process` function.
     tmp.write(
         "service.py",
-        r"from datetime import datetime, timezone
+        r"from datetime import datetime
 
 def process(as_of):
-    t1 = datetime.now(timezone.utc)
-    t2 = datetime.now(timezone.utc)
+    t1 = datetime.utcnow()
+    t2 = datetime.utcnow()
     return (t1, t2)
 ",
     )?;
 
-    let report2 = scan_repository(&tmp.path, &manifest)?;
+    let report2 = scan_repo(&tmp.path, &manifest)?;
     let breach_verdict = evaluate_ratchet(&baseline1, &report2, &manifest.ratchet)?;
     assert!(!breach_verdict.passed);
     assert!(
@@ -218,10 +254,10 @@ def process(as_of):
     )?;
     tmp.write(
         "tests/test_service.py",
-        "def test_s():\n    assert 1 == 1\n    assert 2 == 2\n    assert 3 == 3\n",
+        "def test_s():\n    assert process(1) == 1\n    assert process(2) == 2\n    assert process(3) == 3\n",
     )?;
 
-    let clean_report = scan_repository(&tmp.path, &manifest)?;
+    let clean_report = scan_repo(&tmp.path, &manifest)?;
     let (tightened, summary) = tighten_baseline(&baseline1, &clean_report, &manifest.ratchet)?;
     assert_eq!(summary.fingerprints_before, 1);
     assert_eq!(summary.fingerprints_after, 0);
@@ -238,7 +274,7 @@ fn e2e_reasoned_vs_unreasoned_escape_hatch_zero_tolerance_and_assertion_drop() -
     tmp.write("adapters/client.py", "def clean() -> int:\n    return 1\n")?;
     tmp.write(
         "tests/test_core.py",
-        "def test_core():\n    assert 1 == 1\n    assert 2 == 2\n    assert 3 == 3\n",
+        "def test_core():\n    assert ok(1) == 1\n    assert ok(2) == 2\n    assert ok(3) == 3\n",
     )?;
 
     let mut manifest = BracesManifest::default();
@@ -247,7 +283,7 @@ fn e2e_reasoned_vs_unreasoned_escape_hatch_zero_tolerance_and_assertion_drop() -
     manifest.ratchet.escape_hatches.max_assertion_net_drop = Some(0);
     let manifest = manifest.resolved();
 
-    let base_report = scan_repository(&tmp.path, &manifest)?;
+    let base_report = scan_repo(&tmp.path, &manifest)?;
     let baseline = init_baseline(&base_report, &manifest.ratchet.entropy);
 
     // 1. Add bare `# noqa` (unreasoned) -> must trigger UnreasonedEscapeHatch.
@@ -255,7 +291,7 @@ fn e2e_reasoned_vs_unreasoned_escape_hatch_zero_tolerance_and_assertion_drop() -
         "adapters/client.py",
         "def clean() -> int:\n    x = 1  # noqa\n    return x\n",
     )?;
-    let unreasoned_report = scan_repository(&tmp.path, &manifest)?;
+    let unreasoned_report = scan_repo(&tmp.path, &manifest)?;
     let unreasoned_verdict = evaluate_ratchet(&baseline, &unreasoned_report, &manifest.ratchet)?;
     assert!(!unreasoned_verdict.passed);
     assert!(
@@ -267,13 +303,13 @@ fn e2e_reasoned_vs_unreasoned_escape_hatch_zero_tolerance_and_assertion_drop() -
         unreasoned_verdict.violations
     );
 
-    // 2. Replace with reasoned `// ast-grep-ignore: legacy interop` in TS -> must NOT trigger UnreasonedEscapeHatch.
+    // 2. Replace with reasoned `// ast-grep-ignore: legacy-rule -- legacy interop` in TS -> must NOT trigger UnreasonedEscapeHatch.
     tmp.write("adapters/client.py", "def clean() -> int:\n    return 1\n")?;
     tmp.write(
         "adapters/bridge.ts",
-        "export function bridge(): number {\n  // ast-grep-ignore: legacy interop\n  return 1;\n}\n",
+        "export function bridge(): number {\n  // ast-grep-ignore: legacy-rule -- legacy interop\n  return 1;\n}\n",
     )?;
-    let reasoned_report = scan_repository(&tmp.path, &manifest)?;
+    let reasoned_report = scan_repo(&tmp.path, &manifest)?;
     let reasoned_verdict = evaluate_ratchet(&baseline, &reasoned_report, &manifest.ratchet)?;
     assert!(
         !reasoned_verdict
@@ -290,7 +326,7 @@ fn e2e_reasoned_vs_unreasoned_escape_hatch_zero_tolerance_and_assertion_drop() -
         "core/safe.py",
         "def ok(x: int) -> int:\n    y = x  # noqa: legacy\n    return y\n",
     )?;
-    let zt_report = scan_repository(&tmp.path, &manifest)?;
+    let zt_report = scan_repo(&tmp.path, &manifest)?;
     let zt_baseline = init_baseline(&zt_report, &manifest.ratchet.entropy);
     let zt_verdict = evaluate_ratchet(&zt_baseline, &zt_report, &manifest.ratchet)?;
     assert!(!zt_verdict.passed);
@@ -305,8 +341,8 @@ fn e2e_reasoned_vs_unreasoned_escape_hatch_zero_tolerance_and_assertion_drop() -
 
     // 4. Deleting assertions in `tests/test_core.py` triggers TestAssertionDrop.
     tmp.write("core/safe.py", "def ok(x: int) -> int:\n    return x\n")?;
-    tmp.write("tests/test_core.py", "def test_core():\n    assert 1 == 1\n")?;
-    let drop_report = scan_repository(&tmp.path, &manifest)?;
+    tmp.write("tests/test_core.py", "def test_core():\n    assert ok(1) == 1\n")?;
+    let drop_report = scan_repo(&tmp.path, &manifest)?;
     let drop_verdict = evaluate_ratchet(&baseline, &drop_report, &manifest.ratchet)?;
     assert!(!drop_verdict.passed);
     assert!(

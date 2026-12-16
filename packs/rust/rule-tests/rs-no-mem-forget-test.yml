@@ -1,0 +1,7 @@
+id: rs-no-mem-forget
+valid:
+  - 'fn keep(buf: Vec<u8>) -> std::mem::ManuallyDrop<Vec<u8>> { std::mem::ManuallyDrop::new(buf) }'
+  - 'fn release(buf: Vec<u8>) { drop(buf); }'
+invalid:
+  - 'fn leak_handle(h: Vec<u8>) { std::mem::forget(h); }'
+  - 'fn leak_core(h: Vec<u8>) { core::mem::forget(h); }'

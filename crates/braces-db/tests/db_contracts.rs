@@ -1,15 +1,14 @@
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use braces_db::{
-    ContentCache, DaemonClient, SmartCache, compute_unit_cache_key, serve_daemon,
-};
+use braces_db::{ContentCache, DaemonClient, SmartCache, serve_daemon};
 use braces_ir::{
     CachedFileUnit, DaemonConfig, DiagnosticFinding, FileEntropyReport, FileSemanticFacts,
-    FindingCategory, Severity, SourceSpan, StableFingerprint, TestAssertionFileCount,
+    FileSigSummary, FindingCategory, Severity, SourceSpan, StableFingerprint,
+    TestAssertionFileCount,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -57,13 +56,16 @@ fn sample_cached_unit(rel_path: &str) -> CachedFileUnit {
                 "blake3hash",
             ),
             suppression_reason: None,
-            fix_suggestion: Some("Use explicit as_of".to_owned()),
+            description: Some("Use explicit as_of timestamp instead of ambient wallclock".to_owned()),
         }],
         entropy: Some(FileEntropyReport {
             file_path: rel_path.to_owned(),
             language: "python".to_owned(),
             code_loc: 10,
             functions: Vec::new(),
+            public_functions: 0,
+            shallow_public_functions: 0,
+            is_shallow_module: false,
         }),
         assertions: Some(TestAssertionFileCount {
             file_path: rel_path.to_owned(),
@@ -73,34 +75,15 @@ fn sample_cached_unit(rel_path: &str) -> CachedFileUnit {
             file_path: rel_path.to_owned(),
             language: "python".to_owned(),
             package: "app".to_owned(),
-            imports: Vec::new(),
-            symbols: Vec::new(),
-            referenced_identifiers: Vec::new(),
-            local_var_types: BTreeMap::new(),
-            declarations: Vec::new(),
+            ..FileSemanticFacts::default()
         },
     }
 }
 
-#[test]
-fn compute_unit_cache_key_is_deterministic_and_sensitive_to_all_inputs() {
-    let k1 = compute_unit_cache_key("cfg_abc", "src/main.rs", "fn main() {}");
-    let k2 = compute_unit_cache_key("cfg_abc", "src/main.rs", "fn main() {}");
-    assert_eq!(k1, k2);
-    assert_ne!(k1, "");
-
-    assert_ne!(
-        k1,
-        compute_unit_cache_key("cfg_xyz", "src/main.rs", "fn main() {}")
-    );
-    assert_ne!(
-        k1,
-        compute_unit_cache_key("cfg_abc", "src/other.rs", "fn main() {}")
-    );
-    assert_ne!(
-        k1,
-        compute_unit_cache_key("cfg_abc", "src/main.rs", "fn main() { let x = 1; }")
-    );
+fn test_slot_key(cfg: &str, rel_path: &str, content: &str) -> String {
+    blake3::hash(format!("{cfg}\0{rel_path}\0{content}").as_bytes())
+        .to_hex()
+        .to_string()
 }
 
 #[test]
@@ -109,28 +92,32 @@ fn content_cache_put_get_stats_and_persistence() -> TestResult {
     let cache_dir = tmp.path.join("cache");
     let cache_str = cache_dir.to_str().ok_or("non-utf8 cache dir")?;
 
-    let key_a = compute_unit_cache_key("cfg1", "src/a.py", "def a(): pass");
-    let key_b = compute_unit_cache_key("cfg1", "src/b.py", "def b(): pass");
+    let key_a = test_slot_key("cfg1", "src/a.py", "def a(): pass");
+    let key_b = test_slot_key("cfg1", "src/b.py", "def b(): pass");
     let unit_a = sample_cached_unit("src/a.py");
     let unit_b = sample_cached_unit("src/b.py");
 
     {
         let cache = ContentCache::open(&tmp.path, Some(cache_str))?;
-        let empty = cache.get_many(std::slice::from_ref(&key_a))?;
+        let empty = cache.get_unit_slots(&[("src/a.py".to_owned(), key_a.clone())])?;
         assert_eq!(empty.len(), 0);
 
-        cache.put_many(&[
-            (key_a.clone(), unit_a.clone()),
-            (key_b.clone(), unit_b.clone()),
+        cache.put_unit_slots(&[
+            ("src/a.py".to_owned(), key_a.clone(), unit_a.clone()),
+            ("src/b.py".to_owned(), key_b.clone(), unit_b.clone()),
         ])?;
         let stats = cache.stats()?;
         assert_eq!(stats.entries, 2);
         assert!(cache.db_path().exists());
 
-        let got = cache.get_many(&[key_a.clone(), key_b.clone(), "missing_key".to_owned()])?;
+        let got = cache.get_unit_slots(&[
+            ("src/a.py".to_owned(), key_a.clone()),
+            ("src/b.py".to_owned(), key_b.clone()),
+            ("src/missing.py".to_owned(), "missing_key".to_owned()),
+        ])?;
         assert_eq!(got.len(), 2);
         assert_eq!(
-            serde_json::to_string(got.get(&key_a).ok_or("missing key_a")?)?,
+            serde_json::to_string(got.get("src/a.py").ok_or("missing src/a.py")?)?,
             serde_json::to_string(&unit_a)?
         );
     }
@@ -139,7 +126,7 @@ fn content_cache_put_get_stats_and_persistence() -> TestResult {
     let reopened = ContentCache::open(&tmp.path, Some(cache_str))?;
     let stats_reopened = reopened.stats()?;
     assert_eq!(stats_reopened.entries, 2);
-    let got_after = reopened.get_many(&[key_b])?;
+    let got_after = reopened.get_unit_slots(&[("src/b.py".to_owned(), key_b)])?;
     assert_eq!(got_after.len(), 1);
     assert_eq!(
         serde_json::to_string(got_after.values().next().ok_or("missing unit_b")?)?,
@@ -196,14 +183,14 @@ fn daemon_socket_lifecycle_smart_cache_and_fallback() -> TestResult {
     let smart_live = SmartCache::open(&tmp.path, &cfg)?;
     assert!(matches!(smart_live, SmartCache::Daemon(_)));
 
-    let key = compute_unit_cache_key("cfg1", "src/live.py", "def live(): pass");
+    let key = test_slot_key("cfg1", "src/live.py", "def live(): pass");
     let unit = sample_cached_unit("src/live.py");
-    smart_live.put_many(&[(key.clone(), unit.clone())])?;
+    smart_live.put_unit_slots(&[("src/live.py".to_owned(), key.clone(), unit.clone())])?;
 
-    let fetched = smart_live.get_many(std::slice::from_ref(&key))?;
+    let fetched = smart_live.get_unit_slots(&[("src/live.py".to_owned(), key.clone())])?;
     assert_eq!(fetched.len(), 1);
     assert_eq!(
-        serde_json::to_string(fetched.get(&key).ok_or("missing key from daemon")?)?,
+        serde_json::to_string(fetched.get("src/live.py").ok_or("missing src/live.py from daemon")?)?,
         serde_json::to_string(&unit)?
     );
 
@@ -229,9 +216,76 @@ fn daemon_socket_lifecycle_smart_cache_and_fallback() -> TestResult {
 
     let smart_after = SmartCache::open(&tmp.path, &cfg)?;
     assert!(matches!(smart_after, SmartCache::Embedded(_)));
-    let persisted = smart_after.get_many(&[key])?;
+    let persisted = smart_after.get_unit_slots(&[("src/live.py".to_owned(), key)])?;
     assert_eq!(persisted.len(), 1);
 
+    Ok(())
+}
+
+#[test]
+fn daemon_rpc_sig_slots_prune_and_toolchain_pass_roundtrip() -> TestResult {
+    let tmp = TempDir::new("dm-v3")?;
+    let cache_dir = tmp.path.join("dcache-v3");
+    let cache_str = cache_dir.to_str().ok_or("non-utf8 cache dir")?.to_owned();
+    let cfg = DaemonConfig {
+        enabled: true,
+        idle_timeout_secs: 10,
+        cache_dir: Some(cache_str.clone()),
+    };
+
+    let repo_for_thread = tmp.path.clone();
+    let cfg_for_thread = cfg.clone();
+    let handle = thread::spawn(move || serve_daemon(&repo_for_thread, &cfg_for_thread));
+    let client = wait_for_daemon(&tmp.path, &cache_str, Duration::from_secs(3))
+        .ok_or("v3 daemon did not start")?;
+
+    let smart = SmartCache::open(&tmp.path, &cfg)?;
+    assert!(matches!(smart, SmartCache::Daemon(_)));
+
+    let sig_key_a = test_slot_key("cfg1", "src/a.rs", "pub fn a() {}");
+    let sig_key_b = test_slot_key("cfg1", "src/b.rs", "pub fn b() {}");
+    let sig_a = FileSigSummary {
+        file_path: "src/a.rs".to_owned(),
+        package: "core".to_owned(),
+        ..FileSigSummary::default()
+    };
+    let sig_b = FileSigSummary {
+        file_path: "src/b.rs".to_owned(),
+        package: "core".to_owned(),
+        ..FileSigSummary::default()
+    };
+    smart.put_sig_slots(&[
+        ("src/a.rs".to_owned(), sig_key_a.clone(), sig_a.clone()),
+        ("src/b.rs".to_owned(), sig_key_b.clone(), sig_b),
+    ])?;
+
+    let got_sigs = smart.get_sig_slots(&[
+        ("src/a.rs".to_owned(), sig_key_a.clone()),
+        ("src/b.rs".to_owned(), sig_key_b.clone()),
+    ])?;
+    assert_eq!(got_sigs.len(), 2);
+    assert_eq!(got_sigs.get("src/a.rs"), Some(&sig_a));
+
+    // Prune `src/b.rs` and verify both daemon memory and redb drop it.
+    let active = BTreeSet::from(["src/a.rs".to_owned()]);
+    smart.prune_stale_paths(&active)?;
+    let after_prune = smart.get_sig_slots(&[
+        ("src/a.rs".to_owned(), sig_key_a),
+        ("src/b.rs".to_owned(), sig_key_b),
+    ])?;
+    assert_eq!(after_prune.len(), 1);
+    assert!(after_prune.contains_key("src/a.rs"));
+
+    // Toolchain pass cache over daemon RPC.
+    assert!(!smart.check_toolchain_pass("tc:0:cargo", "merkle-v1")?);
+    smart.record_toolchain_pass("tc:0:cargo", "merkle-v1")?;
+    assert!(smart.check_toolchain_pass("tc:0:cargo", "merkle-v1")?);
+    assert!(!smart.check_toolchain_pass("tc:0:cargo", "merkle-v2")?);
+
+    client.shutdown()?;
+    handle
+        .join()
+        .map_err(|_| "v3 daemon server thread panicked")??;
     Ok(())
 }
 

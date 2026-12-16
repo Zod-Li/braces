@@ -1,6 +1,0 @@
-id: py-no-wallclock-in-domain
-valid:
-  - 'now = as_of'
-invalid:
-  - 'now = datetime.now(tz=UTC)'
-  - 't0 = time.time()'

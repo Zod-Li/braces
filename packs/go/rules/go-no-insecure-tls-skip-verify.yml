@@ -1,0 +1,14 @@
+id: go-no-insecure-tls-skip-verify
+language: go
+severity: error
+message: "Disallow `InsecureSkipVerify: true` in production code to prevent bypassing TLS certificate verification"
+description: "Counterexample: `&tls.Config{InsecureSkipVerify: true}` accepts any self-signed or attacker-forged certificate, silently exposing credentials and payment payloads to trivial on-path MITM interception. Remedy: remove `InsecureSkipVerify: true` and configure a pinned `RootCAs` cert pool for private/internal CAs."
+rule:
+  pattern:
+    context: "var _ = tls.Config{ InsecureSkipVerify: true }"
+    selector: keyed_element
+ignores:
+  - "**/*_test.go"
+metadata:
+  origin: "braces-builtin/go-security"
+  risk_level: L1

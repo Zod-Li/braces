@@ -45,6 +45,8 @@ struct SarifRuleDescriptor {
     id: String,
     #[serde(rename = "shortDescription", default, skip_serializing_if = "Option::is_none")]
     short_description: Option<SarifMessage>,
+    #[serde(rename = "fullDescription", default, skip_serializing_if = "Option::is_none")]
+    full_description: Option<SarifMessage>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -100,17 +102,20 @@ struct SarifRegion {
 
 /// Serializes a `ScanReport` into a standard OASIS SARIF 2.1.0 JSON string.
 pub fn to_sarif_json(report: &ScanReport) -> Result<String, IrError> {
-    let mut rule_map: BTreeMap<String, String> = BTreeMap::new();
+    let mut rule_map: BTreeMap<String, (String, Option<String>)> = BTreeMap::new();
     let mut results = Vec::with_capacity(report.findings.len());
     for finding in &report.findings {
-        rule_map.entry(finding.rule_id.clone()).or_insert_with(|| finding.message.clone());
+        rule_map
+            .entry(finding.rule_id.clone())
+            .or_insert_with(|| (finding.message.clone(), finding.description.clone()));
         results.push(finding_to_sarif_result(finding));
     }
     let rules = rule_map
         .into_iter()
-        .map(|(id, text)| SarifRuleDescriptor {
+        .map(|(id, (text, desc))| SarifRuleDescriptor {
             id,
             short_description: Some(SarifMessage { text }),
+            full_description: desc.map(|d| SarifMessage { text: d }),
         })
         .collect();
     let doc = SarifDocument {
@@ -160,8 +165,8 @@ fn finding_to_sarif_result(finding: &DiagnosticFinding) -> SarifResult {
     if let Some(reason) = &finding.suppression_reason {
         properties.insert("suppressionReason".to_string(), reason.clone());
     }
-    if let Some(fix) = &finding.fix_suggestion {
-        properties.insert("fixSuggestion".to_string(), fix.clone());
+    if let Some(desc) = &finding.description {
+        properties.insert("description".to_string(), desc.clone());
     }
     SarifResult {
         rule_id: finding.rule_id.clone(),
@@ -225,7 +230,7 @@ fn sarif_result_to_finding(run_tool: &str, result: SarifResult) -> Result<Diagno
         span,
         fingerprint: fp,
         suppression_reason: result.properties.get("suppressionReason").cloned(),
-        fix_suggestion: result.properties.get("fixSuggestion").cloned(),
+        description: result.properties.get("description").cloned(),
     })
 }
 
@@ -245,30 +250,33 @@ fn level_to_severity(level: Option<&str>) -> Severity {
     }
 }
 
-const fn category_label(category: FindingCategory) -> &'static str {
-    match category {
-        FindingCategory::RuleViolation => "rule-violation",
-        FindingCategory::EscapeHatch => "escape-hatch",
-        FindingCategory::EntropyOutlier => "entropy-outlier",
-        FindingCategory::PromptBudget => "prompt-budget",
-        FindingCategory::ArchitectureDag => "architecture-dag",
-        FindingCategory::DeadSymbol => "dead-symbol",
-        FindingCategory::ContractDrift => "contract-drift",
-        FindingCategory::FormalViolation => "formal-violation",
-        FindingCategory::PluginFinding => "plugin-finding",
-    }
+const CATEGORY_TABLE: &[(FindingCategory, &str)] = &[
+    (FindingCategory::RuleViolation, "rule-violation"),
+    (FindingCategory::EscapeHatch, "escape-hatch"),
+    (FindingCategory::EntropyOutlier, "entropy-outlier"),
+    (FindingCategory::PromptBudget, "prompt-budget"),
+    (FindingCategory::ArchitectureDag, "architecture-dag"),
+    (FindingCategory::DeadSymbol, "dead-symbol"),
+    (FindingCategory::ContractDrift, "contract-drift"),
+    (FindingCategory::FormalViolation, "formal-violation"),
+    (FindingCategory::PluginFinding, "plugin-finding"),
+    (FindingCategory::ShapeViolation, "shape-violation"),
+    (FindingCategory::ToolchainGate, "toolchain-gate"),
+];
+
+fn category_label(category: FindingCategory) -> &'static str {
+    CATEGORY_TABLE
+        .iter()
+        .find(|(cat, _)| *cat == category)
+        .map_or("rule-violation", |(_, label)| *label)
 }
 
 fn parse_category(raw: Option<&str>) -> FindingCategory {
-    match raw {
-        Some("escape-hatch") => FindingCategory::EscapeHatch,
-        Some("entropy-outlier") => FindingCategory::EntropyOutlier,
-        Some("prompt-budget") => FindingCategory::PromptBudget,
-        Some("architecture-dag") => FindingCategory::ArchitectureDag,
-        Some("dead-symbol") => FindingCategory::DeadSymbol,
-        Some("contract-drift") => FindingCategory::ContractDrift,
-        Some("formal-violation") => FindingCategory::FormalViolation,
-        Some("plugin-finding") => FindingCategory::PluginFinding,
-        _ => FindingCategory::RuleViolation,
-    }
+    let Some(val) = raw else {
+        return FindingCategory::RuleViolation;
+    };
+    CATEGORY_TABLE
+        .iter()
+        .find(|(_, label)| *label == val)
+        .map_or(FindingCategory::RuleViolation, |(cat, _)| *cat)
 }

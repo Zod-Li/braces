@@ -1,0 +1,15 @@
+id: tsx-no-as-any
+language: tsx
+severity: error
+message: "Disallow `as any` inside TSX components; declare explicit prop or event types"
+description: "Counterexample: `<Button onClick={handler as any} />` silences prop/event signature mismatches so stale callback arguments crash with `TypeError: Cannot read properties of undefined` in the browser. Remedy: type the handler with the component's exact React event type (e.g., `React.MouseEventHandler<HTMLButtonElement>`) or narrow via a type guard."
+rule:
+  pattern: $X as any
+ignores:
+  - "**/*.test.tsx"
+  - "**/*.spec.tsx"
+  - "**/tests/**"
+  - "**/__tests__/**"
+metadata:
+  origin: "braces-builtin/type-soundness"
+  risk_level: L2

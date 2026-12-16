@@ -1,0 +1,21 @@
+id: java-no-typed-string-equality
+language: java
+severity: error
+message: "Disallow comparing typed Java `String` expressions with `==`/`!=`; use `java.util.Objects.equals(...)`"
+description: "Counterexample: `String a = req.getCurrency(); String b = order.getCurrency(); a == b` returns `false` for two distinct `\"USD\"` instances decoded from HTTP and DB layers, silently rejecting valid orders. Remedy: compare string values with `Objects.equals(a, b)` or introduce a value-type `record Currency(String code)`."
+rule:
+  any:
+    - pattern: $A == $B
+    - pattern: $A != $B
+semantic:
+  A:
+    type_matches:
+      - String
+      - java.lang.String
+  B:
+    type_matches:
+      - String
+      - java.lang.String
+metadata:
+  origin: "braces-builtin/java-semantic-correctness"
+  risk_level: L2

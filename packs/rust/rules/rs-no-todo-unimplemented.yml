@@ -1,0 +1,18 @@
+id: rs-no-todo-unimplemented
+language: rust
+severity: error
+message: "Disallow `todo!(...)` and `unimplemented!(...)` placeholders in production code; complete the implementation or return an error"
+description: "Counterexample: `todo!(\"handle partial fill\")` compiles cleanly past `cargo check` and panics at runtime the first time production traffic hits that enum arm. Remedy: finish the implementation or return a typed `Err(Error::Unsupported(...))` before merging."
+rule:
+  any:
+    - pattern: todo!($$$ARGS)
+    - pattern: unimplemented!($$$ARGS)
+ignores:
+  - "**/tests/**"
+  - "**/*_test.rs"
+  - "**/*_tests.rs"
+  - "**/benches/**"
+  - "**/examples/**"
+metadata:
+  origin: "braces-builtin/rust-completeness"
+  risk_level: L2

@@ -1,0 +1,7 @@
+id: ts-no-console-log
+valid:
+  - 'logger.info("order synced", { id });'
+  - 'console.error("unhandled failure", err);'
+invalid:
+  - 'console.log("debug payload", payload);'
+  - 'console.log(123);'

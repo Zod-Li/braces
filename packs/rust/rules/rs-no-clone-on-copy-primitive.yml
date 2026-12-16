@@ -1,0 +1,29 @@
+id: rs-no-clone-on-copy-primitive
+language: rust
+severity: warning
+message: "Redundant `.clone()` on a `Copy` primitive value; pass or copy the value directly"
+description: "Counterexample: `let n: i64 = count.clone();` misleads readers into assuming a heap allocation or refcount bump exists where `Copy` already provides a zero-cost bitwise copy. Remedy: pass or bind the `Copy` primitive value directly (or dereference `*r` if cloning through a shared reference)."
+rule:
+  pattern: $X.clone()
+semantic:
+  X:
+    type_matches:
+      - i8
+      - i16
+      - i32
+      - i64
+      - i128
+      - isize
+      - u8
+      - u16
+      - u32
+      - u64
+      - u128
+      - usize
+      - f32
+      - f64
+      - bool
+      - char
+metadata:
+  origin: "braces-builtin/rust-semantic-hygiene"
+  risk_level: L3

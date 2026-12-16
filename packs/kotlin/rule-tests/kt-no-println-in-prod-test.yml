@@ -1,0 +1,7 @@
+id: kt-no-println-in-prod
+valid:
+  - 'logger.info { "order created: $orderId" }'
+  - 'val out = formatSummary(order)'
+invalid:
+  - 'println("debug order=$orderId")'
+  - 'print("processing")'

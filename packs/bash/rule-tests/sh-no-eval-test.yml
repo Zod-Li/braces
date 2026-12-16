@@ -1,0 +1,7 @@
+id: sh-no-eval
+valid:
+  - 'cmd=(git status --short); "${cmd[@]}"'
+  - 'echo "evaluate result"'
+invalid:
+  - 'eval "$USER_CMD"'
+  - 'eval "rm -f $TARGET"'

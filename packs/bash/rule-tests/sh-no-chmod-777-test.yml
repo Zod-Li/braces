@@ -1,0 +1,7 @@
+id: sh-no-chmod-777
+valid:
+  - 'chmod 755 ./bin/app'
+  - 'chmod 600 ~/.ssh/id_ed25519'
+invalid:
+  - 'chmod 777 /var/app/data'
+  - 'chmod -R 0777 ./uploads'

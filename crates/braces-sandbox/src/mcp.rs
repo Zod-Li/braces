@@ -23,6 +23,7 @@ pub trait McpToolBackend {
 #[must_use]
 pub fn builtin_mcp_tools() -> Vec<McpToolDescriptor> {
     vec![
+        tool_desc("braces_gate", "Run unified deterministic gate: rule self-tests, ratchet, DAG, contracts, and Stage-3 lock"),
         tool_desc("braces_check", "Run deterministic AST, entropy, escape-hatch, and ratchet gate"),
         tool_desc("braces_classify_risk", "Evaluate 4D blast radius and governance routing track"),
         tool_desc("braces_verify_contracts", "Verify polyglot algebraic contract bindings"),

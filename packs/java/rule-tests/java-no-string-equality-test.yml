@@ -1,0 +1,8 @@
+id: java-no-string-equality
+valid:
+  - 'boolean ok = "ACTIVE".equals(status);'
+  - 'boolean same = Objects.equals(a, b);'
+  - 'String sep = prefix + "==";'
+invalid:
+  - 'boolean bad = status == "ACTIVE";'
+  - 'boolean bad2 = "OK" != code;'

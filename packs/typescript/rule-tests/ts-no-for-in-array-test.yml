@@ -1,0 +1,24 @@
+id: ts-no-for-in-array
+valid:
+  - |
+    function sum(items: number[]): number {
+      let total = 0;
+      for (const x of items) { total += x; }
+      return total;
+    }
+  - |
+    function keys(rec: Record<string, number>): string[] {
+      const out: string[] = [];
+      for (const k in rec) { out.push(k); }
+      return out;
+    }
+invalid:
+  - |
+    function bad(items: number[]): void {
+      for (const k in items) { console.warn(k); }
+    }
+  - |
+    interface Order { id: string; }
+    function badOrders(orders: Order[]): void {
+      for (let k in orders) { console.warn(k); }
+    }

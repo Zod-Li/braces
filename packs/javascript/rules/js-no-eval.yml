@@ -1,0 +1,17 @@
+id: js-no-eval
+language: javascript
+severity: error
+message: "Disallow dynamic code execution via `eval(...)` or `new Function(...)` due to XSS and code injection risks"
+description: "Counterexample: `eval(expr)` or `new Function('return ' + expr)()` executes arbitrary JavaScript in the host realm, turning any tainted input into immediate XSS (browser) or RCE (Node.js). Remedy: parse structured data with `JSON.parse`, use explicit dispatch tables, or evaluate a restricted AST interpreter."
+rule:
+  any:
+    - pattern: eval($$$ARGS)
+    - pattern: new Function($$$ARGS)
+ignores:
+  - "**/*.test.js"
+  - "**/*.spec.js"
+  - "**/tests/**"
+  - "**/__tests__/**"
+metadata:
+  origin: "braces-builtin/js-security"
+  risk_level: L1

@@ -169,7 +169,22 @@ impl Language for BracesLang {
     }
 
     fn build_pattern(&self, builder: &PatternBuilder) -> Result<Pattern, PatternError> {
-        builder.build(|src| StrDoc::try_new(src, *self))
+        let mut captured_src = String::new();
+        let direct = builder.build(|src| {
+            captured_src.clear();
+            captured_src.push_str(src);
+            StrDoc::try_new(src, *self)
+        });
+        if crate::pattern_ctx::should_prefer_contextual_pattern(
+            *self,
+            &captured_src,
+            direct.is_err(),
+        ) && let Some(contextual) =
+            crate::pattern_ctx::try_build_contextual_pattern(*self, &captured_src)
+        {
+            return Ok(contextual);
+        }
+        direct
     }
 }
 

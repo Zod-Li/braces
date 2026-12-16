@@ -1,0 +1,14 @@
+id: java-no-print-stack-trace
+language: java
+severity: warning
+message: "Disallow `printStackTrace()` in production code; log exceptions through a structured logging framework"
+description: "Counterexample: `e.printStackTrace()` dumps raw multi-line text to unsynchronized `System.err`, bypassing structured JSON logging, trace IDs, redaction filters, and alerting pipelines. Remedy: log the exception with context via SLF4J (`log.error(\"failed processing order {}\", id, e)`) or rethrow wrapped in a domain exception."
+rule:
+  pattern: $E.printStackTrace($$$ARGS)
+ignores:
+  - "**/test/**"
+  - "**/*Test.java"
+  - "**/*Tests.java"
+metadata:
+  origin: "braces-builtin/java-observability"
+  risk_level: L3

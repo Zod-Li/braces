@@ -1,7 +1,12 @@
 use std::collections::BTreeMap;
+use std::fmt;
+use std::str::FromStr;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+
+use crate::ProfileKind;
+use crate::manifest_types::AttestationFormat;
 
 /// Sandbox enforcement mechanism configured in `[sandbox]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
@@ -24,6 +29,43 @@ pub enum SandboxRole {
     Verifier,
 }
 
+impl SandboxRole {
+    /// Canonical kebab-case identifier for this sandbox role.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Architect => "architect",
+            Self::Contract => "contract",
+            Self::Worker => "worker",
+            Self::BlindTdd => "blind-tdd",
+            Self::Verifier => "verifier",
+        }
+    }
+}
+
+impl fmt::Display for SandboxRole {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for SandboxRole {
+    type Err = String;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "architect" => Ok(Self::Architect),
+            "contract" => Ok(Self::Contract),
+            "worker" => Ok(Self::Worker),
+            "blind-tdd" | "blind_tdd" | "blindtdd" => Ok(Self::BlindTdd),
+            "verifier" => Ok(Self::Verifier),
+            other => Err(format!(
+                "unsupported sandbox role `{other}` (expected: architect, contract, worker, blind-tdd, verifier)"
+            )),
+        }
+    }
+}
+
 /// Filesystem and network boundary policy for a single [`SandboxRole`].
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
@@ -39,6 +81,9 @@ pub struct RoleSandboxPolicy {
 #[serde(default)]
 pub struct SandboxConfig {
     pub mode: SandboxMode,
+    pub default_hook_role: Option<SandboxRole>,
+    pub max_stop_retries: u32,
+    pub control_plane_paths: Vec<String>,
     pub roles: BTreeMap<SandboxRole, RoleSandboxPolicy>,
 }
 
@@ -52,6 +97,9 @@ impl Default for SandboxConfig {
         roles.insert(SandboxRole::Verifier, default_verifier_policy());
         Self {
             mode: SandboxMode::KernelEnforced,
+            default_hook_role: None,
+            max_stop_retries: 3,
+            control_plane_paths: default_control_plane_paths(),
             roles,
         }
     }
@@ -72,6 +120,39 @@ impl SandboxConfig {
             SandboxRole::Verifier => default_verifier_policy(),
         }
     }
+
+    /// Resolves the effective hook role when neither CLI `--role` nor `BRACES_SANDBOX_ROLE` is set.
+    #[must_use]
+    pub fn effective_default_hook_role(&self, profiles: &[ProfileKind]) -> Option<SandboxRole> {
+        if self.mode == SandboxMode::Disabled {
+            return None;
+        }
+        if let Some(explicit) = self.default_hook_role {
+            return Some(explicit);
+        }
+        if profiles.contains(&ProfileKind::BlindTdd) {
+            Some(SandboxRole::Worker)
+        } else {
+            Some(SandboxRole::Verifier)
+        }
+    }
+}
+
+fn default_control_plane_paths() -> Vec<String> {
+    vec![
+        ".git/hooks/**".to_string(),
+        ".githooks/**".to_string(),
+        ".claude/settings.json".to_string(),
+        ".claude/settings.local.json".to_string(),
+        ".agents/hooks.json".to_string(),
+        ".agents/hooks/**".to_string(),
+        ".agents/plugins/braces/**".to_string(),
+        ".cursor/hooks.json".to_string(),
+        ".cursor/mcp.json".to_string(),
+        ".codex/config.toml".to_string(),
+        "opencode.json".to_string(),
+        ".git/braces/**".to_string(),
+    ]
 }
 
 fn default_worker_policy() -> RoleSandboxPolicy {
@@ -148,7 +229,7 @@ fn default_verifier_policy() -> RoleSandboxPolicy {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct AttestationConfig {
-    pub format: String,
+    pub format: AttestationFormat,
     pub store_dir: String,
     pub banned_approver_patterns: Vec<String>,
     pub l1_paths: Vec<String>,
@@ -159,7 +240,7 @@ pub struct AttestationConfig {
 impl Default for AttestationConfig {
     fn default() -> Self {
         Self {
-            format: "in-toto-v1".to_string(),
+            format: AttestationFormat::InTotoV1,
             store_dir: ".git/braces/attestations".to_string(),
             banned_approver_patterns: vec![
                 "bot".to_string(),

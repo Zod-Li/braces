@@ -1,0 +1,19 @@
+id: braces-no-raw-annotation-substring
+language: rust
+severity: error
+message: "Do not match JVM/Python annotations via `.contains(\"@...\")` or `.split_once(\"@...\")`; use `braces_syntax::jvm_modifiers` or AST extractors"
+description: "Counterexample: `field.text().contains(\"@NotBlank\")` matches inside doc comments (`// @NotBlank`), string literals (`\"@NotBlank\"`), and default values, producing false refinement classifications. Remedy: query CST `annotation` / `marker_annotation` nodes via `braces_syntax::extract_jvm_annotations` or `has_jvm_annotation_any`."
+rule:
+  any:
+    - pattern: $EXPR.contains($PAT)
+    - pattern: $EXPR.split_once($PAT)
+constraints:
+  PAT:
+    regex: '^"@[A-Za-z]'
+ignores:
+  - "**/tests/**"
+  - "**/*_test.rs"
+  - "**/*_tests.rs"
+metadata:
+  origin: "braces-self-dogfood/ast-first"
+  risk_level: L2

@@ -1,0 +1,15 @@
+id: py-no-float-equality
+valid:
+  - |
+    def same_count(a: int, b: int) -> bool:
+        return a == b
+  - |
+    def same_ratio(a: float, b: float) -> bool:
+        return math.isclose(a, b)
+invalid:
+  - |
+    def same_ratio(a: float, b: float) -> bool:
+        return a == b
+  - |
+    def diff_ratio(a: float, b: float) -> bool:
+        return a != b

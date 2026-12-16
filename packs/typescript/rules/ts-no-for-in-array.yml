@@ -1,0 +1,20 @@
+id: ts-no-for-in-array
+language: typescript
+severity: error
+message: "Disallow `for (... in arr)` over typed arrays (iterates string keys and prototype properties); use `for (const item of arr)`"
+description: "Counterexample: `for (const i in items)` yields string keys (`'0'`, `'1'`) so `i + 1` becomes `'01'` instead of `1`, and iterates inherited/custom enumerable properties on the array prototype. Remedy: iterate array elements with `for (const item of items)` or index explicitly with `items.entries()`."
+rule:
+  any:
+    - pattern: for (const $K in $ARR) { $$$BODY }
+    - pattern: for (let $K in $ARR) { $$$BODY }
+    - pattern: for (var $K in $ARR) { $$$BODY }
+    - pattern: for ($K in $ARR) { $$$BODY }
+semantic:
+  ARR:
+    type_matches:
+      - Array
+      - ReadonlyArray
+      - "*[]"
+metadata:
+  origin: "braces-builtin/ts-semantic-iteration"
+  risk_level: L2

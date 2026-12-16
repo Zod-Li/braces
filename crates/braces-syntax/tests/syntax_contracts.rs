@@ -1,9 +1,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use braces_ir::{BracesManifest, FindingCategory};
+use ast_grep_core::AstGrep;
+use braces_ir::{BracesManifest, FindingCategory, ScanReport};
 use braces_syntax::{
-    BracesLang, is_test_path, load_rule_suite, scan_repository, verify_rule_suite,
+    BracesLang, ParsedSourceUnit, ScopedTypeEnv, check_prompt_budgets, collect_target_files,
+    filter_files_by_language_roots, is_test_path, load_rule_suite, scan_parsed_unit, sort_report,
+    verify_rule_suite,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -38,6 +41,41 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.path);
     }
+}
+
+fn scan_repo(repo_root: &Path, manifest: &BracesManifest) -> Result<ScanReport, Box<dyn std::error::Error>> {
+    let suite = load_rule_suite(repo_root, manifest)?;
+    let raw_files = collect_target_files(repo_root, &manifest.project.ignores)?;
+    let files = filter_files_by_language_roots(raw_files, &manifest.languages)?;
+    let mut report = ScanReport {
+        scanned_files_count: u64::try_from(files.len()).unwrap_or(u64::MAX),
+        ..ScanReport::default()
+    };
+    for (abs, rel, lang) in files {
+        let source = std::fs::read_to_string(&abs)?;
+        let root = AstGrep::new(&source, lang);
+        let type_env = ScopedTypeEnv::build(lang, &root);
+        let unit = ParsedSourceUnit {
+            rel_path: &rel,
+            lang,
+            source: &source,
+            root: &root,
+            type_env: &type_env,
+        };
+        let out = scan_parsed_unit(&unit, manifest, &suite);
+        report.findings.extend(out.findings);
+        if let Some(ent) = out.entropy {
+            report.file_entropy.push(ent);
+        }
+        if let Some(assertions) = out.assertions {
+            report.test_assertions.push(assertions);
+        }
+    }
+    report
+        .findings
+        .extend(check_prompt_budgets(repo_root, manifest)?);
+    sort_report(&mut report);
+    Ok(report)
 }
 
 #[test]
@@ -124,7 +162,7 @@ fn multi_language_repository_scan_covers_all_supported_languages() -> TestResult
     tmp.write("scripts/check.sh", "#!/usr/bin/env bash\necho ok\n")?;
 
     let manifest = BracesManifest::default().resolved();
-    let report = scan_repository(&tmp.path, &manifest)?;
+    let report = scan_repo(&tmp.path, &manifest)?;
 
     assert!(
         report.scanned_files_count >= 12,
@@ -184,7 +222,7 @@ def safe_py(order) -> object:
     )?;
 
     let manifest = BracesManifest::default().resolved();
-    let report = scan_repository(&tmp.path, &manifest)?;
+    let report = scan_repo(&tmp.path, &manifest)?;
     let eh: Vec<_> = report
         .findings
         .iter()
@@ -250,7 +288,7 @@ mod tests {
 
     tmp.write(
         "src/legacy_ts.ts",
-        r"// ast-grep-ignore: legacy interop
+        r"// ast-grep-ignore: legacy-rule -- legacy interop
 export function adapt(raw: any): void {
   try {
     raw.call();
@@ -260,7 +298,7 @@ export function adapt(raw: any): void {
     )?;
 
     let manifest = BracesManifest::default().resolved();
-    let report = scan_repository(&tmp.path, &manifest)?;
+    let report = scan_repo(&tmp.path, &manifest)?;
     let eh: Vec<_> = report
         .findings
         .iter()
@@ -413,7 +451,7 @@ fn prompt_budget_and_test_assertion_counting() -> TestResult {
     )?;
 
     let manifest = BracesManifest::default().resolved();
-    let report = scan_repository(&tmp.path, &manifest)?;
+    let report = scan_repo(&tmp.path, &manifest)?;
 
     assert!(
         report
@@ -439,7 +477,7 @@ fn prompt_budget_and_test_assertion_counting() -> TestResult {
         "tests/test_math.py",
         "def test_add():\n    assert 1 + 1 == 2\n",
     )?;
-    let report_after = scan_repository(&tmp.path, &manifest)?;
+    let report_after = scan_repo(&tmp.path, &manifest)?;
     let after_assertions: u32 = report_after
         .test_assertions
         .iter()

@@ -1,0 +1,13 @@
+id: go-no-weak-crypto-hash
+language: go
+severity: error
+message: "Disallow weak cryptographic imports (`md5`, `sha1`, `des`, `rc4`); use `crypto/sha256`, `crypto/sha512`, or `crypto/aes`"
+description: "Counterexample: importing `crypto/md5`, `crypto/sha1`, `crypto/des`, or `crypto/rc4` enables chosen-prefix collision attacks (SHAttered/MD5) and brute-force decryption against signatures, tokens, or cache keys. Remedy: use `crypto/sha256` / `crypto/sha512` for digests, HMAC-SHA256 for MACs, and AES-GCM or ChaCha20-Poly1305 for encryption."
+rule:
+  kind: import_spec
+  regex: '"crypto/(md5|sha1|des|rc4)"'
+ignores:
+  - "**/*_test.go"
+metadata:
+  origin: "braces-builtin/go-security"
+  risk_level: L1

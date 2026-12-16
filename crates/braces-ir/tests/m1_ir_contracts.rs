@@ -1,5 +1,5 @@
 use braces_ir::{
-    BracesManifest, ContractBindingSpec, ContractInvariantKind, ContractSourceSpec,
+    BracesManifest, ContractBindingSpec, ContractInvariantKind, ContractLang, ContractSourceSpec,
     ContractsConfig, DagConfig, DaemonConfig, to_canonical_screaming_snake,
     to_canonical_snake_case,
 };
@@ -83,7 +83,7 @@ sources = [
         Some("created_at_ns")
     );
     let first_source: &ContractSourceSpec = &binding.sources[0];
-    assert_eq!(first_source.lang, "sql");
+    assert_eq!(first_source.lang, ContractLang::Sql);
     assert_eq!(first_source.path, "db/orders.sql");
     assert_eq!(first_source.symbol, "orders");
 

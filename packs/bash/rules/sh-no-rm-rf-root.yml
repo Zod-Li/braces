@@ -1,0 +1,20 @@
+id: sh-no-rm-rf-root
+language: bash
+severity: error
+message: "Disallow `rm -rf` targeting `/`, `/*`, or unguarded `$VAR/`; guard variable paths with `\"${VAR:?}/...\"`"
+description: "Counterexample: `rm -rf \"$BUILD_DIR/\"` expands to `rm -rf /` when `BUILD_DIR` is unset or empty due to an earlier typo or failed export, wiping the host or CI runner filesystem. Remedy: fail closed on unset variables with `rm -rf \"${BUILD_DIR:?BUILD_DIR is unset}/\"` and `set -u`."
+rule:
+  kind: command
+  all:
+    - has:
+        field: name
+        regex: "^rm$"
+    - any:
+        - regex: '(^|\s)-[a-zA-Z]*(r[a-zA-Z]*f|f[a-zA-Z]*r)[a-zA-Z]*(\s|$)'
+        - all:
+            - regex: '(^|\s)(-[a-zA-Z]*[rR]|--recursive)(\s|$)'
+            - regex: '(^|\s)(-[a-zA-Z]*f|--force)(\s|$)'
+    - regex: '\s+(/+\*?|"/?\$[A-Za-z_][A-Za-z0-9_]*/+\*?"|\$[A-Za-z_][A-Za-z0-9_]*/+\*?)(\s|$)'
+metadata:
+  origin: "braces-builtin/bash-safety"
+  risk_level: L1

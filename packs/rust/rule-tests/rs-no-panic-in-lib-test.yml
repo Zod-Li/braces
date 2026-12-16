@@ -1,0 +1,8 @@
+id: rs-no-panic-in-lib
+valid:
+  - |
+    fn divide(a: i32, b: i32) -> Result<i32, &'static str> { if b == 0 { Err("zero") } else { Ok(a / b) } }
+  - 'fn check_positive(n: i32) -> Option<i32> { (n > 0).then_some(n) }'
+invalid:
+  - 'fn divide(a: i32, b: i32) -> i32 { if b == 0 { panic!("divide by zero"); } a / b }'
+  - 'fn abort_now() { panic!(); }'

@@ -1,0 +1,12 @@
+id: go-no-context-todo
+language: go
+severity: warning
+message: "Avoid leaving `context.TODO()` in production code; propagate `ctx` from callers or use a bounded root context"
+description: "Counterexample: `db.QueryContext(context.TODO(), sql)` ignores caller cancellation and request timeouts, leaving leaked goroutines and stuck database connections during upstream traffic spikes. Remedy: thread the caller's `ctx context.Context` through the function signature, or derive a bounded `context.WithTimeout` at the process root."
+rule:
+  pattern: context.TODO()
+ignores:
+  - "**/*_test.go"
+metadata:
+  origin: "braces-builtin/go-context"
+  risk_level: L3

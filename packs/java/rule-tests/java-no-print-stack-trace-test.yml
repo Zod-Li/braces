@@ -1,0 +1,7 @@
+id: java-no-print-stack-trace
+valid:
+  - 'logger.error("failed to load order {}", orderId, ex);'
+  - 'throw new IllegalStateException("load failed", ex);'
+invalid:
+  - 'ex.printStackTrace();'
+  - 'err.printStackTrace(System.err);'

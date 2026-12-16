@@ -1,0 +1,12 @@
+id: sql-no-drop-without-if-exists
+language: sql
+severity: warning
+message: "Include `IF EXISTS` on `DROP TABLE` statements for idempotent migrations"
+description: "Counterexample: `DROP TABLE temp_ledger;` fails mid-deployment on retry or fresh environments where the table was already dropped, wedging idempotent migration pipelines. Remedy: write `DROP TABLE IF EXISTS temp_ledger;` so repeated migration runs remain deterministic and idempotent."
+rule:
+  kind: drop_table
+  not:
+    regex: '(?i)\bIF\s+EXISTS\b'
+metadata:
+  origin: "braces-builtin/sql-migration-idempotency"
+  risk_level: L2

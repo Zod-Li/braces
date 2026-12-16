@@ -15,8 +15,6 @@ pub enum SandboxError {
     EmptyCommand,
     #[error("Protected write-denied paths mutated during execution: {0:?}")]
     WitnessWriteViolation(Vec<String>),
-    #[error("Unsupported agent target `{0}` (expected one of: claude-code, antigravity, cursor, codex, opencode)")]
-    UnsupportedAgent(String),
     #[error("Sandbox execution failed: {0}")]
     Execution(String),
 }

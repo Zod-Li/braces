@@ -1,0 +1,23 @@
+id: py-no-bare-except
+valid:
+  - |
+    try:
+        parse_data(raw)
+    except ValueError as err:
+        raise RuntimeError("invalid input") from err
+  - |
+    try:
+        connect()
+    except (OSError, TimeoutError):
+        retry()
+invalid:
+  - |
+    try:
+        parse_data(raw)
+    except:
+        log_error()
+  - |
+    try:
+        work()
+    except:
+        return None

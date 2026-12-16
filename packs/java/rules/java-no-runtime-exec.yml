@@ -1,0 +1,14 @@
+id: java-no-runtime-exec
+language: java
+severity: error
+message: "Disallow `Runtime.getRuntime().exec(...)`; use `ProcessBuilder` with an explicit argument list when spawning processes"
+description: "Counterexample: `Runtime.getRuntime().exec(\"grep \" + query)` tokenizes on whitespace using `StringTokenizer`, breaking quoted paths and exposing argument injection, while leaving `stderr` unread to deadlock the child process. Remedy: use `new ProcessBuilder(List.of(\"grep\", \"--\", query))` with explicit stream redirection and timeouts."
+rule:
+  pattern: Runtime.getRuntime().exec($$$ARGS)
+ignores:
+  - "**/test/**"
+  - "**/*Test.java"
+  - "**/*Tests.java"
+metadata:
+  origin: "braces-builtin/java-security"
+  risk_level: L1

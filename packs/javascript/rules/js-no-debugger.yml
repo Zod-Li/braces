@@ -1,0 +1,10 @@
+id: js-no-debugger
+language: javascript
+severity: error
+message: "Disallow leaving `debugger` statements in code"
+description: "Counterexample: a stray `debugger;` statement freezes execution in any browser with DevTools open or stalls Node.js inspector sessions during production incident triage. Remedy: remove `debugger;` before committing and use non-intrusive breakpoints or structured trace logging."
+rule:
+  kind: debugger_statement
+metadata:
+  origin: "braces-builtin/js-hygiene"
+  risk_level: L2
