@@ -43,8 +43,11 @@ pub fn run_toolchain_gates_cached(
     }
     let cache = open_toolchain_cache(repo_root, cache_ctx)?;
     let effective_merkle = if cache.is_some() {
-        let assets =
-            compute_workspace_assets_merkle(repo_root, cache_ctx.daemon.cache_dir.as_deref());
+        let assets = compute_workspace_assets_merkle(
+            repo_root,
+            cache_ctx.daemon.cache_dir.as_deref(),
+            cache_ctx.ignores,
+        );
         format!("{}:{assets}", cache_ctx.sources_merkle)
     } else {
         cache_ctx.sources_merkle.to_string()
@@ -124,7 +127,11 @@ fn compute_post_pass_merkle_key(
     version_probe: &str,
     spec: &BatchRunSpec<'_>,
 ) -> String {
-    let assets = compute_workspace_assets_merkle(repo_root, spec.ctx.daemon.cache_dir.as_deref());
+    let assets = compute_workspace_assets_merkle(
+        repo_root,
+        spec.ctx.daemon.cache_dir.as_deref(),
+        spec.ctx.ignores,
+    );
     let effective = format!("{}:{assets}", spec.ctx.sources_merkle);
     compute_toolchain_merkle_key(&ToolchainKeySpec {
         working_dir: &cmd.working_dir,

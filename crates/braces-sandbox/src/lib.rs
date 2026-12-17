@@ -1,5 +1,6 @@
 //! OS kernel epistemic sandboxing, `BLAKE3` Merkle witnesses, 5-agent zero-trust compiler, hooks, and stdio MCP server.
 
+mod agent_merge;
 pub mod agent_sync;
 mod embedded_skills;
 pub mod error;

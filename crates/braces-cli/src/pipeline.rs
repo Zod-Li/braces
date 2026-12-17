@@ -215,7 +215,7 @@ fn compute_stage2_unit_key(
     slice_hash: &str,
 ) -> String {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"braces:unit:v40\0");
+    hasher.update(b"braces:unit:v41\0");
     for part in [
         base_cfg_hash,
         manifest_digest,

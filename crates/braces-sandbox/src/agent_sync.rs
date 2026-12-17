@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::SandboxError;
+use crate::agent_merge::reconcile_with_existing;
 use crate::embedded_skills::BUILTIN_SKILLS;
 
 const MANAGED_GIT_HOOK_MARKER: &str = "# Managed by braces";
@@ -45,8 +46,10 @@ pub fn sync_agent_configs(
     let mut seen_paths = BTreeSet::new();
     for agent in agents {
         for item in render_agent_files(agent)? {
-            if seen_paths.insert(item.rel_path.clone()) {
-                generated.push(item);
+            if seen_paths.insert(item.rel_path.clone())
+                && let Some(merged) = reconcile_with_existing(repo_root, item)?
+            {
+                generated.push(merged);
             }
         }
     }

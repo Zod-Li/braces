@@ -1,5 +1,6 @@
 //! Diff-scoped inner-loop AST mutation engine, impacted test slicer, external normalizer, and metamorphic oracles.
 
+mod cmd_route;
 pub mod diff_parser;
 pub mod error;
 pub mod external;

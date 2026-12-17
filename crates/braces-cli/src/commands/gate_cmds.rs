@@ -108,6 +108,7 @@ pub fn evaluate_workspace_gate(
         manifest_digest: out.pkg_registry.manifest_digest_blake3(),
         sources_merkle: &out.sources_merkle_blake3,
         scanned_rel_paths: &out.scanned_rel_paths,
+        ignores: &manifest.project.ignores,
     };
     let tc_findings =
         run_toolchain_gates_cached(repo_root, &manifest.toolchain, opts.run_toolchain, &tc_ctx)?;

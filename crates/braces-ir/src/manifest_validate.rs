@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use globset::Glob;
 use serde_json::Value;
 
-use crate::{BracesManifest, IrError};
+use crate::{BracesManifest, IgnoreMatcher, IrError};
 
 /// Rejects any unknown table or field key present in raw `braces.toml` (fail-closed against typos).
 pub(crate) fn validate_no_unknown_manifest_keys(
@@ -185,7 +185,7 @@ fn validate_deny_imports(manifest: &BracesManifest) -> Result<(), IrError> {
 }
 
 fn validate_all_globs(manifest: &BracesManifest) -> Result<(), IrError> {
-    validate_glob_list("project.ignores", &manifest.project.ignores)?;
+    IgnoreMatcher::compile(&manifest.project.ignores)?;
     validate_glob_list(
         "ratchet.escape_hatches.zero_tolerance_in",
         &manifest.ratchet.escape_hatches.zero_tolerance_in,

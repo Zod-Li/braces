@@ -4,6 +4,7 @@ pub mod contract_ir;
 pub mod diagnostic;
 pub mod error;
 pub mod fingerprint;
+pub mod ignore_matcher;
 pub mod invariant_ir;
 pub mod manifest;
 pub mod manifest_ext;
@@ -25,6 +26,7 @@ pub use diagnostic::{
 };
 pub use error::IrError;
 pub use fingerprint::StableFingerprint;
+pub use ignore_matcher::IgnoreMatcher;
 pub use invariant_ir::{
     InvariantRuleSpec, InvariantSuiteFile, InvariantVarType, StateMachineSpec, StateVarSpec,
     TransitionSpec,

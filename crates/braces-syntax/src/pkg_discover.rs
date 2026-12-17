@@ -1,8 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use braces_ir::DagConfig;
-use globset::{Glob, GlobSet, GlobSetBuilder};
+use braces_ir::{DagConfig, IgnoreMatcher};
 use ignore::WalkBuilder;
 
 use crate::BracesLang;
@@ -35,10 +34,10 @@ pub(crate) struct DiscoveredFiles {
 }
 
 pub(crate) fn discover_workspace_files(repo_root: &Path, ignores: &[String]) -> DiscoveredFiles {
-    let ignore_set = build_ignore_set(ignores);
+    let matcher = IgnoreMatcher::compile_lossy(ignores);
     let mut found = DiscoveredFiles::default();
     let mut go_candidates: BTreeMap<String, GoDirCandidates> = BTreeMap::new();
-    let files = collect_walk_files(repo_root, &ignore_set);
+    let files = collect_walk_files(repo_root, &matcher);
     for (rel, path) in files {
         let fname = path
             .file_name()
@@ -54,26 +53,14 @@ pub(crate) fn discover_workspace_files(repo_root: &Path, ignores: &[String]) -> 
     found
 }
 
-fn collect_walk_files(repo_root: &Path, ignores: &GlobSet) -> Vec<(String, PathBuf)> {
+fn collect_walk_files(repo_root: &Path, ignores: &IgnoreMatcher) -> Vec<(String, PathBuf)> {
     let mut out = Vec::new();
+    let prune_matcher = ignores.clone();
+    let root_buf = repo_root.to_path_buf();
     let walker = WalkBuilder::new(repo_root)
         .hidden(false)
         .git_ignore(true)
-        .filter_entry(|e| {
-            if e.depth() == 0 {
-                return true;
-            }
-            if e.path_is_symlink() {
-                return false;
-            }
-            if e.file_type().is_some_and(|ft| ft.is_dir()) {
-                let name = e.file_name().to_str().unwrap_or("");
-                if DEFAULT_SKIP_DIRS.contains(&name) {
-                    return false;
-                }
-            }
-            true
-        })
+        .filter_entry(move |e| should_visit_discover_entry(e, &root_buf, &prune_matcher))
         .build();
     for entry in walker.flatten() {
         if entry.path_is_symlink() || !entry.file_type().is_some_and(|ft| ft.is_file()) {
@@ -81,7 +68,7 @@ fn collect_walk_files(repo_root: &Path, ignores: &GlobSet) -> Vec<(String, PathB
         }
         let path = entry.into_path();
         let rel = rel_unix(repo_root, &path);
-        if is_ignored_rel(&rel, ignores) {
+        if ignores.is_ignored(&rel) {
             continue;
         }
         out.push((rel, path));
@@ -90,18 +77,28 @@ fn collect_walk_files(repo_root: &Path, ignores: &GlobSet) -> Vec<(String, PathB
     out
 }
 
-fn is_ignored_rel(rel: &str, ignores: &GlobSet) -> bool {
-    if ignores.is_match(rel) {
+fn should_visit_discover_entry(
+    entry: &ignore::DirEntry,
+    root: &Path,
+    ignores: &IgnoreMatcher,
+) -> bool {
+    if entry.depth() == 0 {
         return true;
     }
-    let mut cur = rel;
-    while let Some((dir, _)) = cur.rsplit_once('/') {
-        if ignores.is_match(dir) || ignores.is_match(format!("{dir}/")) {
-            return true;
-        }
-        cur = dir;
+    if entry.path_is_symlink() {
+        return false;
     }
-    false
+    if entry.file_type().is_some_and(|ft| ft.is_dir()) {
+        let name = entry.file_name().to_str().unwrap_or("");
+        if DEFAULT_SKIP_DIRS.contains(&name) {
+            return false;
+        }
+        let rel = rel_unix(root, entry.path());
+        if ignores.can_prune_dir(&rel) {
+            return false;
+        }
+    }
+    true
 }
 
 fn classify_discovered_file(
@@ -248,16 +245,6 @@ fn jvm_source_lang(fname: &str) -> Option<BracesLang> {
     } else {
         None
     }
-}
-
-fn build_ignore_set(ignores: &[String]) -> GlobSet {
-    let mut builder = GlobSetBuilder::new();
-    for pat in ignores {
-        if let Ok(g) = Glob::new(pat) {
-            builder.add(g);
-        }
-    }
-    builder.build().unwrap_or_else(|_| GlobSet::empty())
 }
 
 pub(crate) fn rel_unix(root: &Path, path: &Path) -> String {

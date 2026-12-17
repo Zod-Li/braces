@@ -133,6 +133,10 @@ fn is_qualified_temporal_type(no_gen: &str) -> bool {
         no_gen.to_ascii_lowercase().as_str(),
         "time.time"
             | "datetime.datetime"
+            | "datetime.date"
+            | "chrono::naivedate"
+            | "time::date"
+            | "java.time.localdate"
             | "std::time::systemtime"
             | "java.sql.timestamp"
             | "java.util.date"
@@ -218,6 +222,9 @@ fn is_temporal_leaf_name(lang: &str, lower: &str) -> bool {
         "datetime"
             | "naivedatetime"
             | "naive_datetime"
+            | "naivedate"
+            | "naive_date"
+            | "localdate"
             | "localdatetime"
             | "primitivedatetime"
             | "instant"
@@ -225,7 +232,11 @@ fn is_temporal_leaf_name(lang: &str, lower: &str) -> bool {
             | "zoneddatetime"
             | "systemtime"
             | "timestamp"
-    ) || (lower == "date" && matches!(lang, "typescript" | "ts" | "tsx" | "javascript" | "js"))
+    ) || (lower == "date"
+        && matches!(
+            lang,
+            "typescript" | "ts" | "tsx" | "javascript" | "js" | "rust" | "python" | "py" | "java" | "kotlin"
+        ))
 }
 
 const REFINED_INT_BUILTINS: &[(&str, NumericMeta, RefinementKind)] = &[

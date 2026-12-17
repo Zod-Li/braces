@@ -4,12 +4,15 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use braces_ir::{FileSemanticFacts, MutationConfig};
+use braces_ir::{BracesManifest, FileSemanticFacts, IgnoreMatcher, MutationConfig};
 use braces_syntax::is_test_path;
 use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
 
 use crate::MutateError;
+use crate::cmd_route::{
+    MutantTestPlan, resolve_campaign_impacted_tests, resolve_mutant_test_plan,
+};
 use crate::mutator::AstMutant;
 
 /// Execution outcome of a single AST mutant against the impacted test slice.
@@ -95,7 +98,7 @@ pub fn run_mutation_campaign(
     facts: &[FileSemanticFacts],
 ) -> Result<MutationReport, MutateError> {
     let changed_files: Vec<String> = mutants.iter().map(|m| m.file_path.clone()).collect();
-    let impacted_tests = select_impacted_tests(facts, &changed_files);
+    let impacted_tests = resolve_campaign_impacted_tests(repo_root, facts, &changed_files);
     if mutants.is_empty() {
         return Ok(MutationReport {
             mutants_generated: 0,
@@ -110,8 +113,8 @@ pub fn run_mutation_campaign(
     }
 
     let temp_ws = TempDir::new()?;
-    copy_workspace_shallow(repo_root, temp_ws.path())?;
-    let test_cmd = resolve_test_command(repo_root, cfg)?;
+    let ignore_matcher = load_repo_ignore_matcher(repo_root);
+    copy_workspace_shallow(repo_root, temp_ws.path(), repo_root, &ignore_matcher)?;
 
     let mut outcomes = Vec::with_capacity(mutants.len());
     let timeout = Duration::from_secs(cfg.timeout_secs.max(1));
@@ -129,7 +132,14 @@ pub fn run_mutation_campaign(
             });
             continue;
         }
-        let outcome = evaluate_single_mutant(repo_root, temp_ws.path(), mutant, &test_cmd, timeout)?;
+        let plan = resolve_mutant_test_plan(
+            repo_root,
+            temp_ws.path(),
+            cfg,
+            &mutant.file_path,
+            &impacted_tests,
+        )?;
+        let outcome = evaluate_single_mutant(temp_ws.path(), mutant, &plan, timeout)?;
         outcomes.push(outcome);
     }
 
@@ -137,10 +147,9 @@ pub fn run_mutation_campaign(
 }
 
 fn evaluate_single_mutant(
-    orig_root: &Path,
     ws_root: &Path,
     mutant: &AstMutant,
-    test_cmd: &[String],
+    plan: &MutantTestPlan,
     timeout: Duration,
 ) -> Result<MutantOutcome, MutateError> {
     let target_file = ws_root.join(&mutant.file_path);
@@ -148,7 +157,7 @@ fn evaluate_single_mutant(
     fs::write(&target_file, &mutant.mutated_source)?;
 
     let started = Instant::now();
-    let status = run_command_with_timeout(orig_root, ws_root, test_cmd, timeout)?;
+    let status = run_command_with_timeout(ws_root, plan, timeout)?;
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
     fs::write(&target_file, backup)?;
@@ -163,21 +172,21 @@ fn evaluate_single_mutant(
 }
 
 fn run_command_with_timeout(
-    orig_root: &Path,
     ws_root: &Path,
-    test_cmd: &[String],
+    plan: &MutantTestPlan,
     timeout: Duration,
 ) -> Result<MutantStatus, MutateError> {
-    let Some(program) = test_cmd.first() else {
+    let Some(program) = plan.argv.first() else {
         return Err(MutateError::Runner("empty mutation test command".into()));
     };
+    let cwd = ws_root.join(&plan.working_rel_dir);
     let mut cmd = Command::new(program);
-    cmd.args(&test_cmd[1..])
-        .current_dir(ws_root)
+    cmd.args(&plan.argv[1..])
+        .current_dir(cwd)
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    if program == "cargo" {
-        cmd.env("CARGO_TARGET_DIR", orig_root.join("target"));
+    if let Some(target_dir) = &plan.cargo_target_dir {
+        cmd.env("CARGO_TARGET_DIR", target_dir);
     }
     let mut child = cmd.spawn()?;
     let started = Instant::now();
@@ -198,43 +207,60 @@ fn run_command_with_timeout(
     }
 }
 
-fn resolve_test_command(repo_root: &Path, cfg: &MutationConfig) -> Result<Vec<String>, MutateError> {
-    if let Some(cmd) = &cfg.test_command
-        && !cmd.is_empty()
-    {
-        return Ok(cmd.clone());
-    }
-    if repo_root.join("Cargo.toml").is_file() {
-        return Ok(vec!["cargo".to_string(), "test".to_string(), "-q".to_string()]);
-    }
-    if repo_root.join("pyproject.toml").is_file() || repo_root.join("pytest.ini").is_file() {
-        return Ok(vec!["python3".to_string(), "-m".to_string(), "pytest".to_string(), "-q".to_string()]);
-    }
-    if repo_root.join("go.mod").is_file() {
-        return Ok(vec!["go".to_string(), "test".to_string(), "./...".to_string()]);
-    }
-    if repo_root.join("package.json").is_file() {
-        return Ok(vec!["npm".to_string(), "test".to_string()]);
-    }
-    Err(MutateError::Runner(
-        "could not infer test command; set `[mutation].test_command` in braces.toml".into(),
-    ))
+fn load_repo_ignore_matcher(repo_root: &Path) -> IgnoreMatcher {
+    let Ok(raw) = fs::read_to_string(repo_root.join("braces.toml")) else {
+        return IgnoreMatcher::default();
+    };
+    let Ok(manifest) = BracesManifest::parse_toml(&raw) else {
+        return IgnoreMatcher::default();
+    };
+    IgnoreMatcher::compile_lossy(&manifest.project.ignores)
 }
 
-fn copy_workspace_shallow(src: &Path, dst: &Path) -> Result<(), MutateError> {
+fn copy_workspace_shallow(
+    src: &Path,
+    dst: &Path,
+    root: &Path,
+    ignores: &IgnoreMatcher,
+) -> Result<(), MutateError> {
     for entry in fs::read_dir(src)? {
         let entry = entry?;
         let name = entry.file_name();
         let name_str = name.to_string_lossy();
-        if matches!(name_str.as_ref(), ".git" | "target" | "node_modules" | ".venv" | "dist") {
+        if matches!(
+            name_str.as_ref(),
+            ".git"
+                | "target"
+                | "node_modules"
+                | ".venv"
+                | "dist"
+                | "__pycache__"
+                | ".braces"
+                | ".mypy_cache"
+                | ".pytest_cache"
+                | ".ruff_cache"
+        ) {
             continue;
         }
+        let path = entry.path();
+        let ftype = entry.file_type()?;
+        if ftype.is_symlink() {
+            continue;
+        }
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
         let target = dst.join(&name);
-        if entry.file_type()?.is_dir() {
+        if ftype.is_dir() {
+            if ignores.can_prune_dir(&rel) {
+                continue;
+            }
             fs::create_dir_all(&target)?;
-            copy_workspace_shallow(&entry.path(), &target)?;
-        } else if entry.file_type()?.is_file() {
-            fs::copy(entry.path(), target)?;
+            copy_workspace_shallow(&path, &target, root, ignores)?;
+        } else if ftype.is_file() && !ignores.is_ignored(&rel) {
+            fs::copy(&path, target)?;
         }
     }
     Ok(())

@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
+use braces_ir::IgnoreMatcher;
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use ignore::WalkBuilder;
 use serde::{Deserialize, Serialize};
@@ -18,14 +19,28 @@ pub struct MerkleWitness {
 impl MerkleWitness {
     /// Captures a deterministic sorted `BLAKE3` snapshot of all non-ignored files under `repo_root`.
     pub fn capture(repo_root: &Path, ignores: &[String]) -> Result<Self, SandboxError> {
-        let ignore_set = build_glob_set(ignores)?;
+        let matcher = compile_witness_ignores(ignores)?;
+        let prune_matcher = matcher.clone();
+        let root_buf = repo_root.to_path_buf();
         let mut files = BTreeMap::new();
         let mut walker = WalkBuilder::new(repo_root);
         walker
             .hidden(false)
             .git_ignore(true)
             .git_exclude(true)
-            .filter_entry(|entry| entry.file_name() != ".git");
+            .filter_entry(move |entry| {
+                if entry.depth() == 0 {
+                    return true;
+                }
+                if entry.file_name() == ".git" {
+                    return false;
+                }
+                if entry.file_type().is_some_and(|ft| ft.is_dir()) {
+                    let rel = normalize_rel(&root_buf, entry.path());
+                    return !prune_matcher.can_prune_dir(&rel);
+                }
+                true
+            });
 
         for entry_res in walker.build() {
             let entry = entry_res?;
@@ -33,7 +48,7 @@ impl MerkleWitness {
                 continue;
             }
             let rel = normalize_rel(repo_root, entry.path());
-            if ignore_set.is_match(&rel) {
+            if matcher.is_ignored(&rel) {
                 continue;
             }
             let bytes = fs::read(entry.path())?;
@@ -97,6 +112,15 @@ pub fn build_glob_set(patterns: &[String]) -> Result<GlobSet, SandboxError> {
         builder.add(Glob::new(pat)?);
     }
     Ok(builder.build()?)
+}
+
+fn compile_witness_ignores(ignores: &[String]) -> Result<IgnoreMatcher, SandboxError> {
+    for pat in ignores {
+        let trimmed = pat.trim();
+        let body = trimmed.strip_prefix('!').map_or(trimmed, str::trim);
+        Glob::new(body)?;
+    }
+    IgnoreMatcher::compile(ignores).map_err(|err| SandboxError::Execution(err.to_string()))
 }
 
 fn compute_merkle_root(files: &BTreeMap<String, String>) -> String {

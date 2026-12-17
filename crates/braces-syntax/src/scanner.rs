@@ -6,8 +6,9 @@ use std::str::FromStr;
 use ast_grep_core::AstGrep;
 use ast_grep_core::tree_sitter::StrDoc;
 use braces_ir::{
-    BracesManifest, DiagnosticFinding, FileEntropyReport, FindingCategory, LanguagePackConfig,
-    ScanReport, Severity, SourceSpan, StableFingerprint, TestAssertionFileCount,
+    BracesManifest, DiagnosticFinding, FileEntropyReport, FindingCategory, IgnoreMatcher,
+    LanguagePackConfig, ScanReport, Severity, SourceSpan, StableFingerprint,
+    TestAssertionFileCount,
 };
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use ignore::WalkBuilder;
@@ -222,14 +223,35 @@ pub fn check_prompt_budgets(
     Ok(out)
 }
 
-/// Walks `repo_root` respecting `.gitignore` and `ignores` globs, returning deterministic sorted file paths.
+/// Walks `repo_root` respecting `.gitignore` and `ignores` globs (including `!pattern` re-inclusions), returning deterministic sorted file paths.
 pub fn collect_target_files(
     repo_root: &Path,
     ignores: &[String],
 ) -> Result<Vec<(PathBuf, String, BracesLang)>, SyntaxError> {
-    let ignore_set = build_glob_set(ignores)?;
+    let matcher = compile_syntax_ignores(ignores)?;
+    let prune_matcher = matcher.clone();
+    let root_buf = repo_root.to_path_buf();
     let mut files = Vec::new();
-    let walker = WalkBuilder::new(repo_root).hidden(false).git_ignore(true).build();
+    let walker = WalkBuilder::new(repo_root)
+        .hidden(false)
+        .git_ignore(true)
+        .filter_entry(move |entry| {
+            if entry.depth() == 0 {
+                return true;
+            }
+            if !entry.file_type().is_some_and(|ft| ft.is_dir()) {
+                return true;
+            }
+            if entry.file_name() == ".git" {
+                return false;
+            }
+            let Ok(rel_raw) = entry.path().strip_prefix(&root_buf) else {
+                return true;
+            };
+            let rel = rel_raw.to_string_lossy().replace('\\', "/");
+            !prune_matcher.can_prune_dir(&rel)
+        })
+        .build();
     for entry in walker {
         let dirent = entry?;
         if !dirent.file_type().is_some_and(|ft| ft.is_file()) {
@@ -240,7 +262,7 @@ pub fn collect_target_files(
             continue;
         };
         let rel = rel_raw.to_string_lossy().replace('\\', "/");
-        if rel.starts_with(".git/") || ignore_set.is_match(&rel) {
+        if rel.starts_with(".git/") || matcher.is_ignored(&rel) {
             continue;
         }
         if let Some(lang) = BracesLang::from_extension(&abs) {
@@ -251,12 +273,13 @@ pub fn collect_target_files(
     Ok(files)
 }
 
-fn build_glob_set(patterns: &[String]) -> Result<GlobSet, SyntaxError> {
-    let mut builder = GlobSetBuilder::new();
-    for pat in patterns {
-        builder.add(Glob::new(pat)?);
+fn compile_syntax_ignores(ignores: &[String]) -> Result<IgnoreMatcher, SyntaxError> {
+    for pat in ignores {
+        let trimmed = pat.trim();
+        let body = trimmed.strip_prefix('!').map_or(trimmed, str::trim);
+        Glob::new(body)?;
     }
-    Ok(builder.build()?)
+    IgnoreMatcher::compile(ignores).map_err(|err| SyntaxError::RuleConfig(err.to_string()))
 }
 
 /// Deterministically sorts all findings, entropy reports, and test assertions in a `ScanReport`.

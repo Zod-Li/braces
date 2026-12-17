@@ -74,6 +74,7 @@ fn handle_check(root: &Path, manifest: &BracesManifest, base_dir: &Path) -> Resu
         manifest_digest: out.pkg_registry.manifest_digest_blake3(),
         sources_merkle: &out.sources_merkle_blake3,
         scanned_rel_paths: &out.scanned_rel_paths,
+        ignores: &manifest.project.ignores,
     };
     let tc_findings = run_toolchain_gates_cached(
         root,

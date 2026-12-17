@@ -5,7 +5,7 @@ use std::process::Command;
 use std::time::UNIX_EPOCH;
 
 use braces_db::SmartCache;
-use braces_ir::DaemonConfig;
+use braces_ir::{DaemonConfig, IgnoreMatcher};
 
 /// Merkle inputs and cache configuration governing external toolchain pass caching.
 pub struct ToolchainCacheCtx<'a> {
@@ -14,6 +14,7 @@ pub struct ToolchainCacheCtx<'a> {
     pub manifest_digest: &'a str,
     pub sources_merkle: &'a str,
     pub scanned_rel_paths: &'a [String],
+    pub ignores: &'a [String],
 }
 
 /// Opens `SmartCache` (daemon-first, `redb` fallback) without direct `.redb` lock contention.
@@ -112,7 +113,11 @@ const MAX_HASHED_ASSET_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Computes a deterministic BLAKE3 Merkle digest over all non-ignored workspace compiler inputs/assets.
 #[must_use]
-pub fn compute_workspace_assets_merkle(repo_root: &Path, explicit_cache_dir: Option<&str>) -> String {
+pub fn compute_workspace_assets_merkle(
+    repo_root: &Path,
+    explicit_cache_dir: Option<&str>,
+    ignores: &[String],
+) -> String {
     let skip_cache = explicit_cache_dir.map(|raw| {
         let p = Path::new(raw);
         if p.is_absolute() {
@@ -121,8 +126,9 @@ pub fn compute_workspace_assets_merkle(repo_root: &Path, explicit_cache_dir: Opt
             repo_root.join(p)
         }
     });
+    let ignore_matcher = IgnoreMatcher::compile_lossy(ignores);
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"braces:tc-assets:v2\0");
+    hasher.update(b"braces:tc-assets:v3\0");
     let mut visited_dirs = BTreeSet::new();
     if let Ok(canon) = fs::canonicalize(repo_root) {
         visited_dirs.insert(canon);
@@ -130,6 +136,7 @@ pub fn compute_workspace_assets_merkle(repo_root: &Path, explicit_cache_dir: Opt
     let mut ctx = AssetWalkCtx {
         root: repo_root,
         skip_cache: skip_cache.as_deref(),
+        ignores: &ignore_matcher,
         visited_dirs: &mut visited_dirs,
         hasher: &mut hasher,
     };
@@ -140,6 +147,7 @@ pub fn compute_workspace_assets_merkle(repo_root: &Path, explicit_cache_dir: Opt
 struct AssetWalkCtx<'a> {
     root: &'a Path,
     skip_cache: Option<&'a Path>,
+    ignores: &'a IgnoreMatcher,
     visited_dirs: &'a mut BTreeSet<PathBuf>,
     hasher: &'a mut blake3::Hasher,
 }
@@ -163,30 +171,36 @@ fn hash_asset_entry(path: &Path, ctx: &mut AssetWalkCtx<'_>) {
         return;
     };
     let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let rel = rel_unix_path(ctx.root, path);
     if meta.file_type().is_symlink() {
-        hash_symlink_asset(path, fname, ctx);
-        return;
-    }
-    if meta.is_dir() {
-        if !ASSET_SKIP_DIRS.contains(&fname) {
-            if let Ok(canon) = fs::canonicalize(path) {
-                ctx.visited_dirs.insert(canon);
-            }
-            hash_asset_dir(path, ctx);
+        if !ctx.ignores.is_ignored(&rel) {
+            hash_symlink_asset(path, fname, &rel, ctx);
         }
-        return;
-    }
-    if meta.is_file() && !is_braces_state_artifact(fname) {
+    } else if meta.is_dir() {
+        visit_asset_subdir(path, fname, &rel, ctx);
+    } else if meta.is_file() && !is_braces_state_artifact(fname) && !ctx.ignores.is_ignored(&rel) {
         hash_single_asset(ctx.root, path, &meta, ctx.hasher);
     }
 }
 
-fn hash_symlink_asset(path: &Path, fname: &str, ctx: &mut AssetWalkCtx<'_>) {
-    let rel = path
-        .strip_prefix(ctx.root)
+fn visit_asset_subdir(path: &Path, fname: &str, rel: &str, ctx: &mut AssetWalkCtx<'_>) {
+    if ASSET_SKIP_DIRS.contains(&fname) || ctx.ignores.can_prune_dir(rel) {
+        return;
+    }
+    if let Ok(canon) = fs::canonicalize(path) {
+        ctx.visited_dirs.insert(canon);
+    }
+    hash_asset_dir(path, ctx);
+}
+
+fn rel_unix_path(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
         .unwrap_or(path)
         .to_string_lossy()
-        .replace('\\', "/");
+        .replace('\\', "/")
+}
+
+fn hash_symlink_asset(path: &Path, fname: &str, rel: &str, ctx: &mut AssetWalkCtx<'_>) {
     ctx.hasher.update(b"symlink:");
     ctx.hasher.update(rel.as_bytes());
     ctx.hasher.update(b"->");
@@ -202,6 +216,7 @@ fn hash_symlink_asset(path: &Path, fname: &str, ctx: &mut AssetWalkCtx<'_>) {
         hash_single_asset(ctx.root, path, &target_meta, ctx.hasher);
     } else if target_meta.is_dir()
         && !ASSET_SKIP_DIRS.contains(&fname)
+        && !ctx.ignores.can_prune_dir(rel)
         && let Ok(canon) = fs::canonicalize(path)
         && ctx.visited_dirs.insert(canon)
     {
