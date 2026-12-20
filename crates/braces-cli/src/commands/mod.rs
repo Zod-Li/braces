@@ -16,7 +16,9 @@ use braces_ratchet::RatchetBaseline;
 
 pub const EXIT_OK: u8 = 0;
 pub const EXIT_GATE_VIOLATION: u8 = 1;
-pub const EXIT_ERROR: u8 = 2;
+pub const EXIT_CONFIG_ERROR: u8 = 2;
+pub const EXIT_ERROR: u8 = EXIT_CONFIG_ERROR;
+pub const EXIT_INDETERMINATE: u8 = 3;
 
 pub fn load_manifest_and_base(
     repo_root: &Path,

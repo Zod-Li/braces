@@ -47,9 +47,10 @@ fn reconcile_skill_file(
 }
 
 fn is_braces_managed_skill(raw: &str) -> bool {
-    raw.lines()
-        .take(12)
-        .any(|line| line.trim().starts_with("name: braces-"))
+    raw.lines().take(12).any(|line| {
+        let trimmed = line.trim();
+        trimmed == "<!-- Managed by braces -->" || trimmed.starts_with("name: braces-")
+    })
 }
 
 fn merge_json_config_file(

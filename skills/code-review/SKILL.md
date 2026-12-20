@@ -2,6 +2,7 @@
 name: code-review
 description: Deterministic code review checklist based on AST rule self-tests, zero-tolerance escape-hatch scans, DAG layering, contract isomorphism, and In-Toto v1.0 attestations.
 ---
+<!-- Managed by braces -->
 
 # Deterministic Code Review Protocol
 

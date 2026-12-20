@@ -17,6 +17,9 @@ pub fn classify_stop_payload(payload_json: &str) -> StopLoopAction {
     let Ok(payload) = serde_json::from_str::<Value>(payload_json) else {
         return StopLoopAction::EvaluateGates;
     };
+    if payload.get("fullyIdle").and_then(Value::as_bool) == Some(false) {
+        return StopLoopAction::BypassNonNormalTermination;
+    }
     if let Some(reason) = payload.get("terminationReason").and_then(Value::as_str)
         && !reason.trim().is_empty()
         && reason != "NO_TOOL_CALL"

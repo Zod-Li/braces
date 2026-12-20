@@ -2,6 +2,7 @@
 name: zen-architecture
 description: Top-down deep-module and contract-first workflow: classify 4D blast radius, obtain human L1 ACCEPT approval, lock Stage-2 SHA-256 contracts, then implement and verify.
 ---
+<!-- Managed by braces -->
 
 # Zen Architecture Deterministic Workflow
 

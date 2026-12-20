@@ -11,7 +11,7 @@ use crate::agent_merge::reconcile_with_existing;
 use crate::embedded_skills::BUILTIN_SKILLS;
 
 const MANAGED_GIT_HOOK_MARKER: &str = "# Managed by braces";
-const PRE_COMMIT_SCRIPT: &str = "#!/usr/bin/env bash\n# Managed by braces — deterministic pre-commit gate\nset -euo pipefail\nexec braces gate --path .\n";
+const PRE_COMMIT_SCRIPT: &str = "#!/usr/bin/env bash\n# Managed by braces — deterministic pre-commit gate\nset -euo pipefail\nif { [ -f lefthook.yml ] || [ -f lefthook.yaml ]; } && command -v lefthook >/dev/null 2>&1; then\n  exec lefthook run pre-commit \"$@\"\nfi\nexec braces gate --path .\n";
 
 /// Controls whether `sync_agent_configs` writes files to disk or renders a preview.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,7 +169,7 @@ fn render_antigravity_files(agent: &str) -> Result<Vec<GeneratedAgentFile>, Sand
                         }
                     ],
                     "Stop": [
-                        {"type": "command", "command": "braces hook stop --agent antigravity"}
+                        {"type": "command", "command": "braces hook stop --agent antigravity", "timeout": 180}
                     ]
                 }
             }))?,

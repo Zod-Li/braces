@@ -2,6 +2,7 @@
 name: tla-model-check
 description: Project unified invariants/*.toml specs into TLA+ models, PBT properties, and runtime monitors, and verify JSONL execution traces against TLC refinement.
 ---
+<!-- Managed by braces -->
 
 # TLA+ Single-Source Invariants & Trace Refinement
 

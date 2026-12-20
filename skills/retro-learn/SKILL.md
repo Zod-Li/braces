@@ -2,6 +2,7 @@
 name: retro-learn
 description: Synthesize deterministic AST rules from before/after bug-fix pairs, backtest across the repository corpus to verify zero false positives, and enforce AGENTS.md prompt line budgets.
 ---
+<!-- Managed by braces -->
 
 # Retro Learn Counterexample Self-Immunity Workflow
 

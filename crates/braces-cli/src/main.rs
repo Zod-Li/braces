@@ -2,6 +2,7 @@ mod cli_args;
 mod commands;
 mod mcp_backend;
 mod pipeline;
+mod provenance;
 mod sig_slice;
 mod sig_sym_deps;
 mod toolchain;
@@ -44,15 +45,21 @@ fn dispatch(cmd: Command) -> u8 {
                 use_cache: !no_cache,
             })
         }
-        Command::Gate { path, config, toolchain, format, no_cache } => {
-            commands::gate_cmds::cmd_gate(&commands::gate_cmds::GateCliArgs {
-                repo_root: &path,
-                config_opt: config.as_deref(),
-                run_toolchain: toolchain,
-                format,
-                use_cache: !no_cache,
-            })
-        }
+        Command::Gate {
+            path,
+            config,
+            toolchain,
+            ci,
+            format,
+            no_cache,
+        } => commands::gate_cmds::cmd_gate(&commands::gate_cmds::GateCliArgs {
+            repo_root: &path,
+            config_opt: config.as_deref(),
+            run_toolchain: toolchain,
+            ci_mode: ci,
+            format,
+            use_cache: !no_cache,
+        }),
         other => dispatch_analysis(other),
     }
 }

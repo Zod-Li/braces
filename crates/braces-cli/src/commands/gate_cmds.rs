@@ -9,10 +9,11 @@ use serde_json::{Value, json};
 
 use crate::cli_args::OutputFormat;
 use crate::commands::{
-    EXIT_ERROR, EXIT_GATE_VIOLATION, EXIT_OK, load_manifest_ok, load_or_empty_baseline,
-    resolve_baseline_path,
+    EXIT_ERROR, EXIT_GATE_VIOLATION, EXIT_INDETERMINATE, EXIT_OK, load_manifest_ok,
+    load_or_empty_baseline, resolve_baseline_path,
 };
 use crate::pipeline::{run_full_pipeline, run_full_pipeline_with_registry};
+use crate::provenance::BinaryProvenance;
 use crate::toolchain::{ToolchainCacheCtx, run_toolchain_gates_cached};
 
 const MAX_DISPLAYED_FAILURES: usize = 12;
@@ -22,6 +23,7 @@ pub struct GateCliArgs<'a> {
     pub repo_root: &'a Path,
     pub config_opt: Option<&'a Path>,
     pub run_toolchain: bool,
+    pub ci_mode: bool,
     pub format: OutputFormat,
     pub use_cache: bool,
 }
@@ -48,18 +50,29 @@ impl GateReport {
     #[must_use]
     pub fn to_json_value(&self) -> Value {
         json!({
+            "verdict": if self.passed { "pass" } else { "fail" },
             "passed": self.passed,
             "rules_verified": self.rules_verified,
             "total_findings": self.total_findings,
             "test_assertions": self.test_assertions,
             "stage3_locked_contracts": self.stage3_locked_contracts,
             "failures": self.failures,
+            "provenance": BinaryProvenance::current().to_json_value(),
         })
     }
 }
 
 /// Executes `braces gate` in a single cached pass.
 pub fn cmd_gate(args: &GateCliArgs<'_>) -> u8 {
+    let prov = BinaryProvenance::current();
+    if args.ci_mode && prov.git_dirty {
+        eprintln!(
+            "[braces gate] INDETERMINATE: refusing --ci gate with dirty braces binary ({}, rules={})",
+            prov.git_sha,
+            &prov.rules_blake3[..12.min(prov.rules_blake3.len())]
+        );
+        return EXIT_INDETERMINATE;
+    }
     let Ok((manifest, base_dir)) = load_manifest_ok(args.repo_root, args.config_opt) else {
         return EXIT_ERROR;
     };

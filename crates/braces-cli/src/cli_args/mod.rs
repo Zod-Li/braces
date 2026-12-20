@@ -30,7 +30,7 @@ pub struct HookTargetArgs {
 #[derive(Debug, Parser)]
 #[command(
     name = "braces",
-    version,
+    version = crate::provenance::CLI_VERSION_BANNER,
     about = "Deterministic multi-language quality ratchet and agent governance engine"
 )]
 pub struct Cli {
@@ -81,6 +81,8 @@ pub enum Command {
         config: Option<PathBuf>,
         #[arg(long)]
         toolchain: bool,
+        #[arg(long)]
+        ci: bool,
         #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
         format: OutputFormat,
         #[arg(long)]

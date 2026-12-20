@@ -33,6 +33,9 @@ petgraph.workspace = true
 rayon.workspace = true
 serde_json.workspace = true
 
+[build-dependencies]
+blake3.workspace = true
+
 [dev-dependencies]
 proptest.workspace = true
 tempfile.workspace = true
