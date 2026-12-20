@@ -6,6 +6,7 @@ mod provenance;
 mod sig_slice;
 mod sig_sym_deps;
 mod toolchain;
+mod workspace_root;
 
 use std::process::ExitCode;
 
@@ -24,28 +25,44 @@ fn dispatch(cmd: Command) -> u8 {
         Command::TestRules { path, config } => {
             commands::core_cmds::cmd_test_rules(&path, config.as_deref())
         }
-        Command::Scan { path, config, sarif, import_sarif, format, no_cache } => {
-            commands::core_cmds::cmd_scan(&commands::core_cmds::ScanCliArgs {
-                repo_root: &path,
-                config_opt: config.as_deref(),
-                sarif_opt: sarif.as_deref(),
-                import_sarif: &import_sarif,
-                format,
-                use_cache: !no_cache,
-            })
-        }
-        Command::Check { path, config, sarif, import_sarif, toolchain, format, no_cache } => {
-            commands::core_cmds::cmd_check(&commands::core_cmds::CheckCliArgs {
-                repo_root: &path,
-                config_opt: config.as_deref(),
-                sarif_opt: sarif.as_deref(),
-                import_sarif: &import_sarif,
-                run_toolchain: toolchain,
-                format,
-                use_cache: !no_cache,
-            })
-        }
+        Command::Scan {
+            root,
+            path,
+            config,
+            sarif,
+            import_sarif,
+            format,
+            no_cache,
+        } => commands::core_cmds::cmd_scan(&commands::core_cmds::ScanCliArgs {
+            root_opt: root.as_deref(),
+            paths: &path,
+            config_opt: config.as_deref(),
+            sarif_opt: sarif.as_deref(),
+            import_sarif: &import_sarif,
+            format,
+            use_cache: !no_cache,
+        }),
+        Command::Check {
+            root,
+            path,
+            config,
+            sarif,
+            import_sarif,
+            toolchain,
+            format,
+            no_cache,
+        } => commands::core_cmds::cmd_check(&commands::core_cmds::CheckCliArgs {
+            root_opt: root.as_deref(),
+            paths: &path,
+            config_opt: config.as_deref(),
+            sarif_opt: sarif.as_deref(),
+            import_sarif: &import_sarif,
+            run_toolchain: toolchain,
+            format,
+            use_cache: !no_cache,
+        }),
         Command::Gate {
+            root,
             path,
             config,
             toolchain,
@@ -53,7 +70,7 @@ fn dispatch(cmd: Command) -> u8 {
             format,
             no_cache,
         } => commands::gate_cmds::cmd_gate(&commands::gate_cmds::GateCliArgs {
-            repo_root: &path,
+            repo_root: root.as_deref().unwrap_or(&path),
             config_opt: config.as_deref(),
             run_toolchain: toolchain,
             ci_mode: ci,
@@ -66,11 +83,11 @@ fn dispatch(cmd: Command) -> u8 {
 
 fn dispatch_analysis(cmd: Command) -> u8 {
     match cmd {
-        Command::Dag { path, config, format, no_cache } => {
-            commands::core_cmds::cmd_dag(&path, config.as_deref(), format, !no_cache)
+        Command::Dag { root, path, config, format, no_cache } => {
+            commands::core_cmds::cmd_dag(root.as_deref(), &path, config.as_deref(), format, !no_cache)
         }
-        Command::Contracts { path, config, format, no_cache } => {
-            commands::core_cmds::cmd_contracts(&path, config.as_deref(), format, !no_cache)
+        Command::Contracts { root, path, config, format, no_cache } => {
+            commands::core_cmds::cmd_contracts(root.as_deref(), &path, config.as_deref(), format, !no_cache)
         }
         Command::Ratchet { action, path, config, no_cache } => {
             commands::daemon_ratchet_cmds::cmd_ratchet(action, &path, config.as_deref(), !no_cache)
@@ -81,9 +98,6 @@ fn dispatch_analysis(cmd: Command) -> u8 {
 
 fn dispatch_governance(cmd: Command) -> u8 {
     match cmd {
-        Command::Daemon { action, path, config } => {
-            commands::daemon_ratchet_cmds::cmd_daemon(action, &path, config.as_deref())
-        }
         Command::Sandbox { action, path, config } => {
             commands::sandbox_cmds::cmd_sandbox(action, &path, config.as_deref())
         }

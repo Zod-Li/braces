@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use ast_grep_core::AstGrep;
-use braces_db::SmartCache;
+use braces_db::{CacheTelemetry, SlotCache};
 use braces_ir::{
     BracesManifest, CachedFileUnit, DagConfig, FileSemanticFacts, ScanReport, from_sarif_json,
 };
@@ -93,14 +93,16 @@ pub fn run_full_pipeline_with_registry(
     let (pkg_registry, raw_sources) = discover_and_load_sources(repo_root, manifest)?;
     let sources_merkle_blake3 = compute_sources_merkle(&raw_sources);
     let scanned_rel_paths: Vec<String> = raw_sources.iter().map(|s| s.rel_path.clone()).collect();
-    let cache = open_pipeline_cache(repo_root, manifest, use_cache)?;
+    let mut cache_tel = CacheTelemetry::default();
+    let cache = open_pipeline_cache(repo_root, manifest, use_cache);
 
     let slices = resolve_sig_slices(
         &raw_sources,
         cache.as_ref(),
         &manifest.architecture.dag,
         &pkg_registry,
-    )?;
+        &mut cache_tel,
+    );
     let base_cfg_hash = compute_base_config_hash(manifest, suite)?;
     let sources = key_loaded_sources(raw_sources, &base_cfg_hash, &pkg_registry, &slices);
     let stage2_ctx = Stage2Context {
@@ -110,8 +112,8 @@ pub fn run_full_pipeline_with_registry(
         pkg_registry: &pkg_registry,
     };
     let (units, cache_hits, cache_misses) =
-        resolve_cached_units(&sources, cache.as_ref(), &stage2_ctx)?;
-    prune_and_close_cache(cache, &scanned_rel_paths)?;
+        resolve_cached_units(&sources, cache.as_ref(), &stage2_ctx, &mut cache_tel);
+    prune_and_close_cache(cache, &scanned_rel_paths, &mut cache_tel);
 
     let (mut report, facts) = assemble_scan_report(sources.len(), cache_hits, cache_misses, units);
     let (dag_report, contract_report) =
@@ -158,25 +160,26 @@ fn open_pipeline_cache(
     repo_root: &Path,
     manifest: &BracesManifest,
     use_cache: bool,
-) -> Result<Option<SmartCache>, String> {
+) -> Option<SlotCache> {
     if use_cache && manifest.daemon.enabled {
-        let c = SmartCache::open(repo_root, &manifest.daemon).map_err(|e| format!("cache: {e}"))?;
-        Ok(Some(c))
+        Some(SlotCache::open_lossy(
+            repo_root,
+            manifest.daemon.cache_dir.as_deref(),
+        ))
     } else {
-        Ok(None)
+        None
     }
 }
 
 fn prune_and_close_cache(
-    cache: Option<SmartCache>,
+    cache: Option<SlotCache>,
     scanned_rel_paths: &[String],
-) -> Result<(), String> {
+    tel: &mut CacheTelemetry,
+) {
     if let Some(c) = cache {
         let active_paths: BTreeSet<String> = scanned_rel_paths.iter().cloned().collect();
-        c.prune_stale_paths(&active_paths)
-            .map_err(|e| format!("cache prune: {e}"))?;
+        let _ = c.try_prune_stale_paths(&active_paths, tel);
     }
-    Ok(())
 }
 
 /// Imports external SARIF 2.1.0 diagnostic files and merges them deterministically into `report`.
@@ -287,22 +290,26 @@ fn key_loaded_sources(
 
 fn resolve_cached_units(
     sources: &[LoadedSource],
-    cache: Option<&SmartCache>,
+    cache: Option<&SlotCache>,
     ctx: &Stage2Context<'_>,
-) -> Result<(Vec<CachedFileUnit>, u64, u64), String> {
+    tel: &mut CacheTelemetry,
+) -> (Vec<CachedFileUnit>, u64, u64) {
     let queries: Vec<(String, String)> = sources
         .iter()
         .map(|s| (s.rel_path.clone(), s.unit_key.clone()))
         .collect();
-    let mut cached_map: BTreeMap<String, CachedFileUnit> = match cache {
-        Some(c) => c.get_unit_slots(&queries).map_err(|e| format!("cache read: {e}"))?,
-        None => BTreeMap::new(),
-    };
+    let mut cached_map: BTreeMap<String, CachedFileUnit> = cache
+        .map(|c| c.get_unit_slots(&queries))
+        .unwrap_or_default();
 
     let missing: Vec<&LoadedSource> = sources
         .iter()
         .filter(|s| !cached_map.contains_key(&s.rel_path))
         .collect();
+    tel.unit_misses = tel.unit_misses.saturating_add(missing.len());
+    tel.unit_hits = tel
+        .unit_hits
+        .saturating_add(sources.len().saturating_sub(missing.len()));
     let misses = u64::try_from(missing.len()).unwrap_or(u64::MAX);
     let hits = u64::try_from(sources.len().saturating_sub(missing.len())).unwrap_or(0);
 
@@ -313,8 +320,7 @@ fn resolve_cached_units(
             .map(|src| compute_unit(src, ctx, &workspace_index))
             .collect();
         if let Some(c) = cache {
-            c.put_unit_slots(&computed)
-                .map_err(|e| format!("cache write: {e}"))?;
+            c.try_put_unit_slots(&computed, tel);
         }
         for (rel_path, _, unit) in computed {
             cached_map.insert(rel_path, unit);
@@ -325,7 +331,7 @@ fn resolve_cached_units(
         .iter()
         .filter_map(|s| cached_map.remove(&s.rel_path))
         .collect();
-    Ok((ordered, hits, misses))
+    (ordered, hits, misses)
 }
 
 fn compute_unit(

@@ -13,6 +13,7 @@ pub use crate::manifest_types::{
     ForbiddenImportRule, LayerSpec, RefinementDomainKind, RefinementFieldRule, SeamShapeGuards,
     ToolchainConfig,
 };
+pub use crate::workspace_model::PackageSurfaceSpec;
 use crate::manifest_validate::{validate_manifest, validate_no_unknown_manifest_keys};
 
 /// Orthogonal engineering strictness profiles activated in `braces.toml`.

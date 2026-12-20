@@ -11,25 +11,10 @@ use redb::{
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::DbError;
-
 const SIG_SLOTS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("sig_slots_v3");
 const UNIT_SLOTS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("unit_slots_v3");
 const TOOLCHAIN_PASS_TABLE: TableDefinition<&str, &str> = TableDefinition::new("toolchain_pass_v3");
 const FRAMED_SLOT_TAG: u8 = 0x1e;
-
-enum CacheHandle {
-    ReadOnly(ReadOnlyDatabase),
-    ReadWrite(Database),
-    Closed,
-}
-
-/// Path-slotted cache entry holding the content-addressed key alongside the cached payload.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct SlottedRecord<T> {
-    pub cache_key: String,
-    pub payload: T,
-}
 
 /// Summary statistics for the content-addressed `redb` cache.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,12 +23,23 @@ pub struct CacheStatsSummary {
     pub db_path: PathBuf,
 }
 
-/// Content-addressed `redb` persistent cache with `O(N_files)` path-slotted tables.
+/// Non-fatal cache hit and write-contention counters (never affects verdict).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CacheTelemetry {
+    pub sig_hits: usize,
+    pub sig_misses: usize,
+    pub unit_hits: usize,
+    pub unit_misses: usize,
+    pub write_skipped_contention: bool,
+}
+
+/// Daemon-free, lock-free-read, best-effort-write `O(N_files)` path-slotted cache.
 ///
-/// Opens existing databases via [`ReadOnlyDatabase`] so read-only hot scans incur zero
-/// `F_FULLFSYNC` overhead on open or drop, upgrading lazily to [`Database`] on first write.
-pub struct ContentCache {
-    handle: Mutex<CacheHandle>,
+/// Reads use [`ReadOnlyDatabase`] for concurrent multi-process sharing. Writes acquire
+/// an ephemeral read-write handle and immediately skip (`0ms` wait) on lock contention.
+/// No public method returns `Err`; cache state is 100% transparent to verification verdicts.
+pub struct SlotCache {
+    ro: Mutex<Option<ReadOnlyDatabase>>,
     db_path: PathBuf,
 }
 
@@ -74,37 +70,27 @@ pub fn resolve_cache_dir(repo_root: &Path, explicit_cache_dir: Option<&str>) -> 
         .join(&root_hash[..16])
 }
 
-impl ContentCache {
-    /// Opens or initializes `cache_v3.redb` inside the resolved cache directory.
-    ///
-    /// Uses [`ReadOnlyDatabase`] when the file and all required tables already exist,
-    /// deferring read-write open until the first mutation.
-    pub fn open(repo_root: &Path, explicit_cache_dir: Option<&str>) -> Result<Self, DbError> {
+impl SlotCache {
+    /// Opens `cache_v3.redb` in shared read-only mode; never fails or deletes the database file.
+    #[must_use]
+    pub fn open_lossy(repo_root: &Path, explicit_cache_dir: Option<&str>) -> Self {
         let dir = resolve_cache_dir(repo_root, explicit_cache_dir);
-        if !dir.is_dir() {
-            fs::create_dir_all(&dir)?;
-        }
+        let _ = fs::create_dir_all(&dir);
         let db_path = dir.join("cache_v3.redb");
-        let has_existing_db = db_path
-            .metadata()
-            .is_ok_and(|meta| meta.is_file() && meta.len() > 0);
-        if has_existing_db
-            && let Ok(ro) = ReadOnlyDatabase::open(&db_path)
-            && all_tables_exist(&ro)
-        {
-            return Ok(Self {
-                handle: Mutex::new(CacheHandle::ReadOnly(ro)),
-                db_path,
-            });
-        }
-        let db = open_or_create_rw(&db_path)?;
-        if !all_tables_exist(&db) {
-            init_tables(&db)?;
-        }
-        Ok(Self {
-            handle: Mutex::new(CacheHandle::ReadWrite(db)),
+        let ro = try_open_ro(&db_path).or_else(|| {
+            if !db_path.exists()
+                && let Ok(db) = Database::create(&db_path)
+            {
+                let _ = init_tables(&db);
+                drop(db);
+                return try_open_ro(&db_path);
+            }
+            None
+        });
+        Self {
+            ro: Mutex::new(ro),
             db_path,
-        })
+        }
     }
 
     /// Returns the filesystem path to the underlying `redb` database file.
@@ -114,216 +100,259 @@ impl ContentCache {
     }
 
     /// Looks up cached file signature summaries matching `(rel_path, cache_key)`.
-    pub fn get_sig_slots(
-        &self,
-        queries: &[(String, String)],
-    ) -> Result<BTreeMap<String, FileSigSummary>, DbError> {
+    #[must_use]
+    pub fn get_sig_slots(&self, queries: &[(String, String)]) -> BTreeMap<String, FileSigSummary> {
         if queries.is_empty() {
-            return Ok(BTreeMap::new());
+            return BTreeMap::new();
         }
         self.get_slots(SIG_SLOTS_TABLE, queries)
     }
 
-    /// Overwrites signature summary slots for `(rel_path, cache_key, summary)` in one transaction.
-    pub fn put_sig_slots(
+    /// Reads all stored signature summaries regardless of key (for reverse-dependency indexing).
+    #[must_use]
+    pub fn list_all_sig_slots(&self) -> BTreeMap<String, FileSigSummary> {
+        let Ok(guard) = self.ro.lock() else {
+            return BTreeMap::new();
+        };
+        let Some(ro) = guard.as_ref() else {
+            return BTreeMap::new();
+        };
+        let Ok(read_txn) = ro.begin_read() else {
+            return BTreeMap::new();
+        };
+        let Ok(table) = read_txn.open_table(SIG_SLOTS_TABLE) else {
+            return BTreeMap::new();
+        };
+        let Ok(iter) = table.iter() else {
+            return BTreeMap::new();
+        };
+        let mut out = BTreeMap::new();
+        for item in iter.flatten() {
+            let (k, v) = item;
+            if let Some(summary) = decode_any_slot::<FileSigSummary>(v.value()) {
+                out.insert(k.value().to_string(), summary);
+            }
+        }
+        out
+    }
+
+    /// Best-effort write of signature summary slots; skips in `0ms` on write lock contention.
+    pub fn try_put_sig_slots(
         &self,
         entries: &[(String, String, FileSigSummary)],
-    ) -> Result<(), DbError> {
+        tel: &mut CacheTelemetry,
+    ) {
         if entries.is_empty() {
-            return Ok(());
+            return;
         }
-        self.put_slots(SIG_SLOTS_TABLE, entries)
+        self.try_put_slots(SIG_SLOTS_TABLE, entries, tel);
     }
 
     /// Looks up cached analysis units matching `(rel_path, cache_key)`.
-    pub fn get_unit_slots(
-        &self,
-        queries: &[(String, String)],
-    ) -> Result<BTreeMap<String, CachedFileUnit>, DbError> {
+    #[must_use]
+    pub fn get_unit_slots(&self, queries: &[(String, String)]) -> BTreeMap<String, CachedFileUnit> {
         if queries.is_empty() {
-            return Ok(BTreeMap::new());
+            return BTreeMap::new();
         }
         self.get_slots(UNIT_SLOTS_TABLE, queries)
     }
 
-    /// Overwrites analysis unit slots for `(rel_path, cache_key, unit)` in one transaction.
-    pub fn put_unit_slots(
+    /// Best-effort write of analysis unit slots; skips in `0ms` on write lock contention.
+    pub fn try_put_unit_slots(
         &self,
         entries: &[(String, String, CachedFileUnit)],
-    ) -> Result<(), DbError> {
+        tel: &mut CacheTelemetry,
+    ) {
         if entries.is_empty() {
-            return Ok(());
+            return;
         }
-        self.put_slots(UNIT_SLOTS_TABLE, entries)
+        self.try_put_slots(UNIT_SLOTS_TABLE, entries, tel);
     }
 
-    /// Removes slotted signature and unit entries whose paths are not in `active_paths`.
-    ///
-    /// Inspects keys in a read-only transaction first and skips upgrading to read-write
-    /// when no stale paths are present.
-    pub fn prune_stale_paths(&self, active_paths: &BTreeSet<String>) -> Result<usize, DbError> {
-        let mut guard = self.handle.lock().map_err(|_| lock_poisoned_err())?;
-        let (stale_sig, stale_unit) = {
-            let read_txn = begin_read_locked(&guard)?;
-            let sig = find_stale_keys(&read_txn, SIG_SLOTS_TABLE, active_paths)?;
-            let unit = find_stale_keys(&read_txn, UNIT_SLOTS_TABLE, active_paths)?;
-            (sig, unit)
-        };
+    /// Best-effort pruning of deleted file slots; skips if no stale keys or write lock is busy.
+    pub fn try_prune_stale_paths(
+        &self,
+        active_paths: &BTreeSet<String>,
+        tel: &mut CacheTelemetry,
+    ) -> usize {
+        let (stale_sig, stale_unit) = self.find_all_stale_keys(active_paths);
         if stale_sig.is_empty() && stale_unit.is_empty() {
-            return Ok(0);
+            return 0;
         }
-        let db = ensure_writable(&mut guard, &self.db_path)?;
-        let write_txn = db.begin_write().map_err(Box::new)?;
-        let mut removed = BTreeSet::new();
-        remove_keys(&write_txn, SIG_SLOTS_TABLE, &stale_sig, &mut removed)?;
-        remove_keys(&write_txn, UNIT_SLOTS_TABLE, &stale_unit, &mut removed)?;
-        write_txn.commit().map_err(Box::new)?;
-        Ok(removed.len())
+        let mut removed_count = 0usize;
+        self.try_with_writable(tel, |db| {
+            let write_txn = db.begin_write().ok()?;
+            let mut removed = BTreeSet::new();
+            remove_keys(&write_txn, SIG_SLOTS_TABLE, &stale_sig, &mut removed)?;
+            remove_keys(&write_txn, UNIT_SLOTS_TABLE, &stale_unit, &mut removed)?;
+            write_txn.commit().ok()?;
+            removed_count = removed.len();
+            Some(())
+        });
+        removed_count
     }
 
     /// Returns `true` when `cmd_id` already passed for the exact `merkle_key`.
-    pub fn check_toolchain_pass(&self, cmd_id: &str, merkle_key: &str) -> Result<bool, DbError> {
-        let guard = self.handle.lock().map_err(|_| lock_poisoned_err())?;
-        let read_txn = begin_read_locked(&guard)?;
-        let table = read_txn.open_table(TOOLCHAIN_PASS_TABLE).map_err(Box::new)?;
-        let matched = table
+    #[must_use]
+    pub fn check_toolchain_pass(&self, cmd_id: &str, merkle_key: &str) -> bool {
+        let Ok(guard) = self.ro.lock() else {
+            return false;
+        };
+        let Some(ro) = guard.as_ref() else {
+            return false;
+        };
+        let Ok(read_txn) = ro.begin_read() else {
+            return false;
+        };
+        let Ok(table) = read_txn.open_table(TOOLCHAIN_PASS_TABLE) else {
+            return false;
+        };
+        table
             .get(cmd_id)
-            .map_err(Box::new)?
-            .is_some_and(|g| g.value() == merkle_key);
-        Ok(matched)
+            .ok()
+            .flatten()
+            .is_some_and(|g| g.value() == merkle_key)
     }
 
-    /// Persists the passing `merkle_key` for `cmd_id` in `TOOLCHAIN_PASS_TABLE`.
-    pub fn record_toolchain_pass(&self, cmd_id: &str, merkle_key: &str) -> Result<(), DbError> {
-        let mut guard = self.handle.lock().map_err(|_| lock_poisoned_err())?;
-        let db = ensure_writable(&mut guard, &self.db_path)?;
-        let write_txn = db.begin_write().map_err(Box::new)?;
-        {
-            let mut table = write_txn
-                .open_table(TOOLCHAIN_PASS_TABLE)
-                .map_err(Box::new)?;
-            table.insert(cmd_id, merkle_key).map_err(Box::new)?;
-        }
-        write_txn.commit().map_err(Box::new)?;
-        Ok(())
+    /// Best-effort write of passing `merkle_key` for `cmd_id`; skips on contention.
+    pub fn try_record_toolchain_pass(
+        &self,
+        cmd_id: &str,
+        merkle_key: &str,
+        tel: &mut CacheTelemetry,
+    ) {
+        self.try_with_writable(tel, |db| {
+            let write_txn = db.begin_write().ok()?;
+            {
+                let mut table = write_txn.open_table(TOOLCHAIN_PASS_TABLE).ok()?;
+                table.insert(cmd_id, merkle_key).ok()?;
+            }
+            write_txn.commit().ok()?;
+            Some(())
+        });
     }
 
-    /// Returns total cached entries across active slot tables and the database path.
-    pub fn stats(&self) -> Result<CacheStatsSummary, DbError> {
-        let guard = self.handle.lock().map_err(|_| lock_poisoned_err())?;
-        let read_txn = begin_read_locked(&guard)?;
-        let sig_len = read_txn
-            .open_table(SIG_SLOTS_TABLE)
-            .map_err(Box::new)?
-            .len()
-            .map_err(Box::new)?;
-        let unit_len = read_txn
-            .open_table(UNIT_SLOTS_TABLE)
-            .map_err(Box::new)?
-            .len()
-            .map_err(Box::new)?;
-        Ok(CacheStatsSummary {
-            entries: sig_len.saturating_add(unit_len),
+    /// Returns cached entry count and path (returns `0` if database is unavailable).
+    #[must_use]
+    pub fn stats(&self) -> CacheStatsSummary {
+        let entries = self.read_entry_count().unwrap_or(0);
+        CacheStatsSummary {
+            entries,
             db_path: self.db_path.clone(),
-        })
+        }
+    }
+
+    fn read_entry_count(&self) -> Option<u64> {
+        let guard = self.ro.lock().ok()?;
+        let ro = guard.as_ref()?;
+        let read_txn = ro.begin_read().ok()?;
+        let sig_len = read_txn.open_table(SIG_SLOTS_TABLE).ok()?.len().ok()?;
+        let unit_len = read_txn.open_table(UNIT_SLOTS_TABLE).ok()?.len().ok()?;
+        Some(sig_len.saturating_add(unit_len))
+    }
+
+    fn find_all_stale_keys(&self, active_paths: &BTreeSet<String>) -> (Vec<String>, Vec<String>) {
+        let Ok(guard) = self.ro.lock() else {
+            return (Vec::new(), Vec::new());
+        };
+        let Some(ro) = guard.as_ref() else {
+            return (Vec::new(), Vec::new());
+        };
+        let Ok(read_txn) = ro.begin_read() else {
+            return (Vec::new(), Vec::new());
+        };
+        let sig = find_stale_keys(&read_txn, SIG_SLOTS_TABLE, active_paths);
+        let unit = find_stale_keys(&read_txn, UNIT_SLOTS_TABLE, active_paths);
+        (sig, unit)
     }
 
     fn get_slots<T: DeserializeOwned>(
         &self,
         def: TableDefinition<&str, &[u8]>,
         queries: &[(String, String)],
-    ) -> Result<BTreeMap<String, T>, DbError> {
-        let guard = self.handle.lock().map_err(|_| lock_poisoned_err())?;
-        let read_txn = begin_read_locked(&guard)?;
-        let table = read_txn.open_table(def).map_err(Box::new)?;
+    ) -> BTreeMap<String, T> {
         let mut found = BTreeMap::new();
+        let Ok(guard) = self.ro.lock() else {
+            return found;
+        };
+        let Some(ro) = guard.as_ref() else {
+            return found;
+        };
+        let Ok(read_txn) = ro.begin_read() else {
+            return found;
+        };
+        let Ok(table) = read_txn.open_table(def) else {
+            return found;
+        };
         for (rel_path, expected_key) in queries {
-            if let Some(val_guard) = table.get(rel_path.as_str()).map_err(Box::new)?
+            if let Ok(Some(val_guard)) = table.get(rel_path.as_str())
                 && let Some(payload) = decode_matching_slot(val_guard.value(), expected_key)
             {
                 found.insert(rel_path.clone(), payload);
             }
         }
-        Ok(found)
+        found
     }
 
-    fn put_slots<T: Serialize>(
+    fn try_put_slots<T: Serialize>(
         &self,
         def: TableDefinition<&str, &[u8]>,
         entries: &[(String, String, T)],
-    ) -> Result<(), DbError> {
-        let mut guard = self.handle.lock().map_err(|_| lock_poisoned_err())?;
-        let db = ensure_writable(&mut guard, &self.db_path)?;
-        let write_txn = db.begin_write().map_err(Box::new)?;
-        {
-            let mut table = write_txn.open_table(def).map_err(Box::new)?;
-            let mut buf = Vec::new();
-            for (rel_path, cache_key, payload) in entries {
-                buf.clear();
-                encode_framed_slot(cache_key, payload, &mut buf)?;
-                table
-                    .insert(rel_path.as_str(), buf.as_slice())
-                    .map_err(Box::new)?;
+        tel: &mut CacheTelemetry,
+    ) {
+        self.try_with_writable(tel, |db| {
+            let write_txn = db.begin_write().ok()?;
+            {
+                let mut table = write_txn.open_table(def).ok()?;
+                let mut buf = Vec::new();
+                for (rel_path, cache_key, payload) in entries {
+                    buf.clear();
+                    encode_framed_slot(cache_key, payload, &mut buf)?;
+                    table.insert(rel_path.as_str(), buf.as_slice()).ok()?;
+                }
             }
-        }
-        write_txn.commit().map_err(Box::new)?;
-        Ok(())
+            write_txn.commit().ok()?;
+            Some(())
+        });
     }
-}
 
-fn open_or_create_rw(db_path: &Path) -> Result<Database, DbError> {
-    let has_existing_db = db_path
-        .metadata()
-        .is_ok_and(|meta| meta.is_file() && meta.len() > 0);
-    if has_existing_db {
-        match Database::open(db_path) {
-            Ok(db) => return Ok(db),
-            Err(err @ redb::DatabaseError::DatabaseAlreadyOpen) => {
-                return Err(DbError::from(Box::new(err)));
+    fn try_with_writable(&self, tel: &mut CacheTelemetry, op: impl FnOnce(&Database) -> Option<()>) {
+        let Ok(mut guard) = self.ro.lock() else {
+            tel.write_skipped_contention = true;
+            return;
+        };
+        let _ = guard.take();
+        let db_res = if self.db_path.exists() {
+            Database::open(&self.db_path)
+        } else {
+            Database::create(&self.db_path)
+        };
+        match db_res {
+            Ok(db) => {
+                let ready = all_tables_exist(&db) || init_tables(&db).is_ok();
+                if !ready || op(&db).is_none() {
+                    tel.write_skipped_contention = true;
+                }
+                drop(db);
             }
             Err(_) => {
-                let _ = fs::remove_file(db_path);
+                tel.write_skipped_contention = true;
             }
         }
-    }
-    Database::create(db_path)
-        .map_err(Box::new)
-        .map_err(DbError::from)
-}
-
-fn begin_read_locked(handle: &CacheHandle) -> Result<ReadTransaction, DbError> {
-    match handle {
-        CacheHandle::ReadOnly(ro) => ro.begin_read().map_err(Box::new).map_err(DbError::from),
-        CacheHandle::ReadWrite(rw) => rw.begin_read().map_err(Box::new).map_err(DbError::from),
-        CacheHandle::Closed => Err(DbError::DaemonRemote("cache handle is closed".into())),
+        *guard = try_open_ro(&self.db_path);
     }
 }
 
-fn ensure_writable<'a>(
-    handle: &'a mut CacheHandle,
-    db_path: &Path,
-) -> Result<&'a Database, DbError> {
-    if !matches!(handle, CacheHandle::ReadWrite(_)) {
-        *handle = CacheHandle::Closed;
-        let db = open_or_create_rw(db_path)?;
-        if !all_tables_exist(&db) {
-            init_tables(&db)?;
-        }
-        *handle = CacheHandle::ReadWrite(db);
+fn try_open_ro(db_path: &Path) -> Option<ReadOnlyDatabase> {
+    let meta = db_path.metadata().ok()?;
+    if !meta.is_file() || meta.len() == 0 {
+        return None;
     }
-    match handle {
-        CacheHandle::ReadWrite(db) => Ok(db),
-        CacheHandle::ReadOnly(_) | CacheHandle::Closed => {
-            Err(DbError::DaemonRemote("cache handle upgrade failed".into()))
-        }
-    }
+    let ro = ReadOnlyDatabase::open(db_path).ok()?;
+    all_tables_exist(&ro).then_some(ro)
 }
 
-fn lock_poisoned_err() -> DbError {
-    DbError::DaemonRemote("cache handle mutex poisoned".into())
-}
-
-fn all_tables_exist<D: ReadableDatabase>(db: &D) -> bool {
+fn all_tables_exist(db: &impl ReadableDatabase) -> bool {
     let Ok(read_txn) = db.begin_read() else {
         return false;
     };
@@ -332,72 +361,69 @@ fn all_tables_exist<D: ReadableDatabase>(db: &D) -> bool {
         && read_txn.open_table(TOOLCHAIN_PASS_TABLE).is_ok()
 }
 
-fn init_tables(db: &Database) -> Result<(), DbError> {
-    let txn = db.begin_write().map_err(Box::new)?;
+fn init_tables(db: &Database) -> Result<(), ()> {
+    let write_txn = db.begin_write().map_err(|_| ())?;
     {
-        let _sig = txn.open_table(SIG_SLOTS_TABLE).map_err(Box::new)?;
-        let _unit = txn.open_table(UNIT_SLOTS_TABLE).map_err(Box::new)?;
-        let _tc = txn.open_table(TOOLCHAIN_PASS_TABLE).map_err(Box::new)?;
+        let _ = write_txn.open_table(SIG_SLOTS_TABLE).map_err(|_| ())?;
+        let _ = write_txn.open_table(UNIT_SLOTS_TABLE).map_err(|_| ())?;
+        let _ = write_txn.open_table(TOOLCHAIN_PASS_TABLE).map_err(|_| ())?;
     }
-    txn.commit().map_err(Box::new)?;
-    Ok(())
-}
-
-fn encode_framed_slot<T: Serialize>(
-    cache_key: &str,
-    payload: &T,
-    buf: &mut Vec<u8>,
-) -> Result<(), DbError> {
-    buf.push(FRAMED_SLOT_TAG);
-    buf.extend_from_slice(cache_key.as_bytes());
-    buf.push(FRAMED_SLOT_TAG);
-    serde_json::to_writer(buf, payload)?;
-    Ok(())
-}
-
-fn decode_matching_slot<T: DeserializeOwned>(raw: &[u8], expected_key: &str) -> Option<T> {
-    if let Some(rest) = raw.strip_prefix(&[FRAMED_SLOT_TAG])
-        && let Some(sep) = rest.iter().position(|&b| b == FRAMED_SLOT_TAG)
-    {
-        if &rest[..sep] != expected_key.as_bytes() {
-            return None;
-        }
-        return serde_json::from_slice(&rest[sep + 1..]).ok();
-    }
-    let rec = serde_json::from_slice::<SlottedRecord<T>>(raw).ok()?;
-    (rec.cache_key == expected_key).then_some(rec.payload)
+    write_txn.commit().map_err(|_| ())
 }
 
 fn find_stale_keys(
     read_txn: &ReadTransaction,
     def: TableDefinition<&str, &[u8]>,
     active_paths: &BTreeSet<String>,
-) -> Result<Vec<String>, DbError> {
-    let table = read_txn.open_table(def).map_err(Box::new)?;
-    let mut stale = Vec::new();
-    for entry in table.iter().map_err(Box::new)? {
-        let (key_guard, _) = entry.map_err(Box::new)?;
-        let key = key_guard.value();
-        if !active_paths.contains(key) {
-            stale.push(key.to_string());
-        }
-    }
-    Ok(stale)
+) -> Vec<String> {
+    let Ok(table) = read_txn.open_table(def) else {
+        return Vec::new();
+    };
+    let Ok(iter) = table.iter() else {
+        return Vec::new();
+    };
+    iter.flatten()
+        .map(|(k, _)| k.value().to_string())
+        .filter(|k| !active_paths.contains(k))
+        .collect()
 }
 
 fn remove_keys(
     write_txn: &WriteTransaction,
     def: TableDefinition<&str, &[u8]>,
-    stale_keys: &[String],
+    keys: &[String],
     removed: &mut BTreeSet<String>,
-) -> Result<(), DbError> {
-    if stale_keys.is_empty() {
-        return Ok(());
-    }
-    let mut table = write_txn.open_table(def).map_err(Box::new)?;
-    for key in stale_keys {
-        table.remove(key.as_str()).map_err(Box::new)?;
+) -> Option<()> {
+    let mut table = write_txn.open_table(def).ok()?;
+    for key in keys {
+        table.remove(key.as_str()).ok()?;
         removed.insert(key.clone());
     }
-    Ok(())
+    Some(())
+}
+
+fn encode_framed_slot<T: Serialize>(
+    cache_key: &str,
+    payload: &T,
+    out: &mut Vec<u8>,
+) -> Option<()> {
+    out.push(FRAMED_SLOT_TAG);
+    out.extend_from_slice(cache_key.as_bytes());
+    out.push(0);
+    serde_json::to_writer(out, payload).ok()
+}
+
+fn decode_matching_slot<T: DeserializeOwned>(raw: &[u8], expected_key: &str) -> Option<T> {
+    let rest = raw.strip_prefix(&[FRAMED_SLOT_TAG])?;
+    let sep = rest.iter().position(|&b| b == 0)?;
+    if &rest[..sep] != expected_key.as_bytes() {
+        return None;
+    }
+    serde_json::from_slice(&rest[sep + 1..]).ok()
+}
+
+fn decode_any_slot<T: DeserializeOwned>(raw: &[u8]) -> Option<T> {
+    let rest = raw.strip_prefix(&[FRAMED_SLOT_TAG])?;
+    let sep = rest.iter().position(|&b| b == 0)?;
+    serde_json::from_slice(&rest[sep + 1..]).ok()
 }

@@ -1,39 +1,14 @@
-use std::io::{BufRead, BufReader};
 use std::path::Path;
-use std::process::{Command, Stdio};
 
-use braces_db::{DaemonClient, resolve_socket_path, serve_daemon};
 use braces_ir::BracesManifest;
 use braces_ratchet::{init_baseline, tighten_baseline};
 
-use crate::cli_args::{DaemonAction, RatchetAction};
+use crate::cli_args::RatchetAction;
 use crate::commands::{
     EXIT_ERROR, EXIT_GATE_VIOLATION, EXIT_OK, load_manifest_ok, load_or_empty_baseline,
     resolve_baseline_path,
 };
 use crate::pipeline::run_full_pipeline;
-
-/// Executes `braces daemon` subcommands (`serve`, `start`, `status`, `stop`).
-pub fn cmd_daemon(action: DaemonAction, repo_root: &Path, config_opt: Option<&Path>) -> u8 {
-    let Ok((manifest, _)) = load_manifest_ok(repo_root, config_opt) else {
-        return EXIT_ERROR;
-    };
-    match action {
-        DaemonAction::Serve => {
-            println!("READY");
-            serve_daemon(repo_root, &manifest.daemon).map_or_else(
-                |e| {
-                    eprintln!("[bracesd] {e}");
-                    EXIT_ERROR
-                },
-                |()| EXIT_OK,
-            )
-        }
-        DaemonAction::Start => start_background_daemon(repo_root, config_opt, &manifest),
-        DaemonAction::Status => check_daemon_status(repo_root, &manifest),
-        DaemonAction::Stop => stop_background_daemon(repo_root, &manifest),
-    }
-}
 
 /// Executes `braces ratchet` subcommands (`stats`, `init`, `tighten`).
 pub fn cmd_ratchet(
@@ -136,69 +111,4 @@ fn print_baseline_stats(baseline_path: &Path) -> u8 {
             EXIT_ERROR
         }
     }
-}
-
-fn start_background_daemon(
-    repo_root: &Path,
-    config_opt: Option<&Path>,
-    manifest: &BracesManifest,
-) -> u8 {
-    if let Some(client) =
-        DaemonClient::try_connect(repo_root, manifest.daemon.cache_dir.as_deref())
-    {
-        println!(
-            "[bracesd] already running: {}",
-            client
-                .status()
-                .map_or_else(|_| String::new(), |s| s.socket_path.display().to_string())
-        );
-        return EXIT_OK;
-    }
-    let Ok(exe) = std::env::current_exe() else {
-        return EXIT_ERROR;
-    };
-    let mut cmd = Command::new(exe);
-    cmd.arg("daemon").arg("serve").arg("--path").arg(repo_root);
-    if let Some(cfg) = config_opt {
-        cmd.arg("--config").arg(cfg);
-    }
-    cmd.stdout(Stdio::piped()).stderr(Stdio::null());
-    let Ok(mut child) = cmd.spawn() else {
-        return EXIT_ERROR;
-    };
-    if let Some(stdout) = child.stdout.take() {
-        let mut line = String::new();
-        let _ = BufReader::new(stdout).read_line(&mut line);
-    }
-    println!(
-        "[bracesd] started at {}",
-        resolve_socket_path(repo_root, manifest.daemon.cache_dir.as_deref()).display()
-    );
-    EXIT_OK
-}
-
-fn check_daemon_status(repo_root: &Path, manifest: &BracesManifest) -> u8 {
-    if let Some(client) =
-        DaemonClient::try_connect(repo_root, manifest.daemon.cache_dir.as_deref())
-        && let Ok(st) = client.status()
-        && let Ok(json) = serde_json::to_string_pretty(&st)
-    {
-        println!("{json}");
-        return EXIT_OK;
-    }
-    println!(r#"{{"running": false}}"#);
-    EXIT_GATE_VIOLATION
-}
-
-fn stop_background_daemon(repo_root: &Path, manifest: &BracesManifest) -> u8 {
-    if let Some(client) =
-        DaemonClient::try_connect(repo_root, manifest.daemon.cache_dir.as_deref())
-    {
-        return client.shutdown().map_or(EXIT_ERROR, |()| {
-            println!("[bracesd] stopped");
-            EXIT_OK
-        });
-    }
-    println!("[bracesd] not running");
-    EXIT_OK
 }

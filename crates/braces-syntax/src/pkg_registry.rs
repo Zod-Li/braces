@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use braces_ir::{DagConfig, ImportEdge};
+use braces_ir::{DagConfig, Ecosystem, ImportEdge};
 
 use crate::jvm_manifests::{parse_gradle_build, parse_maven_pom};
 use crate::manifest_deps::{
@@ -31,6 +31,7 @@ enum GoDirPkgResolution<'a> {
 #[derive(Debug, Clone, Default)]
 pub struct WorkspacePackageRegistry {
     dir_to_pkg: BTreeMap<String, String>,
+    eco_dir_to_pkg: BTreeMap<(Ecosystem, String), String>,
     go_dir_to_module: BTreeMap<String, String>,
     name_aliases: BTreeMap<String, String>,
     scoped_dep_aliases: BTreeMap<(String, String), String>,
@@ -47,8 +48,9 @@ pub struct WorkspacePackageRegistry {
 
 struct RegistryBuilder {
     cfg_pkgs: BTreeMap<String, String>,
-    ws_cargo_renames: BTreeMap<String, String>,
+    scoped_ws_renames: BTreeMap<String, BTreeMap<String, String>>,
     dir_to_pkg: BTreeMap<String, String>,
+    eco_dir_to_pkg: BTreeMap<(Ecosystem, String), String>,
     go_dir_to_module: BTreeMap<String, String>,
     name_aliases: BTreeMap<String, String>,
     pending_renames: Vec<(String, String, String)>,
@@ -61,16 +63,24 @@ impl RegistryBuilder {
         manifests: &[std::path::PathBuf],
         dag_cfg: &DagConfig,
     ) -> Self {
-        let mut ws_cargo_renames = BTreeMap::new();
+        let mut scoped_ws_renames: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
         for path in manifests {
             if path.file_name().and_then(|n| n.to_str()) == Some("Cargo.toml") {
-                ws_cargo_renames.extend(parse_cargo_workspace_dep_renames(path));
+                let renames = parse_cargo_workspace_dep_renames(path);
+                if !renames.is_empty() {
+                    let dir_rel = manifest_dir_rel(repo_root, path);
+                    scoped_ws_renames
+                        .entry(dir_rel)
+                        .or_default()
+                        .extend(renames);
+                }
             }
         }
         let mut builder = Self {
             cfg_pkgs: collect_configured_pkg_names(dag_cfg),
-            ws_cargo_renames,
+            scoped_ws_renames,
             dir_to_pkg: BTreeMap::new(),
+            eco_dir_to_pkg: BTreeMap::new(),
             go_dir_to_module: BTreeMap::new(),
             name_aliases: BTreeMap::new(),
             pending_renames: Vec::new(),
@@ -80,6 +90,18 @@ impl RegistryBuilder {
             builder.register_manifest_file(repo_root, path);
         }
         builder
+    }
+
+    fn cargo_ws_renames_for(&self, dir_rel: &str) -> BTreeMap<String, String> {
+        let mut best: Option<(&str, &BTreeMap<String, String>)> = None;
+        for (ws_dir, renames) in &self.scoped_ws_renames {
+            let matches =
+                ws_dir.is_empty() || dir_rel == ws_dir || dir_rel.starts_with(&format!("{ws_dir}/"));
+            if matches && best.is_none_or(|(prev, _)| ws_dir.len() > prev.len()) {
+                best = Some((ws_dir.as_str(), renames));
+            }
+        }
+        best.map_or_else(BTreeMap::new, |(_, map)| map.clone())
     }
 }
 
@@ -110,6 +132,7 @@ impl WorkspacePackageRegistry {
             raw_file_digest: &raw_digest,
             dag_cfg,
             dir_to_pkg: &builder.dir_to_pkg,
+            eco_dir_to_pkg: &builder.eco_dir_to_pkg,
             go_dir_to_module: &builder.go_dir_to_module,
             name_aliases: &builder.name_aliases,
             scoped_dep_aliases: &scoped_dep_aliases,
@@ -123,6 +146,7 @@ impl WorkspacePackageRegistry {
         });
         Self {
             dir_to_pkg: builder.dir_to_pkg,
+            eco_dir_to_pkg: builder.eco_dir_to_pkg,
             go_dir_to_module: builder.go_dir_to_module,
             name_aliases: builder.name_aliases,
             scoped_dep_aliases,
@@ -138,7 +162,7 @@ impl WorkspacePackageRegistry {
         }
     }
 
-    /// Resolves the canonical package owning `rel_path` via longest manifest directory prefix, falling back to `dag_cfg`.
+    /// Resolves the canonical package owning `rel_path` via 2D `(Ecosystem, Dir)` longest prefix, falling back to `dag_cfg`.
     #[must_use]
     pub fn resolve_package_for_path(
         &self,
@@ -147,7 +171,18 @@ impl WorkspacePackageRegistry {
         dag_cfg: &DagConfig,
     ) -> String {
         let norm = rel_path.replace('\\', "/");
-        if let Some((matched_dir, pkg)) = self.longest_dir_prefix_match(&norm) {
+        let eco = Ecosystem::from_path(&norm);
+        if let Some((matched_dir, pkg)) = self.longest_eco_dir_prefix_match(eco, &norm) {
+            if matched_dir.is_empty()
+                && let Some(sub_pkg) = match_explicit_configured_pkg(&norm, jvm_pkg, dag_cfg)
+            {
+                return sub_pkg;
+            }
+            return pkg.to_string();
+        }
+        if matches!(eco, Ecosystem::Other | Ecosystem::Shell | Ecosystem::Sql)
+            && let Some((matched_dir, pkg)) = self.longest_dir_prefix_match(&norm)
+        {
             if matched_dir.is_empty()
                 && let Some(sub_pkg) = match_explicit_configured_pkg(&norm, jvm_pkg, dag_cfg)
             {
@@ -156,6 +191,21 @@ impl WorkspacePackageRegistry {
             return pkg.to_string();
         }
         resolve_package_with_hint(&norm, jvm_pkg, dag_cfg)
+    }
+
+    fn longest_eco_dir_prefix_match(&self, eco: Ecosystem, norm_path: &str) -> Option<(&str, &str)> {
+        let mut best: Option<(&str, &str)> = None;
+        for ((entry_eco, dir), pkg) in &self.eco_dir_to_pkg {
+            if *entry_eco != eco {
+                continue;
+            }
+            let matches =
+                dir.is_empty() || norm_path == dir || norm_path.starts_with(&format!("{dir}/"));
+            if matches && best.is_none_or(|(prev_dir, _)| dir.len() > prev_dir.len()) {
+                best = Some((dir.as_str(), pkg.as_str()));
+            }
+        }
+        best
     }
 
     /// Returns the matched non-root manifest directory prefix (e.g. `"packages/core"`) for `rel_path`.
@@ -494,6 +544,9 @@ impl RegistryBuilder {
             self.dir_to_pkg
                 .entry(dir_rel.to_string())
                 .or_insert_with(|| canon.clone());
+            self.eco_dir_to_pkg
+                .entry((Ecosystem::Jvm, dir_rel.to_string()))
+                .or_insert_with(|| canon.clone());
         }
         record_aliases(&canon, &jvm.aliases, &mut self.name_aliases);
         self.pending.push(PendingManifestEdges {
@@ -512,7 +565,10 @@ impl RegistryBuilder {
         dir_rel: &str,
     ) {
         let parsed: Option<ParsedManifest> = match fname {
-            "Cargo.toml" => parse_cargo_manifest(path, &self.ws_cargo_renames),
+            "Cargo.toml" => {
+                let renames = self.cargo_ws_renames_for(dir_rel);
+                parse_cargo_manifest(path, &renames)
+            }
             "package.json" => parse_package_json_manifest(path),
             "pyproject.toml" => parse_pyproject_manifest(path),
             "go.mod" => parse_go_mod_manifest(path),
@@ -522,8 +578,12 @@ impl RegistryBuilder {
             return;
         };
         let canon = align_with_configured_pkg(&m.canonical_pkg, &m.aliases, &self.cfg_pkgs);
-        if !(dir_rel.is_empty() && m.is_workspace_aggregator) {
+        if !m.is_workspace_aggregator {
             self.dir_to_pkg.insert(dir_rel.to_string(), canon.clone());
+            if let Some(eco) = Ecosystem::from_manifest_name(fname) {
+                self.eco_dir_to_pkg
+                    .insert((eco, dir_rel.to_string()), canon.clone());
+            }
             if fname == "go.mod" {
                 self.go_dir_to_module
                     .insert(dir_rel.to_string(), m.canonical_pkg.clone());

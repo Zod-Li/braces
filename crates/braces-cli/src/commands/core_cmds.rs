@@ -18,9 +18,11 @@ use crate::pipeline::{
     run_full_pipeline_with_registry,
 };
 use crate::toolchain::{ToolchainCacheCtx, run_toolchain_gates_cached};
+use crate::workspace_root::{matches_rel_filters, resolve_workspace};
 
 pub struct ScanCliArgs<'a> {
-    pub repo_root: &'a Path,
+    pub root_opt: Option<&'a Path>,
+    pub paths: &'a [PathBuf],
     pub config_opt: Option<&'a Path>,
     pub sarif_opt: Option<&'a Path>,
     pub import_sarif: &'a [PathBuf],
@@ -29,7 +31,8 @@ pub struct ScanCliArgs<'a> {
 }
 
 pub struct CheckCliArgs<'a> {
-    pub repo_root: &'a Path,
+    pub root_opt: Option<&'a Path>,
+    pub paths: &'a [PathBuf],
     pub config_opt: Option<&'a Path>,
     pub sarif_opt: Option<&'a Path>,
     pub import_sarif: &'a [PathBuf],
@@ -87,10 +90,12 @@ pub fn cmd_test_rules(repo_root: &Path, config_opt: Option<&Path>) -> u8 {
 }
 
 pub fn cmd_scan(args: &ScanCliArgs<'_>) -> u8 {
-    let Ok((manifest, _)) = load_manifest_ok(args.repo_root, args.config_opt) else {
+    let Ok(ws) = resolve_workspace(args.root_opt, args.paths, args.config_opt)
+        .map_err(|m| eprintln!("[braces] {m}"))
+    else {
         return EXIT_ERROR;
     };
-    let Ok((mut report, _)) = run_full_pipeline(args.repo_root, &manifest, args.use_cache)
+    let Ok((mut report, _)) = run_full_pipeline(&ws.root, &ws.manifest, args.use_cache)
         .map_err(|m| eprintln!("[braces] scan failed: {m}"))
     else {
         return EXIT_ERROR;
@@ -98,6 +103,11 @@ pub fn cmd_scan(args: &ScanCliArgs<'_>) -> u8 {
     if let Err(msg) = merge_external_sarif(args.import_sarif, &mut report) {
         eprintln!("[braces] {msg}");
         return EXIT_ERROR;
+    }
+    if !ws.rel_filters.is_empty() {
+        report
+            .findings
+            .retain(|f| matches_rel_filters(&f.file_path, &ws.rel_filters));
     }
     if let Err(code) = maybe_write_sarif(&report, args.sarif_opt) {
         return code;
@@ -107,31 +117,39 @@ pub fn cmd_scan(args: &ScanCliArgs<'_>) -> u8 {
 }
 
 pub fn cmd_check(args: &CheckCliArgs<'_>) -> u8 {
-    let Ok((manifest, base_dir)) = load_manifest_ok(args.repo_root, args.config_opt) else {
+    let Ok(ws) = resolve_workspace(args.root_opt, args.paths, args.config_opt)
+        .map_err(|m| eprintln!("[braces] {m}"))
+    else {
         return EXIT_ERROR;
     };
-    let Ok(suite) = load_and_verify_rules(args.repo_root, &manifest) else {
+    let Ok(suite) = load_and_verify_rules(&ws.root, &ws.manifest) else {
         return EXIT_GATE_VIOLATION;
     };
-    let baseline_path = resolve_baseline_path(&base_dir, &manifest);
+    let baseline_path = resolve_baseline_path(&ws.base_dir, &ws.manifest);
     let Ok(baseline) = load_or_empty_baseline(&baseline_path).map_err(|m| eprintln!("[braces] {m}"))
     else {
         return EXIT_ERROR;
     };
     let Ok(mut out) =
-        run_full_pipeline_with_registry(args.repo_root, &manifest, args.use_cache, &suite)
+        run_full_pipeline_with_registry(&ws.root, &ws.manifest, args.use_cache, &suite)
             .map_err(|m| eprintln!("[braces] scan failed: {m}"))
     else {
         return EXIT_ERROR;
     };
-    if let Err(code) = fold_check_externals(args, &manifest, &mut out) {
+    if let Err(code) = fold_check_externals(&ws.root, args, &ws.manifest, &mut out) {
         return code;
     }
     if let Err(code) = maybe_write_sarif(&out.report, args.sarif_opt) {
         return code;
     }
-    match evaluate_ratchet(&baseline, &out.report, &manifest.ratchet) {
-        Ok(verdict) => {
+    match evaluate_ratchet(&baseline, &out.report, &ws.manifest.ratchet) {
+        Ok(mut verdict) => {
+            if !ws.rel_filters.is_empty() {
+                verdict
+                    .violations
+                    .retain(|v| matches_rel_filters(&v.file_path, &ws.rel_filters));
+                verdict.passed = verdict.violations.is_empty();
+            }
             print_verdict(&verdict, args.format);
             if verdict.passed {
                 EXIT_OK
@@ -147,6 +165,7 @@ pub fn cmd_check(args: &CheckCliArgs<'_>) -> u8 {
 }
 
 fn fold_check_externals(
+    repo_root: &Path,
     args: &CheckCliArgs<'_>,
     manifest: &BracesManifest,
     out: &mut PipelineOutput,
@@ -165,7 +184,7 @@ fn fold_check_externals(
         ignores: &manifest.project.ignores,
     };
     let tc_findings =
-        run_toolchain_gates_cached(args.repo_root, &manifest.toolchain, should_run_tc, &tc_ctx)
+        run_toolchain_gates_cached(repo_root, &manifest.toolchain, should_run_tc, &tc_ctx)
             .map_err(|m| {
                 eprintln!("[braces] toolchain gate error: {m}");
                 EXIT_ERROR
@@ -178,23 +197,26 @@ fn fold_check_externals(
 }
 
 pub fn cmd_dag(
-    repo_root: &Path,
+    root_opt: Option<&Path>,
+    paths: &[PathBuf],
     config_opt: Option<&Path>,
     format: OutputFormat,
     use_cache: bool,
 ) -> u8 {
-    let Ok((manifest, _)) = load_manifest_ok(repo_root, config_opt) else {
+    let Ok(ws) = resolve_workspace(root_opt, paths, config_opt)
+        .map_err(|m| eprintln!("[braces] {m}"))
+    else {
         return EXIT_ERROR;
     };
-    let Ok(out) = run_full_pipeline_default_suite(repo_root, &manifest, use_cache)
+    let Ok(out) = run_full_pipeline_default_suite(&ws.root, &ws.manifest, use_cache)
         .map_err(|m| eprintln!("[braces] dag scan failed: {m}"))
     else {
         return EXIT_ERROR;
     };
-    let rep = if let Some(existing) = out.dag_report {
+    let mut rep = if let Some(existing) = out.dag_report {
         existing
     } else {
-        let mut cfg = manifest.architecture.dag;
+        let mut cfg = ws.manifest.architecture.dag;
         if cfg.enabled.is_none() {
             cfg.enabled = Some(true);
         }
@@ -208,6 +230,10 @@ pub fn cmd_dag(
         };
         computed
     };
+    if !ws.rel_filters.is_empty() {
+        rep.findings
+            .retain(|f| matches_rel_filters(&f.file_path, &ws.rel_filters));
+    }
     print_dag_report(&rep, format);
     if rep.findings.is_empty() {
         EXIT_OK
@@ -239,22 +265,29 @@ fn print_dag_report(rep: &DagReport, format: OutputFormat) {
 }
 
 pub fn cmd_contracts(
-    repo_root: &Path,
+    root_opt: Option<&Path>,
+    paths: &[PathBuf],
     config_opt: Option<&Path>,
     format: OutputFormat,
     use_cache: bool,
 ) -> u8 {
-    let Ok((manifest, _)) = load_manifest_ok(repo_root, config_opt) else {
+    let Ok(ws) = resolve_workspace(root_opt, paths, config_opt)
+        .map_err(|m| eprintln!("[braces] {m}"))
+    else {
         return EXIT_ERROR;
     };
-    let Ok(out) = run_full_pipeline_default_suite(repo_root, &manifest, use_cache)
+    let Ok(out) = run_full_pipeline_default_suite(&ws.root, &ws.manifest, use_cache)
         .map_err(|m| eprintln!("[braces] contracts scan failed: {m}"))
     else {
         return EXIT_ERROR;
     };
-    let rep = out
+    let mut rep = out
         .contract_report
-        .unwrap_or_else(|| verify_contract_bindings(&out.facts, &manifest.contracts));
+        .unwrap_or_else(|| verify_contract_bindings(&out.facts, &ws.manifest.contracts));
+    if !ws.rel_filters.is_empty() {
+        rep.findings
+            .retain(|f| matches_rel_filters(&f.file_path, &ws.rel_filters));
+    }
     if format == OutputFormat::Json {
         if let Ok(json) = serde_json::to_string_pretty(&rep.findings) {
             println!("{json}");

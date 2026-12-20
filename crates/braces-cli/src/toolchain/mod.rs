@@ -5,7 +5,7 @@ pub mod parse;
 use std::path::Path;
 use std::process::Command;
 
-use braces_db::SmartCache;
+use braces_db::SlotCache;
 use braces_ir::{DiagnosticFinding, StableFingerprint, ToolchainConfig};
 
 pub use self::cache::ToolchainCacheCtx;
@@ -41,7 +41,7 @@ pub fn run_toolchain_gates_cached(
     if type_cmds.is_empty() && fmt_cmds.is_empty() {
         return Ok(Vec::new());
     }
-    let cache = open_toolchain_cache(repo_root, cache_ctx)?;
+    let cache = open_toolchain_cache(repo_root, cache_ctx);
     let effective_merkle = if cache.is_some() {
         let assets = compute_workspace_assets_merkle(
             repo_root,
@@ -75,7 +75,7 @@ pub fn run_toolchain_gates_cached(
 struct BatchRunSpec<'a> {
     tool: &'a str,
     rule_id: &'a str,
-    cache: Option<&'a SmartCache>,
+    cache: Option<&'a SlotCache>,
     ctx: &'a ToolchainCacheCtx<'a>,
     effective_merkle: &'a str,
 }
@@ -102,7 +102,7 @@ fn run_command_batch(
             (cache, cmd_id, version, pre_key)
         });
         if let Some((cache, ref cmd_id, _, ref pre_key)) = cache_probe
-            && check_cached_pass(Some(cache), cmd_id, pre_key)?
+            && check_cached_pass(Some(cache), cmd_id, pre_key)
         {
             continue;
         }
@@ -114,7 +114,7 @@ fn run_command_batch(
         if let Some((cache, cmd_id, version, _)) = cache_probe {
             let post_key =
                 compute_post_pass_merkle_key(repo_root, cmd, &rel_dir, &version, spec);
-            record_cached_pass(Some(cache), &cmd_id, &post_key)?;
+            record_cached_pass(Some(cache), &cmd_id, &post_key);
         }
     }
     Ok(())

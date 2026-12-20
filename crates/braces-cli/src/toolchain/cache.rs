@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::UNIX_EPOCH;
 
-use braces_db::SmartCache;
+use braces_db::{CacheTelemetry, SlotCache};
 use braces_ir::{DaemonConfig, IgnoreMatcher};
 
 /// Merkle inputs and cache configuration governing external toolchain pass caching.
@@ -17,43 +17,30 @@ pub struct ToolchainCacheCtx<'a> {
     pub ignores: &'a [String],
 }
 
-/// Opens `SmartCache` (daemon-first, `redb` fallback) without direct `.redb` lock contention.
-pub fn open_toolchain_cache(
-    repo_root: &Path,
-    ctx: &ToolchainCacheCtx<'_>,
-) -> Result<Option<SmartCache>, String> {
+/// Opens lock-free `SlotCache`; never returns an error on lock contention.
+#[must_use]
+pub fn open_toolchain_cache(repo_root: &Path, ctx: &ToolchainCacheCtx<'_>) -> Option<SlotCache> {
     if !ctx.use_cache || !ctx.daemon.enabled {
-        return Ok(None);
+        return None;
     }
-    let cache = SmartCache::open(repo_root, ctx.daemon)
-        .map_err(|e| format!("toolchain cache open: {e}"))?;
-    Ok(Some(cache))
+    Some(SlotCache::open_lossy(
+        repo_root,
+        ctx.daemon.cache_dir.as_deref(),
+    ))
 }
 
-/// Checks `TOOLCHAIN_PASS_TABLE` via `SmartCache`; returns `true` on exact Merkle pass hit.
-pub fn check_cached_pass(
-    cache: Option<&SmartCache>,
-    cmd_id: &str,
-    merkle_key: &str,
-) -> Result<bool, String> {
-    let Some(c) = cache else {
-        return Ok(false);
-    };
-    c.check_toolchain_pass(cmd_id, merkle_key)
-        .map_err(|e| format!("toolchain cache read: {e}"))
+/// Checks `TOOLCHAIN_PASS_TABLE` via `SlotCache`; returns `true` on exact Merkle pass hit.
+#[must_use]
+pub fn check_cached_pass(cache: Option<&SlotCache>, cmd_id: &str, merkle_key: &str) -> bool {
+    cache.is_some_and(|c| c.check_toolchain_pass(cmd_id, merkle_key))
 }
 
-/// Persists a verified passing `merkle_key` for `cmd_id` via `SmartCache` (never called on failure).
-pub fn record_cached_pass(
-    cache: Option<&SmartCache>,
-    cmd_id: &str,
-    merkle_key: &str,
-) -> Result<(), String> {
-    let Some(c) = cache else {
-        return Ok(());
-    };
-    c.record_toolchain_pass(cmd_id, merkle_key)
-        .map_err(|e| format!("toolchain cache write: {e}"))
+/// Persists a verified passing `merkle_key` for `cmd_id` via `SlotCache` (skips on contention).
+pub fn record_cached_pass(cache: Option<&SlotCache>, cmd_id: &str, merkle_key: &str) {
+    if let Some(c) = cache {
+        let mut tel = CacheTelemetry::default();
+        c.try_record_toolchain_pass(cmd_id, merkle_key, &mut tel);
+    }
 }
 
 /// Builds a bounded, deterministic command slot ID for `TOOLCHAIN_PASS_TABLE`.

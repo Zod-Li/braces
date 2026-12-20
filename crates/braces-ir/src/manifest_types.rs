@@ -3,6 +3,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use schemars::JsonSchema;
+use crate::workspace_model::PackageSurfaceSpec;
 use serde::{Deserialize, Deserializer, Serialize};
 
 /// Supported cross-language contract source language (`[[contracts.bindings.sources]]`).
@@ -252,6 +253,10 @@ pub struct DagConfig {
     pub enforce_entrypoint_reachability: bool,
     #[serde(default)]
     pub library_roots: Vec<String>,
+    #[serde(default)]
+    pub public_roots: Vec<String>,
+    #[serde(default)]
+    pub packages: Vec<PackageSurfaceSpec>,
 }
 
 impl DagConfig {
@@ -263,6 +268,18 @@ impl DagConfig {
                 || !self.deny_imports.is_empty()
                 || self.enforce_entrypoint_reachability,
         )
+    }
+
+    /// Returns unified public-root globs merging `library_roots` and `public_roots`.
+    #[must_use]
+    pub fn effective_public_roots(&self) -> Vec<String> {
+        let mut out = self.library_roots.clone();
+        for pat in &self.public_roots {
+            if !out.contains(pat) {
+                out.push(pat.clone());
+            }
+        }
+        out
     }
 }
 
@@ -287,6 +304,8 @@ impl Default for DagConfig {
             entrypoints: Vec::new(),
             enforce_entrypoint_reachability: false,
             library_roots: Vec::new(),
+            public_roots: Vec::new(),
+            packages: Vec::new(),
         }
     }
 }

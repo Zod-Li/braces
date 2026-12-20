@@ -7,7 +7,6 @@ pub mod mutate_formal_cmds;
 pub mod pack_cmds;
 pub mod sandbox_cmds;
 
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -24,19 +23,8 @@ pub fn load_manifest_and_base(
     repo_root: &Path,
     config_opt: Option<&Path>,
 ) -> Result<(BracesManifest, PathBuf), String> {
-    let cfg_path = config_opt.map_or_else(|| repo_root.join("braces.toml"), Path::to_path_buf);
-    if cfg_path.is_file() {
-        let raw = fs::read_to_string(&cfg_path)
-            .map_err(|e| format!("failed to read {}: {e}", cfg_path.display()))?;
-        let manifest = BracesManifest::parse_toml(&raw)
-            .map_err(|e| format!("invalid {}: {e}", cfg_path.display()))?;
-        let base_dir = cfg_path.parent().unwrap_or(repo_root).to_path_buf();
-        return Ok((manifest, base_dir));
-    }
-    if config_opt.is_some() {
-        return Err(format!("config file not found: {}", cfg_path.display()));
-    }
-    Ok((BracesManifest::default().resolved(), repo_root.to_path_buf()))
+    let ws = crate::workspace_root::resolve_workspace(None, &[repo_root.to_path_buf()], config_opt)?;
+    Ok((ws.manifest, ws.root))
 }
 
 pub fn load_manifest_ok(repo_root: &Path, config_opt: Option<&Path>) -> Result<(BracesManifest, PathBuf), u8> {

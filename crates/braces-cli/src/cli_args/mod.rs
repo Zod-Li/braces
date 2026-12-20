@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use clap::{Args, Parser, Subcommand};
 
 pub use self::actions::{
-    AttestAction, CiProviderArg, DaemonAction, FormalAction, GuardAction, HookPhaseArg, McpAction,
-    MutateAction, OutputFormat, RatchetAction, RoleArg, SandboxAction,
+    AttestAction, CiProviderArg, FormalAction, GuardAction, HookPhaseArg, McpAction, MutateAction,
+    OutputFormat, RatchetAction, RoleArg, SandboxAction,
 };
 
 /// Shared workspace root and manifest override flags.
@@ -75,6 +75,8 @@ pub enum Command {
         dry_run: bool,
     },
     Gate {
+        #[arg(long)]
+        root: Option<PathBuf>,
         #[arg(long, default_value = ".")]
         path: PathBuf,
         #[arg(long)]
@@ -89,8 +91,10 @@ pub enum Command {
         no_cache: bool,
     },
     Scan {
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
+        #[arg(long)]
+        root: Option<PathBuf>,
+        #[arg(long)]
+        path: Vec<PathBuf>,
         #[arg(long)]
         config: Option<PathBuf>,
         #[arg(long)]
@@ -103,8 +107,10 @@ pub enum Command {
         no_cache: bool,
     },
     Check {
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
+        #[arg(long)]
+        root: Option<PathBuf>,
+        #[arg(long)]
+        path: Vec<PathBuf>,
         #[arg(long)]
         config: Option<PathBuf>,
         #[arg(long)]
@@ -119,8 +125,10 @@ pub enum Command {
         no_cache: bool,
     },
     Dag {
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
+        #[arg(long)]
+        root: Option<PathBuf>,
+        #[arg(long)]
+        path: Vec<PathBuf>,
         #[arg(long)]
         config: Option<PathBuf>,
         #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
@@ -129,8 +137,10 @@ pub enum Command {
         no_cache: bool,
     },
     Contracts {
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
+        #[arg(long)]
+        root: Option<PathBuf>,
+        #[arg(long)]
+        path: Vec<PathBuf>,
         #[arg(long)]
         config: Option<PathBuf>,
         #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
@@ -147,14 +157,6 @@ pub enum Command {
         config: Option<PathBuf>,
         #[arg(long, global = true)]
         no_cache: bool,
-    },
-    Daemon {
-        #[command(subcommand)]
-        action: DaemonAction,
-        #[arg(long, global = true, default_value = ".")]
-        path: PathBuf,
-        #[arg(long, global = true)]
-        config: Option<PathBuf>,
     },
     Sandbox {
         #[command(subcommand)]

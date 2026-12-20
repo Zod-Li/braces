@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use braces_ir::{FileSemanticFacts, ImportEdge};
+use globset::GlobSet;
 
 use super::norm_pkg;
 
@@ -11,6 +12,7 @@ pub(super) const ROOT_BARREL_STEMS: &[&str] = &["lib", "mod", "index", "__init__
 struct PackageModuleInfo {
     submodules: BTreeSet<String>,
     root_barrel_exports: BTreeSet<String>,
+    public_seam_prefixes: BTreeSet<Vec<String>>,
     has_explicit_seam: bool,
     has_root_barrel: bool,
     has_private_submodule: bool,
@@ -21,10 +23,16 @@ struct PackageModuleInfo {
 pub(super) struct PackageModuleTree {
     packages: BTreeMap<String, PackageModuleInfo>,
     jvm_roots: BTreeMap<String, Vec<String>>,
+    explicit_pkg_public: BTreeMap<String, GlobSet>,
 }
 
 impl PackageModuleTree {
-    pub(super) fn build(facts: &[&FileSemanticFacts], seam_names: &BTreeSet<&str>) -> Self {
+    pub(super) fn build(
+        facts: &[&FileSemanticFacts],
+        seam_names: &BTreeSet<&str>,
+        public_root_globs: &GlobSet,
+        explicit_pkg_public: BTreeMap<String, GlobSet>,
+    ) -> Self {
         let jvm_roots = compute_jvm_pkg_lcp_roots(facts, seam_names);
         let mut packages: BTreeMap<String, PackageModuleInfo> = BTreeMap::new();
         for f in facts {
@@ -34,9 +42,13 @@ impl PackageModuleTree {
             }
             let info = packages.entry(pkg.clone()).or_default();
             let jvm_root = jvm_roots.get(&pkg).map(Vec::as_slice);
-            register_file_in_pkg(f, &pkg, seam_names, jvm_root, info);
+            register_file_in_pkg(f, &pkg, seam_names, jvm_root, public_root_globs, info);
         }
-        Self { packages, jvm_roots }
+        Self {
+            packages,
+            jvm_roots,
+            explicit_pkg_public,
+        }
     }
 
     pub(super) fn file_rel_segments(&self, f: &FileSemanticFacts) -> Vec<String> {
@@ -60,15 +72,26 @@ impl PackageModuleTree {
         let Some(first) = eff_segs.first() else {
             return false;
         };
-        let seg0 = strip_code_ext(first);
-        if seams.contains(seg0) {
-            return false;
-        }
         if has_explicit_private_segment(eff_segs, seams) {
             return true;
         }
         let dst = norm_pkg(&edge.target_package);
+        if let Some(explicit) = self.explicit_pkg_public.get(&dst) {
+            let joined = eff_segs
+                .iter()
+                .map(|s| strip_code_ext(s))
+                .collect::<Vec<_>>()
+                .join("/");
+            return !explicit.is_match(&joined);
+        }
+        let seg0 = strip_code_ext(first);
+        if seams.contains(seg0) {
+            return false;
+        }
         if let Some(info) = self.packages.get(&dst) {
+            if matches_public_seam_prefix(&info.public_seam_prefixes, eff_segs) {
+                return false;
+            }
             return has_submodule(&info.submodules, seg0) && info.enforces_seam_boundary();
         }
         fallback_unknown_pkg_bypass(edge, seg0, seams)
@@ -174,11 +197,15 @@ fn register_file_in_pkg(
     norm_package: &str,
     seams: &BTreeSet<&str>,
     jvm_root: Option<&[String]>,
+    public_root_globs: &GlobSet,
     info: &mut PackageModuleInfo,
 ) {
     let rel_segs = relative_segments_inside_pkg(&f.file_path, norm_package, &f.language, jvm_root);
     if rel_segs.is_empty() {
         return;
+    }
+    if public_root_globs.is_match(&f.file_path) && !has_explicit_private_segment(&rel_segs, seams) {
+        record_public_seam_prefix(&rel_segs, info);
     }
     let is_dir_scoped_lang = matches!(f.language.as_str(), "java" | "kotlin" | "go");
     if rel_segs.len() == 1 {
@@ -194,6 +221,41 @@ fn register_file_in_pkg(
         return;
     }
     record_submod(&rel_segs[0], seams, info);
+}
+
+fn record_public_seam_prefix(rel_segs: &[String], info: &mut PackageModuleInfo) {
+    let mut normalized: Vec<String> = rel_segs
+        .iter()
+        .map(|s| strip_code_ext(s).replace('-', "_"))
+        .collect();
+    if let Some(last) = normalized.last()
+        && ROOT_BARREL_STEMS.contains(&last.as_str())
+    {
+        normalized.pop();
+    }
+    if normalized.is_empty() {
+        info.has_root_barrel = true;
+        return;
+    }
+    info.has_explicit_seam = true;
+    info.public_seam_prefixes.insert(normalized.clone());
+    if normalized.len() >= 2 {
+        info.public_seam_prefixes
+            .insert(normalized[..normalized.len() - 1].to_vec());
+    }
+}
+
+fn matches_public_seam_prefix(prefixes: &BTreeSet<Vec<String>>, eff_segs: &[String]) -> bool {
+    if prefixes.is_empty() {
+        return false;
+    }
+    let norm_eff: Vec<String> = eff_segs
+        .iter()
+        .map(|s| strip_code_ext(s).replace('-', "_"))
+        .collect();
+    prefixes.iter().any(|pref| {
+        norm_eff.len() >= pref.len() && norm_eff[..pref.len()] == pref[..]
+    })
 }
 
 fn record_submod(seg: &str, seams: &BTreeSet<&str>, info: &mut PackageModuleInfo) {

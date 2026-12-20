@@ -38,6 +38,7 @@ pub(crate) fn discover_workspace_files(repo_root: &Path, ignores: &[String]) -> 
     let mut found = DiscoveredFiles::default();
     let mut go_candidates: BTreeMap<String, GoDirCandidates> = BTreeMap::new();
     let files = collect_walk_files(repo_root, &matcher);
+    collect_ancestor_manifests(repo_root, &files, &mut found);
     for (rel, path) in files {
         let fname = path
             .file_name()
@@ -48,9 +49,66 @@ pub(crate) fn discover_workspace_files(repo_root: &Path, ignores: &[String]) -> 
     }
     reduce_go_dir_candidates(go_candidates, &mut found);
     found.manifests.sort();
+    found.manifests.dedup();
     found.tsconfigs.sort();
+    found.tsconfigs.dedup();
     found.digest_files.sort();
+    found.digest_files.dedup();
     found
+}
+
+const ANCESTOR_MANIFESTS: &[&str] = &[
+    "Cargo.toml",
+    "pyproject.toml",
+    "go.mod",
+    "package.json",
+    "pom.xml",
+    "build.gradle",
+    "build.gradle.kts",
+];
+
+const ANCESTOR_TSCONFIGS: &[&str] = &["tsconfig.json", "tsconfig.base.json", "jsconfig.json"];
+
+fn collect_ancestor_manifests(
+    repo_root: &Path,
+    governed_files: &[(String, PathBuf)],
+    found: &mut DiscoveredFiles,
+) {
+    let mut visited_dirs: BTreeSet<PathBuf> = BTreeSet::new();
+    for (_, file_path) in governed_files {
+        let mut cur = file_path.parent();
+        while let Some(dir) = cur {
+            if !dir.starts_with(repo_root) || !visited_dirs.insert(dir.to_path_buf()) {
+                break;
+            }
+            probe_dir_manifests(dir, found);
+            if dir == repo_root {
+                break;
+            }
+            cur = dir.parent();
+        }
+    }
+}
+
+fn probe_dir_manifests(dir: &Path, found: &mut DiscoveredFiles) {
+    for name in ANCESTOR_MANIFESTS {
+        let cand = dir.join(name);
+        if cand.is_file() {
+            found.digest_files.push(cand.clone());
+            found.manifests.push(cand);
+        }
+    }
+    for name in ANCESTOR_TSCONFIGS {
+        let cand = dir.join(name);
+        if cand.is_file() {
+            found.digest_files.push(cand.clone());
+            found.tsconfigs.push(cand);
+        }
+    }
+    let cargo_lock = dir.join("Cargo.lock");
+    if cargo_lock.is_file() {
+        found.digest_files.push(cargo_lock);
+    }
 }
 
 fn collect_walk_files(repo_root: &Path, ignores: &IgnoreMatcher) -> Vec<(String, PathBuf)> {

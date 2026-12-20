@@ -15,6 +15,7 @@ pub mod semantic_ir;
 pub mod type_template;
 pub mod type_unwrap;
 pub mod type_utils;
+pub mod workspace_model;
 
 pub use contract_ir::{
     AlgebraicDeclaration, AlgebraicType, ContractField, NumericMeta, RefinementKind, TimeUnit,
@@ -35,9 +36,13 @@ pub use manifest::{
     AgentKind, ArchitectureConfig, AttestationFormat, BracesManifest, CallableShapeGuards,
     ContractBindingSpec, ContractInvariantKind, ContractLang, ContractSourceSpec, ContractsConfig,
     DaemonConfig, DagConfig, EntropyLimits, EscapeHatchPolicy, ForbiddenImportRule,
-    LanguagePackConfig, LayerSpec, ProfileKind, ProjectConfig, RatchetConfig, RefinementDomainKind,
-    RefinementFieldRule, RulesConfig, SeamShapeGuards, ShapePolicy, ToolchainConfig,
-    generate_manifest_json_schema,
+    LanguagePackConfig, LayerSpec, PackageSurfaceSpec, ProfileKind, ProjectConfig, RatchetConfig,
+    RefinementDomainKind, RefinementFieldRule, RulesConfig, SeamShapeGuards, ShapePolicy,
+    ToolchainConfig, generate_manifest_json_schema,
+};
+pub use workspace_model::{
+    Ecosystem, FileClass, is_default_secret_path, is_polyglot_test_path, is_tool_cache_path,
+    is_workspace_meta_path, normalize_workspace_rel,
 };
 pub use manifest_ext::{
     AttestationConfig, FormalConfig, FreezeWindowSpec, MutationConfig, PluginsConfig,

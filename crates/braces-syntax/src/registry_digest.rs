@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use braces_ir::{DagConfig, ImportEdge};
+use braces_ir::{DagConfig, Ecosystem, ImportEdge};
 
 use crate::jvm_manifests::build_jvm_edges;
 use crate::manifest_deps::dedupe_edges;
@@ -17,6 +17,7 @@ pub(crate) struct RegistryDigestInputs<'a> {
     pub raw_file_digest: &'a str,
     pub dag_cfg: &'a DagConfig,
     pub dir_to_pkg: &'a BTreeMap<String, String>,
+    pub eco_dir_to_pkg: &'a BTreeMap<(Ecosystem, String), String>,
     pub go_dir_to_module: &'a BTreeMap<String, String>,
     pub name_aliases: &'a BTreeMap<String, String>,
     pub scoped_dep_aliases: &'a BTreeMap<(String, String), String>,
@@ -31,13 +32,22 @@ pub(crate) struct RegistryDigestInputs<'a> {
 
 pub(crate) fn finalize_registry_digest(inp: &RegistryDigestInputs<'_>) -> String {
     let mut h = blake3::Hasher::new();
-    h.update(b"braces:registry:v8\0");
+    h.update(b"braces:registry:v9\0");
     h.update(inp.raw_file_digest.as_bytes());
     h.update(b"\0");
     if let Ok(dag_json) = serde_json::to_string(inp.dag_cfg) {
         h.update(dag_json.as_bytes());
     }
     hash_str_map(&mut h, b"dir", inp.dir_to_pkg);
+    h.update(b"ecodir\0");
+    for ((eco, dir), pkg) in inp.eco_dir_to_pkg {
+        h.update(eco.as_str().as_bytes());
+        h.update(b":");
+        h.update(dir.as_bytes());
+        h.update(b"=");
+        h.update(pkg.as_bytes());
+        h.update(b"\0");
+    }
     hash_str_map(&mut h, b"gomod", inp.go_dir_to_module);
     hash_str_map(&mut h, b"alias", inp.name_aliases);
     hash_str_map(&mut h, b"jvmroot", inp.jvm_owner_roots);

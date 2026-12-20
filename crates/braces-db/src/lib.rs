@@ -1,13 +1,7 @@
-//! Content-addressed `redb` incremental cache and on-demand `bracesd` daemon.
+//! Lock-free-read, best-effort-write content-addressed `redb` slot cache.
 
 pub mod cache;
-pub mod daemon;
-pub mod daemon_rpc;
 pub mod error;
-pub mod smart_cache;
 
-pub use cache::{CacheStatsSummary, ContentCache, resolve_cache_dir};
-pub use daemon::serve_daemon;
-pub use daemon_rpc::{DaemonClient, DaemonRequest, DaemonStatus, resolve_socket_path};
+pub use cache::{CacheStatsSummary, CacheTelemetry, SlotCache, resolve_cache_dir};
 pub use error::DbError;
-pub use smart_cache::SmartCache;

@@ -91,14 +91,6 @@ pub enum RatchetAction {
     Stats,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Subcommand)]
-pub enum DaemonAction {
-    Start,
-    Serve,
-    Status,
-    Stop,
-}
-
 #[derive(Debug, Clone, Subcommand)]
 pub enum SandboxAction {
     Run {

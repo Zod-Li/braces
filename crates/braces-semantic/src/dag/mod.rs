@@ -54,9 +54,17 @@ pub fn analyze_architecture_dag_with_extra_edges(
     let all_edges = collect_all_edges(&prod_facts, extra_edges);
     let internal_edges = filter_internal_edges(&all_edges, &known_pkgs);
 
+    let public_root_globs = resolve_effective_root_globs(&prod_facts, &cfg.effective_public_roots())?;
+    let explicit_pkg_public = compile_explicit_pkg_public_globs(cfg)?;
+
     if cfg.is_enabled() {
         let seam_set: BTreeSet<&str> = cfg.public_seam_names.iter().map(String::as_str).collect();
-        let module_tree = PackageModuleTree::build(&prod_facts, &seam_set);
+        let module_tree = PackageModuleTree::build(
+            &prod_facts,
+            &seam_set,
+            &public_root_globs,
+            explicit_pkg_public,
+        );
         report.edges_count = internal_edges.len();
         let (cycle_edges, cycle_count) =
             detect_package_cycles(&internal_edges, &mut report.findings);
@@ -75,9 +83,8 @@ pub fn analyze_architecture_dag_with_extra_edges(
 
     if cfg.enforce_entrypoint_reachability {
         let ep_globs = resolve_effective_root_globs(&prod_facts, &cfg.entrypoints)?;
-        let lib_root_globs = resolve_effective_root_globs(&prod_facts, &cfg.library_roots)?;
         let pkg_reach = build_transitive_pkg_deps(&internal_edges);
-        let dead = detect_unreachable_symbols(&prod_facts, &ep_globs, &lib_root_globs, &pkg_reach);
+        let dead = detect_unreachable_symbols(&prod_facts, &ep_globs, &public_root_globs, &pkg_reach);
         report.dead_symbols_count = dead.len();
         report.findings.extend(dead);
     }
@@ -107,6 +114,26 @@ fn build_layer_rank_map(cfg: &DagConfig) -> BTreeMap<String, (String, u32)> {
         }
     }
     map
+}
+
+fn compile_explicit_pkg_public_globs(
+    cfg: &DagConfig,
+) -> Result<BTreeMap<String, GlobSet>, SemanticError> {
+    let mut out = BTreeMap::new();
+    for spec in &cfg.packages {
+        if spec.public.is_empty() {
+            continue;
+        }
+        let mut builder = GlobSetBuilder::new();
+        for pat in &spec.public {
+            let trimmed = pat.trim().trim_start_matches('/');
+            if !trimmed.is_empty() {
+                builder.add(Glob::new(trimmed)?);
+            }
+        }
+        out.insert(norm_pkg(&spec.name), builder.build()?);
+    }
+    Ok(out)
 }
 
 fn collect_known_packages(

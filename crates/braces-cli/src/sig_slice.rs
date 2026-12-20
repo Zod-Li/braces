@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ast_grep_core::AstGrep;
-use braces_db::SmartCache;
+use braces_db::{CacheTelemetry, SlotCache};
 use braces_ir::{DagConfig, FileSigSummary, ImportEdge};
 use braces_semantic::{
     ImportExtractTarget, WorkspacePackageRegistry, extract_imports_and_reexports_with_registry,
@@ -128,14 +128,15 @@ pub fn compute_sources_merkle(sources: &[RawSource]) -> String {
     hasher.finalize().to_hex().to_string()
 }
 
-/// Resolves Stage-1 signature summaries via `SmartCache`, builds `WorkspaceTypeIndex`,
+/// Resolves Stage-1 signature summaries via lock-free `SlotCache`, builds `WorkspaceTypeIndex`,
 /// and folds condensation-DAG transitive package signature hashes.
 pub fn resolve_sig_slices(
     raw_sources: &[RawSource],
-    cache: Option<&SmartCache>,
+    cache: Option<&SlotCache>,
     dag_cfg: &DagConfig,
     pkg_registry: &WorkspacePackageRegistry,
-) -> Result<SigSliceResult, String> {
+    tel: &mut CacheTelemetry,
+) -> SigSliceResult {
     let prod: Vec<&RawSource> = raw_sources
         .iter()
         .filter(|s| s.lang.supports_entropy() && !is_test_path(&s.rel_path))
@@ -144,15 +145,18 @@ pub fn resolve_sig_slices(
         .iter()
         .map(|s| (s.rel_path.clone(), s.sig_key.clone()))
         .collect();
-    let mut summaries = match cache {
-        Some(c) => c.get_sig_slots(&queries).map_err(|e| format!("sig cache read: {e}"))?,
-        None => BTreeMap::new(),
-    };
+    let mut summaries = cache
+        .map(|c| c.get_sig_slots(&queries))
+        .unwrap_or_default();
     let missing: Vec<&RawSource> = prod
         .iter()
         .copied()
         .filter(|s| !summaries.contains_key(&s.rel_path))
         .collect();
+    tel.sig_hits = tel
+        .sig_hits
+        .saturating_add(prod.len().saturating_sub(missing.len()));
+    tel.sig_misses = tel.sig_misses.saturating_add(missing.len());
     let computed: Vec<(String, String, FileSigSummary)> = missing
         .par_iter()
         .map(|src| extract_file_sig_summary(src, dag_cfg, pkg_registry))
@@ -160,8 +164,7 @@ pub fn resolve_sig_slices(
     if let Some(c) = cache
         && !computed.is_empty()
     {
-        c.put_sig_slots(&computed)
-            .map_err(|e| format!("sig cache write: {e}"))?;
+        c.try_put_sig_slots(&computed, tel);
     }
     for (rel_path, _, summary) in computed {
         summaries.insert(rel_path, summary);
@@ -173,11 +176,11 @@ pub fn resolve_sig_slices(
         pkg_registry,
         &sym_pkg_index,
     );
-    Ok(SigSliceResult {
+    SigSliceResult {
         summaries_by_path: summaries,
         transitive_pkg_hashes,
         sym_pkg_index,
-    })
+    }
 }
 
 fn extract_file_sig_summary(
