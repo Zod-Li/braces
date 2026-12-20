@@ -148,9 +148,30 @@ fn normalize_sql_fallback_str(raw: &str, col_name: &str) -> NormalizedFieldType 
             numeric_meta: Some(NumericMeta::FloatBits { bits: 64 }),
             refinement: None,
         },
-        "timestamptz" | "timestamp with time zone" | "timestamp without time zone" => {
+        "timestamptz" | "timestamp with time zone" | "timestamp without time zone"
+        | "datetime64" | "datetime" | "date32" => {
             plain_norm(infer_timestamp_unit_from_name(col_name, TimeUnit::Opaque))
         }
+        "uint8" => NormalizedFieldType {
+            ty: infer_int_or_timestamp(col_name),
+            numeric_meta: Some(NumericMeta::IntBits { bits: 8, signed: false }),
+            refinement: None,
+        },
+        "uint16" => NormalizedFieldType {
+            ty: infer_int_or_timestamp(col_name),
+            numeric_meta: Some(NumericMeta::IntBits { bits: 16, signed: false }),
+            refinement: None,
+        },
+        "uint32" => NormalizedFieldType {
+            ty: infer_int_or_timestamp(col_name),
+            numeric_meta: Some(NumericMeta::IntBits { bits: 32, signed: false }),
+            refinement: None,
+        },
+        "uint64" => NormalizedFieldType {
+            ty: infer_int_or_timestamp(col_name),
+            numeric_meta: Some(NumericMeta::IntBits { bits: 64, signed: false }),
+            refinement: None,
+        },
         _ => normalize_non_null_rich("sql", raw, col_name),
     }
 }

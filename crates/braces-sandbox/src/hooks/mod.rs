@@ -7,12 +7,19 @@ use std::collections::{BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use braces_ir::{BracesManifest, SandboxRole};
+use braces_ir::{
+    BracesManifest, Ecosystem, ProfileKind, SandboxMode, SandboxRole, is_polyglot_test_path,
+};
 use globset::GlobSet;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::SandboxError;
+use crate::seatbelt::role_label;
+use crate::session::{
+    SessionSeal, extract_session_id, load_or_init_session_seal, shell_single_quote,
+    update_session_latch,
+};
 use crate::witness::build_glob_set;
 
 pub use self::payload::{extract_edited_rel_path, extract_workspace_root_hint};
@@ -49,6 +56,8 @@ pub struct HookDecision {
     pub reason: String,
     pub agent: String,
     pub phase: HookPhase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overwrite_command: Option<String>,
 }
 
 /// Request context passed to [`evaluate_hook_event`].
@@ -262,7 +271,10 @@ pub fn resolve_effective_hook_role(
 /// Evaluates an agent tool/stop hook payload against zero-trust sandbox, control-plane, contract-lock, and L1 rules.
 pub fn evaluate_hook_event(ctx: &HookEvalContext<'_>) -> Result<HookDecision, SandboxError> {
     let parsed = parse_hook_payload(ctx.repo_root, ctx.payload_json)?;
-    let policies = PathPolicySet::compile(ctx.repo_root, ctx.manifest, ctx.role_opt)?;
+    let session_id = extract_session_id(ctx.payload_json);
+    let seal = load_or_init_session_seal(ctx.repo_root, &session_id, ctx.role_opt);
+    let effective_role = ctx.role_opt.or(seal.role);
+    let policies = PathPolicySet::compile(ctx.repo_root, ctx.manifest, effective_role)?;
 
     if (parsed.tool_kind == ToolKind::Shell || !parsed.command.is_empty())
         && let Some((outcome, reason)) = inspect_shell_command(
@@ -283,7 +295,100 @@ pub fn evaluate_hook_event(ctx: &HookEvalContext<'_>) -> Result<HookDecision, Sa
         return Ok(make_decision(ctx, outcome, reason));
     }
 
-    Ok(make_decision(ctx, HookOutcome::Allow, "ok".to_string()))
+    if let Some((outcome, reason)) = evaluate_coordinator_latch(
+        ctx,
+        &session_id,
+        &seal,
+        &parsed,
+        effective_role,
+    ) {
+        return Ok(make_decision(ctx, outcome, reason));
+    }
+
+    let mut dec = make_decision(ctx, HookOutcome::Allow, "ok".to_string());
+    if ctx.phase == HookPhase::PreTool
+        && (parsed.tool_kind == ToolKind::Shell || !parsed.command.is_empty())
+        && ctx.manifest.sandbox.mode == SandboxMode::KernelEnforced
+        && policies.has_read_restrictions()
+        && let Some(role) = policies.role()
+        && !is_already_sandbox_wrapped(&parsed.command)
+    {
+        dec.overwrite_command = Some(format!(
+            "braces sandbox run --role {} -- /bin/sh -c {}",
+            role_label(role),
+            shell_single_quote(&parsed.command)
+        ));
+    }
+    Ok(dec)
+}
+
+fn evaluate_coordinator_latch(
+    ctx: &HookEvalContext<'_>,
+    session_id: &str,
+    seal: &SessionSeal,
+    parsed: &self::payload::ParsedHookPayload,
+    effective_role: Option<SandboxRole>,
+) -> Option<(HookOutcome, String)> {
+    if !ctx.manifest.project.profiles.contains(&ProfileKind::BlindTdd) {
+        return None;
+    }
+    if !matches!(effective_role, None | Some(SandboxRole::Verifier)) {
+        return None;
+    }
+    let cwd = parsed.cwd_hint.as_deref().unwrap_or(ctx.repo_root);
+    let mut saw_test_read = false;
+    let mut saw_prod_write = false;
+    let mut saw_test_write = false;
+    for raw in &parsed.target_paths {
+        let norm = normalize_tool_target(ctx.repo_root, cwd, raw);
+        let is_test = is_polyglot_test_path(&norm);
+        let is_prod = !is_test && !matches!(Ecosystem::from_path(&norm), Ecosystem::Other | Ecosystem::Sql);
+        match (parsed.tool_kind, is_test, is_prod) {
+            (ToolKind::Read | ToolKind::Other, true, _) => {
+                if seal.wrote_prod {
+                    return Some((
+                        HookOutcome::Block,
+                        format!(
+                            "coordinator epistemic latch: session `{session_id}` already modified production code; spawn an isolated `blind-tdd` subagent instead of reading `{norm}`"
+                        ),
+                    ));
+                }
+                saw_test_read = true;
+            }
+            (ToolKind::Write, false, true) => {
+                if seal.read_tests || seal.wrote_tests {
+                    return Some((
+                        HookOutcome::Block,
+                        format!(
+                            "coordinator epistemic latch: session `{session_id}` already read/wrote tests; spawn a fresh `worker` subagent without test context to edit `{norm}`"
+                        ),
+                    ));
+                }
+                saw_prod_write = true;
+            }
+            (ToolKind::Write, true, _) => {
+                if seal.wrote_prod {
+                    return Some((
+                        HookOutcome::Block,
+                        format!(
+                            "coordinator epistemic latch: session `{session_id}` already modified production code; spawn an isolated `blind-tdd` subagent to edit `{norm}`"
+                        ),
+                    ));
+                }
+                saw_test_write = true;
+            }
+            _ => {}
+        }
+    }
+    update_session_latch(ctx.repo_root, session_id, saw_test_read, saw_prod_write, saw_test_write);
+    None
+}
+
+fn is_already_sandbox_wrapped(command: &str) -> bool {
+    let trimmed = command.trim_start();
+    trimmed.starts_with("braces sandbox ")
+        || trimmed.contains("braces sandbox run ")
+        || trimmed.contains("braces sandbox test ")
 }
 
 fn evaluate_non_shell_paths(
@@ -346,6 +451,7 @@ fn make_decision(ctx: &HookEvalContext<'_>, outcome: HookOutcome, reason: String
         reason,
         agent: ctx.agent.to_string(),
         phase: ctx.phase,
+        overwrite_command: None,
     }
 }
 

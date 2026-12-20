@@ -179,6 +179,8 @@ pub struct FileSemanticFacts {
     pub direct_imported_pkgs: Vec<String>,
     #[serde(default)]
     pub ref_lines: BTreeMap<String, u32>,
+    #[serde(default)]
+    pub sql_mutated_targets: Vec<String>,
 }
 
 /// Complete content-addressed per-file analysis unit persisted in `redb`.

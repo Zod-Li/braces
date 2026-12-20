@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use braces_ir::AttestationConfig;
@@ -9,18 +11,16 @@ use sha2::{Digest, Sha256};
 
 use crate::AttestError;
 
-const AGENT_CONTEXT_ENV_VARS: &[&str] = &[
-    "BRACES_AGENT_CONTEXT",
-    "BRACES_SANDBOX_ROLE",
-    "CLAUDECODE",
-    "CODEX_SANDBOX",
-];
+const L1_SSH_NAMESPACE: &str = "braces-l1-accept";
+const DEFAULT_ALLOWED_SIGNERS: &str = "config/allowed_signers";
 
-/// Cryptographically pinned human architect ACCEPT receipt rejecting agent-context forgery.
+/// Cryptographically verified human architect ACCEPT receipt backed by OpenSSH `ssh-keygen -Y verify`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HumanAcceptReceipt {
     pub spec_path: String,
     pub spec_sha256: String,
+    pub sig_sha256: String,
+    pub signers_file: String,
     pub approver: String,
     pub rationale: String,
     pub accepted_unix_secs: u64,
@@ -47,28 +47,55 @@ pub fn sha256_bytes(bytes: &[u8]) -> String {
     out
 }
 
-/// Records an L1 human approval receipt, failing closed if invoked inside an agent context or bot handle.
+/// Records an L1 human approval receipt after verifying a real OpenSSH detached signature
+/// against `config/allowed_signers` (`ssh-keygen -Y verify -n braces-l1-accept`).
 pub fn record_human_accept(
     repo_root: &Path,
     spec_path: &Path,
     approver: &str,
     rationale: &str,
+    sig_path: &Path,
+    allowed_signers_opt: Option<&Path>,
     cfg: &AttestationConfig,
 ) -> Result<(HumanAcceptReceipt, PathBuf), AttestError> {
-    reject_agent_context()?;
     reject_banned_approver(approver, &cfg.banned_approver_patterns)?;
 
     let abs_spec = resolve_path(repo_root, spec_path);
     if !abs_spec.is_file() {
         return Err(AttestError::SpecNotFound(abs_spec.display().to_string()));
     }
-    let bytes = fs::read(&abs_spec)?;
-    let spec_sha256 = sha256_bytes(&bytes);
+    let abs_sig = resolve_path(repo_root, sig_path);
+    if !abs_sig.is_file() {
+        return Err(AttestError::SignatureVerificationFailed(format!(
+            "detached signature file not found: {}",
+            abs_sig.display()
+        )));
+    }
+    let abs_signers = match allowed_signers_opt {
+        Some(p) => resolve_path(repo_root, p),
+        None => repo_root.join(DEFAULT_ALLOWED_SIGNERS),
+    };
+    if !abs_signers.is_file() {
+        return Err(AttestError::SignatureVerificationFailed(format!(
+            "allowed_signers file not found: {}",
+            abs_signers.display()
+        )));
+    }
+
+    let spec_bytes = fs::read(&abs_spec)?;
+    let sig_bytes = fs::read(&abs_sig)?;
+    verify_openssh_signature(&spec_bytes, &abs_sig, &abs_signers, approver.trim())?;
+
+    let spec_sha256 = sha256_bytes(&spec_bytes);
+    let sig_sha256 = sha256_bytes(&sig_bytes);
     let rel_spec = normalize_rel(repo_root, &abs_spec);
+    let rel_signers = normalize_rel(repo_root, &abs_signers);
 
     let receipt = HumanAcceptReceipt {
         spec_path: rel_spec,
         spec_sha256: spec_sha256.clone(),
+        sig_sha256,
+        signers_file: rel_signers,
         approver: approver.trim().to_string(),
         rationale: rationale.trim().to_string(),
         accepted_unix_secs: now_unix_secs(),
@@ -78,6 +105,38 @@ pub fn record_human_accept(
     let out_file = out_dir.join(format!("accept_{}.json", &spec_sha256[..16]));
     fs::write(&out_file, format!("{}\n", serde_json::to_string_pretty(&receipt)?))?;
     Ok((receipt, out_file))
+}
+
+fn verify_openssh_signature(
+    payload: &[u8],
+    sig_path: &Path,
+    allowed_signers: &Path,
+    principal: &str,
+) -> Result<(), AttestError> {
+    let mut child = Command::new("/usr/bin/ssh-keygen")
+        .args(["-Y", "verify", "-f"])
+        .arg(allowed_signers)
+        .args(["-I", principal, "-n", L1_SSH_NAMESPACE, "-s"])
+        .arg(sig_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| {
+            AttestError::SignatureVerificationFailed(format!("failed to spawn ssh-keygen: {e}"))
+        })?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(payload)?;
+    }
+    let output = child.wait_with_output()?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let detail = if stderr.is_empty() { stdout } else { stderr };
+        Err(AttestError::SignatureVerificationFailed(detail))
+    }
 }
 
 /// Locks Stage-2 contract files by `SHA-256` into `lock_out`.
@@ -132,18 +191,6 @@ pub fn verify_stage3_integrity(repo_root: &Path, lock_path: &Path) -> Result<Con
         }
     }
     Ok(lock)
-}
-
-fn reject_agent_context() -> Result<(), AttestError> {
-    for var in AGENT_CONTEXT_ENV_VARS {
-        if let Ok(val) = std::env::var(var)
-            && !val.trim().is_empty()
-            && val.trim() != "0"
-        {
-            return Err(AttestError::AgentContextForbidden((*var).to_string()));
-        }
-    }
-    Ok(())
 }
 
 fn reject_banned_approver(approver: &str, banned: &[String]) -> Result<(), AttestError> {

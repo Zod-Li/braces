@@ -53,7 +53,14 @@ pub fn render_hook_wire_response(decision: HookDecision) -> HookWireResponse {
 fn render_antigravity(decision: HookDecision) -> HookWireResponse {
     // Antigravity workspace hooks fail open on any non-zero exit code and require strict protojson.
     let body: Value = match (decision.phase, decision.outcome) {
-        (HookPhase::PreTool | HookPhase::Stop, HookOutcome::Allow) => {
+        (HookPhase::PreTool, HookOutcome::Allow) => {
+            if let Some(cmd) = &decision.overwrite_command {
+                json!({ "decision": "allow", "overwrite": { "CommandLine": cmd } })
+            } else {
+                json!({ "decision": "allow" })
+            }
+        }
+        (HookPhase::Stop, HookOutcome::Allow) => {
             json!({ "decision": "allow" })
         }
         (HookPhase::PreTool, HookOutcome::Block) => {
@@ -80,6 +87,22 @@ fn render_antigravity(decision: HookDecision) -> HookWireResponse {
 
 fn render_claude_code(decision: HookDecision) -> HookWireResponse {
     match (decision.phase, decision.outcome) {
+        (HookPhase::PreTool, HookOutcome::Allow) if decision.overwrite_command.is_some() => {
+            let cmd = decision.overwrite_command.as_deref().unwrap_or_default();
+            let body = json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "allow",
+                    "updatedInput": { "command": cmd },
+                }
+            });
+            HookWireResponse {
+                decision,
+                stdout_json: compact_json(&body),
+                stderr_message: None,
+                exit_code: EXIT_ALLOW,
+            }
+        }
         (_, HookOutcome::Allow) => HookWireResponse {
             decision,
             stdout_json: "{}".to_string(),

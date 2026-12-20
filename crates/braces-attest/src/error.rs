@@ -23,4 +23,6 @@ pub enum AttestError {
     },
     #[error("In-Toto attestation verification failed: {0}")]
     AttestationTampered(String),
+    #[error("OpenSSH L1 signature verification failed: {0}")]
+    SignatureVerificationFailed(String),
 }

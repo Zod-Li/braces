@@ -127,6 +127,14 @@ pub enum SandboxAction {
         #[arg(last = true)]
         args: Vec<String>,
     },
+    WorktreeCreate {
+        #[arg(long, value_enum)]
+        role: RoleArg,
+        #[arg(long)]
+        dest: PathBuf,
+        #[arg(long)]
+        branch: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Subcommand)]
@@ -151,6 +159,10 @@ pub enum GuardAction {
         approver: String,
         #[arg(long, default_value = "approved")]
         rationale: String,
+        #[arg(long)]
+        sig: PathBuf,
+        #[arg(long)]
+        signers: Option<PathBuf>,
     },
     LockContracts {
         #[arg(long)]
@@ -166,14 +178,6 @@ pub enum GuardAction {
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum AttestAction {
-    Sign {
-        #[arg(long)]
-        diff_file: PathBuf,
-        #[arg(long, default_value = "verifier")]
-        role: String,
-        #[arg(long)]
-        kill_ratio: Option<f64>,
-    },
     Verify {
         #[arg(long)]
         attestation: PathBuf,

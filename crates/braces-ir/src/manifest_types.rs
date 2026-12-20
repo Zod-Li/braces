@@ -11,6 +11,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 #[serde(rename_all = "lowercase")]
 pub enum ContractLang {
     Sql,
+    ClickHouse,
     Rust,
     Python,
     Go,
@@ -27,6 +28,7 @@ impl ContractLang {
     pub const fn canonical_name(self) -> &'static str {
         match self {
             Self::Sql => "sql",
+            Self::ClickHouse => "clickhouse",
             Self::Rust => "rust",
             Self::Python => "python",
             Self::Go => "go",
@@ -53,6 +55,7 @@ impl fmt::Display for ContractLang {
 
 const CONTRACT_LANG_ALIASES: &[(&[&str], ContractLang)] = &[
     (&["sql", "postgres", "postgresql"], ContractLang::Sql),
+    (&["clickhouse", "ch"], ContractLang::ClickHouse),
     (&["rust", "rs"], ContractLang::Rust),
     (&["python", "py"], ContractLang::Python),
     (&["go", "golang"], ContractLang::Go),

@@ -9,6 +9,7 @@ pub mod git_proxy;
 pub mod hooks;
 pub mod mcp;
 pub mod seatbelt;
+pub mod session;
 pub mod test_broker;
 pub mod watchdog;
 pub mod witness;
@@ -27,6 +28,11 @@ pub use mcp::{McpToolBackend, McpToolDescriptor, builtin_mcp_tools, serve_mcp_st
 pub use seatbelt::{
     EnforcementBackend, SandboxRunReport, compile_seatbelt_profile,
     compile_seatbelt_profile_for_manifest, role_label, run_in_sandbox,
+};
+pub use session::{
+    SessionSeal, capture_worktree_oid, create_sealed_worktree, diff_worktree_files,
+    extract_session_id, load_or_init_session_seal, resolve_session_seal_path, shell_single_quote,
+    update_session_latch,
 };
 pub use test_broker::{TestBrokerReport, redact_private_impl_frames, run_test_broker};
 pub use witness::{MerkleWitness, verify_protected_unchanged};

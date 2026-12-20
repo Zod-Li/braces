@@ -38,6 +38,11 @@ pub fn extract_file_semantic_facts_with_registry(
     let direct_imported_pkgs = collect_direct_imported_pkgs(&package, &imports);
     let (declarations, declaration_errors, newtypes) =
         extract_declarations_and_newtypes(unit.rel_path, unit.lang, unit.source, unit.root);
+    let sql_mutated_targets = if unit.lang == BracesLang::Sql {
+        crate::sql_decl::scan_sql_mutated_targets(unit.source)
+    } else {
+        Vec::new()
+    };
     let mut exported_type_fields = unit.type_env.exported_type_fields();
     if matches!(unit.lang, BracesLang::TypeScript | BracesLang::Tsx) {
         let mut ignored = Vec::new();
@@ -67,6 +72,7 @@ pub fn extract_file_semantic_facts_with_registry(
         scoped_refs: refs.scoped_refs,
         direct_imported_pkgs,
         ref_lines: refs.ref_lines,
+        sql_mutated_targets,
     }
 }
 

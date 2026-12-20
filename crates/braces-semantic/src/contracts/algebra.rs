@@ -20,7 +20,7 @@ pub(crate) fn lang_ecosystem_family(lang: &str) -> &'static str {
         "rust" => "rust",
         "python" | "py" => "python",
         "go" | "golang" => "go",
-        "sql" => "sql",
+        "sql" | "clickhouse" | "ch" | "postgres" | "postgresql" => "sql",
         _ => "other",
     }
 }
@@ -392,9 +392,23 @@ fn is_enum_degraded_to_text(
 
 pub(crate) fn append_sql_parse_error_findings(
     facts: &[FileSemanticFacts],
+    bound_paths: &BTreeSet<String>,
     findings: &mut Vec<DiagnosticFinding>,
 ) {
+    if bound_paths.is_empty() {
+        return;
+    }
     for f in facts {
+        if f.declaration_errors.is_empty() {
+            continue;
+        }
+        let norm = f.file_path.replace('\\', "/");
+        let is_bound = bound_paths
+            .iter()
+            .any(|bp| norm == *bp || norm.ends_with(&format!("/{bp}")));
+        if !is_bound {
+            continue;
+        }
         for err in &f.declaration_errors {
             let ast_hash = blake3::hash(format!("sql-err:{}:{err}", f.file_path).as_bytes())
                 .to_hex()
@@ -424,6 +438,46 @@ pub(crate) fn append_sql_parse_error_findings(
                 proof_class: None,
                 shape_metric: None,
             });
+        }
+    }
+}
+
+pub(crate) fn append_sql_immutability_witness_findings(
+    facts: &[FileSemanticFacts],
+    binding: &ContractBindingSpec,
+    findings: &mut Vec<DiagnosticFinding>,
+) {
+    for src in &binding.sources {
+        if !matches!(src.lang, braces_ir::ContractLang::Sql | braces_ir::ContractLang::ClickHouse) {
+            continue;
+        }
+        let target_table = src.symbol.trim().to_ascii_lowercase();
+        let src_norm = src.path.replace('\\', "/");
+        let src_suffix = format!("/{src_norm}");
+        for f in facts {
+            if f.language != "sql" || f.sql_mutated_targets.is_empty() {
+                continue;
+            }
+            let f_norm = f.file_path.replace('\\', "/");
+            if f_norm == src_norm || f_norm.ends_with(&src_suffix) {
+                continue;
+            }
+            if f.sql_mutated_targets.iter().any(|t| t == &target_table) {
+                let loc = ContractFindingLoc {
+                    file_path: &f.file_path,
+                    line: 1,
+                };
+                findings.push(make_contract_finding(
+                    binding,
+                    "contract-sql-evolution-requires-snapshot",
+                    src,
+                    loc,
+                    format!(
+                        "bound SQL contract `{}` table `{}` (declared in `{}`) is mutated by `{}`; bind to an authoritative schema snapshot (e.g. pg_dump --schema-only) instead of a mutable migration",
+                        binding.name, src.symbol, src.path, f.file_path
+                    ),
+                ));
+            }
         }
     }
 }

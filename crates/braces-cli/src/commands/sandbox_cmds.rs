@@ -3,12 +3,14 @@ use std::path::{Path, PathBuf};
 
 use braces_ir::{BracesManifest, SandboxRole};
 use braces_sandbox::{
-    HookDecision, HookEvalContext, HookOutcome, HookPhase, MerkleWitness, SandboxError,
-    StopLoopAction, SyncWriteMode, check_and_record_stop_failure, classify_stop_payload,
-    clear_stop_failure_state, compile_seatbelt_profile_for_manifest, evaluate_hook_event,
-    extract_edited_rel_path, extract_workspace_root_hint, render_hook_wire_response,
-    resolve_effective_hook_role, run_git_proxy_client, run_in_sandbox, run_test_broker,
-    serve_mcp_stdio, sync_agent_configs, verify_protected_unchanged,
+    HookDecision, HookEvalContext, HookOutcome, HookPhase, HookWireFormat, MerkleWitness,
+    SandboxError, StopLoopAction, SyncWriteMode, capture_worktree_oid,
+    check_and_record_stop_failure, classify_stop_payload, clear_stop_failure_state,
+    compile_seatbelt_profile_for_manifest, create_sealed_worktree, diff_worktree_files,
+    evaluate_hook_event, extract_edited_rel_path, extract_session_id, extract_workspace_root_hint,
+    load_or_init_session_seal, render_hook_wire_response, resolve_effective_hook_role,
+    run_git_proxy_client, run_in_sandbox, run_test_broker, serve_mcp_stdio, sync_agent_configs,
+    verify_protected_unchanged,
 };
 
 use crate::cli_args::{HookPhaseArg, McpAction, RoleArg, SandboxAction};
@@ -19,6 +21,7 @@ use crate::commands::{
     EXIT_ERROR, EXIT_GATE_VIOLATION, EXIT_INDETERMINATE, EXIT_OK, load_manifest_ok,
 };
 use crate::mcp_backend::LiveMcpBackend;
+use crate::slice_eval::evaluate_slice_files;
 
 pub fn cmd_sandbox(action: SandboxAction, repo_root: &Path, config_opt: Option<&Path>) -> u8 {
     if let SandboxAction::GitClient { sock, args } = action {
@@ -43,7 +46,33 @@ pub fn cmd_sandbox(action: SandboxAction, repo_root: &Path, config_opt: Option<&
         SandboxAction::Test { runner, args } => {
             run_sandbox_test(&resolved_root, &manifest, &runner, &args)
         }
+        SandboxAction::WorktreeCreate { role, dest, branch } => {
+            run_worktree_create(&resolved_root, role.into(), &dest, branch.as_deref())
+        }
         SandboxAction::GitClient { .. } => EXIT_OK,
+    }
+}
+
+fn run_worktree_create(
+    repo_root: &Path,
+    role: SandboxRole,
+    dest: &Path,
+    branch: Option<&str>,
+) -> u8 {
+    match create_sealed_worktree(repo_root, role, dest, branch) {
+        Ok(seal) => {
+            println!(
+                "[braces sandbox] sealed worktree `{}` (role={}, base_tree_oid={})",
+                dest.display(),
+                seal.role.map_or("none", braces_sandbox::role_label),
+                seal.base_tree_oid
+            );
+            EXIT_OK
+        }
+        Err(err) => {
+            eprintln!("[braces sandbox] {err}");
+            EXIT_ERROR
+        }
     }
 }
 
@@ -234,8 +263,9 @@ struct HookExecCtx<'a> {
 pub fn cmd_hook(args: &HookCliArgs<'_>) -> u8 {
     let payload = read_hook_payload(args.payload_opt);
     let resolved_root = resolve_hook_repo_root(args.repo_root, &payload);
+    let phase: HookPhase = args.phase.into();
     let Ok((manifest, base_dir)) = load_manifest_ok(&resolved_root, args.config_opt) else {
-        return EXIT_ERROR;
+        return emit_hook_internal_error(args.agent, phase, "failed to load braces.toml manifest");
     };
     let env_role = std::env::var("BRACES_SANDBOX_ROLE").ok();
     let effective_role = resolve_effective_hook_role(
@@ -251,14 +281,13 @@ pub fn cmd_hook(args: &HookCliArgs<'_>) -> u8 {
         role_opt: effective_role,
         payload: &payload,
     };
-    let phase: HookPhase = args.phase.into();
     let decision = match phase {
         HookPhase::PreTool => eval_pre_tool_hook(&exec),
         HookPhase::PostTool => eval_post_tool_hook(&exec),
         HookPhase::Stop => eval_stop_hook(&exec),
     };
     let Ok(dec) = decision else {
-        return EXIT_ERROR;
+        return emit_hook_internal_error(args.agent, phase, "internal hook evaluation error");
     };
     let wire = render_hook_wire_response(dec);
     println!("{}", wire.stdout_json);
@@ -266,6 +295,22 @@ pub fn cmd_hook(args: &HookCliArgs<'_>) -> u8 {
         eprintln!("{err_msg}");
     }
     wire.exit_code
+}
+
+fn emit_hook_internal_error(agent: &str, phase: HookPhase, reason: &str) -> u8 {
+    if HookWireFormat::from_agent_name(agent) == HookWireFormat::Antigravity {
+        let dec = HookDecision {
+            outcome: HookOutcome::Block,
+            reason: format!("[braces] {reason}"),
+            agent: agent.to_string(),
+            phase,
+            overwrite_command: None,
+        };
+        let wire = render_hook_wire_response(dec);
+        println!("{}", wire.stdout_json);
+        return EXIT_OK;
+    }
+    EXIT_ERROR
 }
 
 fn read_hook_payload(payload_opt: Option<&str>) -> String {
@@ -350,6 +395,7 @@ fn eval_post_tool_hook(exec: &HookExecCtx<'_>) -> Result<HookDecision, ()> {
             ),
             agent: exec.agent.to_string(),
             phase: HookPhase::PostTool,
+            overwrite_command: None,
         }),
         Ok(_) => Ok(policy_dec),
         Err(msg) => {
@@ -361,12 +407,35 @@ fn eval_post_tool_hook(exec: &HookExecCtx<'_>) -> Result<HookDecision, ()> {
 
 fn eval_stop_hook(exec: &HookExecCtx<'_>) -> Result<HookDecision, ()> {
     if classify_stop_payload(exec.payload) == StopLoopAction::BypassNonNormalTermination {
-        return Ok(HookDecision {
-            outcome: HookOutcome::Allow,
-            reason: "non-normal termination bypass".to_string(),
-            agent: exec.agent.to_string(),
-            phase: HookPhase::Stop,
-        });
+        return Ok(stop_decision(exec.agent, HookOutcome::Allow, "non-normal termination bypass"));
+    }
+    let session_id = extract_session_id(exec.payload);
+    let seal = load_or_init_session_seal(exec.repo_root, &session_id, exec.role_opt);
+    if let Some(curr_oid) = capture_worktree_oid(exec.repo_root)
+        && !seal.base_tree_oid.is_empty()
+    {
+        if seal.base_tree_oid == curr_oid {
+            clear_stop_failure_state(exec.repo_root, exec.payload);
+            return Ok(stop_decision(
+                exec.agent,
+                HookOutcome::Allow,
+                "read-only session (base_tree_oid == curr_tree_oid): O(1) allow",
+            ));
+        }
+        let changed = diff_worktree_files(exec.repo_root, &seal.base_tree_oid, &curr_oid);
+        if changed.is_empty() {
+            clear_stop_failure_state(exec.repo_root, exec.payload);
+            return Ok(stop_decision(exec.agent, HookOutcome::Allow, "no workspace changes"));
+        }
+        let slice = evaluate_slice_files(exec.repo_root, exec.manifest, exec.base_dir, &changed, true)
+            .map_err(|msg| eprintln!("[braces hook stop] {msg}"))?;
+        let failures: Vec<String> = slice
+            .verdict
+            .violations
+            .iter()
+            .map(|v| format!("{}:{}: [{}] {}", v.file_path, v.line, v.rule_id, v.message))
+            .collect();
+        return Ok(finalize_stop_failures(exec, &failures));
     }
     let opts = GateRunOptions {
         run_toolchain: exec.manifest.toolchain.should_enforce_in_gate(),
@@ -374,38 +443,44 @@ fn eval_stop_hook(exec: &HookExecCtx<'_>) -> Result<HookDecision, ()> {
     };
     let gate = evaluate_workspace_gate(exec.repo_root, exec.manifest, exec.base_dir, &opts)
         .map_err(|msg| eprintln!("[braces hook stop] {msg}"))?;
-    if gate.passed {
+    Ok(finalize_stop_failures(exec, &gate.failures))
+}
+
+fn finalize_stop_failures(exec: &HookExecCtx<'_>, failures: &[String]) -> HookDecision {
+    if failures.is_empty() {
         clear_stop_failure_state(exec.repo_root, exec.payload);
-        return Ok(HookDecision {
-            outcome: HookOutcome::Allow,
-            reason: "ok".to_string(),
-            agent: exec.agent.to_string(),
-            phase: HookPhase::Stop,
-        });
+        return stop_decision(exec.agent, HookOutcome::Allow, "ok");
     }
     if check_and_record_stop_failure(
         exec.repo_root,
         exec.payload,
         exec.manifest.sandbox.max_stop_retries,
     ) {
-        return Ok(HookDecision {
-            outcome: HookOutcome::Block,
-            reason: format!(
+        return stop_decision(
+            exec.agent,
+            HookOutcome::Block,
+            &format!(
                 "[braces stop-gate] {} deterministic gate violation(s) remain. Fix all violations before finishing (editing braces.toml or baseline is blocked):\n{}",
-                gate.failures.len(),
-                format_failure_lines(&gate.failures)
+                failures.len(),
+                format_failure_lines(failures)
             ),
-            agent: exec.agent.to_string(),
-            phase: HookPhase::Stop,
-        });
+        );
     }
-    Ok(HookDecision {
-        outcome: HookOutcome::Allow,
-        reason: "stop-gate retry budget exhausted; escalate remaining failures to human review"
-            .to_string(),
-        agent: exec.agent.to_string(),
+    stop_decision(
+        exec.agent,
+        HookOutcome::Allow,
+        "stop-gate retry budget exhausted; escalate remaining failures to human review",
+    )
+}
+
+fn stop_decision(agent: &str, outcome: HookOutcome, reason: &str) -> HookDecision {
+    HookDecision {
+        outcome,
+        reason: reason.to_string(),
+        agent: agent.to_string(),
         phase: HookPhase::Stop,
-    })
+        overwrite_command: None,
+    }
 }
 
 pub fn cmd_mcp(_action: McpAction, repo_root: &Path, config_opt: Option<&Path>) -> u8 {

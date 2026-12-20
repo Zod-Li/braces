@@ -10,9 +10,10 @@ use braces_ir::{
 };
 
 use self::algebra::{
-    ContractFindingLoc, DriftCheckCtx, NewtypeLookup, append_sql_parse_error_findings,
-    classify_type_drift, concrete_refinements_equal, effective_refinement, is_unsigned_int_field,
-    make_contract_finding, make_missing_symbol_finding, resolve_cross_file_field,
+    ContractFindingLoc, DriftCheckCtx, NewtypeLookup, append_sql_immutability_witness_findings,
+    append_sql_parse_error_findings, classify_type_drift, concrete_refinements_equal,
+    effective_refinement, is_unsigned_int_field, make_contract_finding,
+    make_missing_symbol_finding, resolve_cross_file_field,
 };
 
 use self::ts_expand::{
@@ -44,8 +45,15 @@ pub fn verify_contract_bindings(
         checked_bindings: cfg.bindings.len(),
         ..ContractReport::default()
     };
-    append_sql_parse_error_findings(facts, &mut report.findings);
+    let bound_paths: BTreeSet<String> = cfg
+        .bindings
+        .iter()
+        .flat_map(|b| b.sources.iter())
+        .map(|s| s.path.replace('\\', "/"))
+        .collect();
+    append_sql_parse_error_findings(facts, &bound_paths, &mut report.findings);
     for binding in &cfg.bindings {
+        append_sql_immutability_witness_findings(facts, binding, &mut report.findings);
         verify_single_binding(binding, facts, indexes, &mut report.findings);
     }
     report

@@ -70,15 +70,19 @@ fn dispatch(cmd: Command) -> u8 {
             config,
             toolchain,
             ci,
+            emit_receipt,
             format,
             no_cache,
         } => commands::gate_cmds::cmd_gate(&commands::gate_cmds::GateCliArgs {
             repo_root: root.as_deref().unwrap_or(&path),
             config_opt: config.as_deref(),
-            run_toolchain: toolchain,
+            opts: commands::gate_cmds::GateRunOptions {
+                run_toolchain: toolchain,
+                use_cache: !no_cache,
+            },
             ci_mode: ci,
+            emit_receipt,
             format,
-            use_cache: !no_cache,
         }),
         other => dispatch_analysis(other),
     }

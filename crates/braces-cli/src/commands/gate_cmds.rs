@@ -23,10 +23,10 @@ const MAX_DISPLAYED_FAILURES: usize = 12;
 pub struct GateCliArgs<'a> {
     pub repo_root: &'a Path,
     pub config_opt: Option<&'a Path>,
-    pub run_toolchain: bool,
+    pub opts: GateRunOptions,
     pub ci_mode: bool,
+    pub emit_receipt: bool,
     pub format: OutputFormat,
-    pub use_cache: bool,
 }
 
 /// Execution switches for [`evaluate_workspace_gate`].
@@ -78,11 +78,14 @@ pub fn cmd_gate(args: &GateCliArgs<'_>) -> u8 {
         return EXIT_ERROR;
     };
     let opts = GateRunOptions {
-        run_toolchain: args.run_toolchain || manifest.toolchain.should_enforce_in_gate(),
-        use_cache: args.use_cache,
+        run_toolchain: args.opts.run_toolchain || manifest.toolchain.should_enforce_in_gate(),
+        use_cache: args.opts.use_cache,
     };
     match evaluate_workspace_gate(args.repo_root, &manifest, &base_dir, &opts) {
         Ok(report) => {
+            if args.emit_receipt && report.passed {
+                emit_deterministic_gate_receipt(&base_dir, &report);
+            }
             print_gate_report(&report, args.format);
             if report.passed {
                 EXIT_OK
@@ -94,6 +97,29 @@ pub fn cmd_gate(args: &GateCliArgs<'_>) -> u8 {
             eprintln!("[braces gate] {msg}");
             EXIT_ERROR
         }
+    }
+}
+
+fn emit_deterministic_gate_receipt(repo_root: &Path, report: &GateReport) {
+    let tree_oid =
+        braces_sandbox::capture_worktree_oid(repo_root).unwrap_or_else(|| "no-git".to_string());
+    let receipts_dir = repo_root.join(".git").join("braces").join("receipts");
+    if std::fs::create_dir_all(&receipts_dir).is_err() {
+        return;
+    }
+    let receipt_path = receipts_dir.join(format!("{tree_oid}.json"));
+    let body = json!({
+        "schema": "braces.gate_receipt.v2",
+        "tree_oid": tree_oid,
+        "verdict": "pass",
+        "rules_verified": report.rules_verified,
+        "total_findings": report.total_findings,
+        "test_assertions": report.test_assertions,
+        "stage3_locked_contracts": report.stage3_locked_contracts,
+        "provenance": BinaryProvenance::current().to_json_value(),
+    });
+    if let Ok(pretty) = serde_json::to_string_pretty(&body) {
+        let _ = std::fs::write(&receipt_path, format!("{pretty}\n"));
     }
 }
 

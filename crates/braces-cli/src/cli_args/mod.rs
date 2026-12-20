@@ -85,6 +85,8 @@ pub enum Command {
         toolchain: bool,
         #[arg(long)]
         ci: bool,
+        #[arg(long)]
+        emit_receipt: bool,
         #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
         format: OutputFormat,
         #[arg(long)]
