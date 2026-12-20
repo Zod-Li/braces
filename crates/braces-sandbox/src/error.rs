@@ -15,6 +15,14 @@ pub enum SandboxError {
     EmptyCommand,
     #[error("Protected write-denied paths mutated during execution: {0:?}")]
     WitnessWriteViolation(Vec<String>),
+    #[error("Kernel sandbox unavailable for blind role `{0}` (fail-closed)")]
+    KernelSandboxUnavailable(String),
+    #[error("Sandbox {kind} timeout after {elapsed_secs}s; diagnostic snapshot: {snapshot}")]
+    Timeout {
+        kind: &'static str,
+        elapsed_secs: u64,
+        snapshot: String,
+    },
     #[error("Sandbox execution failed: {0}")]
     Execution(String),
 }

@@ -3,37 +3,70 @@ use std::path::{Path, PathBuf};
 
 use braces_ir::{BracesManifest, SandboxRole};
 use braces_sandbox::{
-    HookDecision, HookEvalContext, HookOutcome, HookPhase, MerkleWitness, StopLoopAction,
-    SyncWriteMode, check_and_record_stop_failure, classify_stop_payload, clear_stop_failure_state,
-    compile_seatbelt_profile, evaluate_hook_event, extract_edited_rel_path,
-    extract_workspace_root_hint, render_hook_wire_response, resolve_effective_hook_role,
-    run_in_sandbox, serve_mcp_stdio, sync_agent_configs, verify_protected_unchanged,
+    HookDecision, HookEvalContext, HookOutcome, HookPhase, MerkleWitness, SandboxError,
+    StopLoopAction, SyncWriteMode, check_and_record_stop_failure, classify_stop_payload,
+    clear_stop_failure_state, compile_seatbelt_profile_for_manifest, evaluate_hook_event,
+    extract_edited_rel_path, extract_workspace_root_hint, render_hook_wire_response,
+    resolve_effective_hook_role, run_git_proxy_client, run_in_sandbox, run_test_broker,
+    serve_mcp_stdio, sync_agent_configs, verify_protected_unchanged,
 };
 
 use crate::cli_args::{HookPhaseArg, McpAction, RoleArg, SandboxAction};
 use crate::commands::gate_cmds::{
     GateRunOptions, evaluate_edited_file_violations, evaluate_workspace_gate, format_failure_lines,
 };
-use crate::commands::{EXIT_ERROR, EXIT_GATE_VIOLATION, EXIT_OK, load_manifest_ok};
+use crate::commands::{
+    EXIT_ERROR, EXIT_GATE_VIOLATION, EXIT_INDETERMINATE, EXIT_OK, load_manifest_ok,
+};
 use crate::mcp_backend::LiveMcpBackend;
 
 pub fn cmd_sandbox(action: SandboxAction, repo_root: &Path, config_opt: Option<&Path>) -> u8 {
-    let Ok((manifest, _)) = load_manifest_ok(repo_root, config_opt) else {
+    if let SandboxAction::GitClient { sock, args } = action {
+        return run_git_client(&sock, &args);
+    }
+    let Ok((manifest, resolved_root)) = load_manifest_ok(repo_root, config_opt) else {
         return EXIT_ERROR;
     };
     match action {
-        SandboxAction::PrintProfile { role } => run_print_profile(repo_root, &manifest, role.into()),
-        SandboxAction::Run { role, cmd } => run_sandbox_exec(repo_root, &manifest, role.into(), &cmd),
-        SandboxAction::CaptureWitness { out } => run_capture_witness(repo_root, &manifest, &out),
+        SandboxAction::PrintProfile { role } => {
+            run_print_profile(&resolved_root, &manifest, role.into())
+        }
+        SandboxAction::Run { role, cmd } => {
+            run_sandbox_exec(&resolved_root, &manifest, role.into(), &cmd)
+        }
+        SandboxAction::CaptureWitness { out } => {
+            run_capture_witness(&resolved_root, &manifest, &out)
+        }
         SandboxAction::VerifyWitness { before, after, role } => {
             run_verify_witness(&manifest, &before, &after, role.into())
+        }
+        SandboxAction::Test { runner, args } => {
+            run_sandbox_test(&resolved_root, &manifest, &runner, &args)
+        }
+        SandboxAction::GitClient { .. } => EXIT_OK,
+    }
+}
+
+fn run_git_client(sock: &Path, args: &[String]) -> u8 {
+    match run_git_proxy_client(sock, args) {
+        Ok((code, stdout, stderr)) => {
+            if !stdout.is_empty() {
+                print!("{stdout}");
+            }
+            if !stderr.is_empty() {
+                eprint!("{stderr}");
+            }
+            u8::try_from(code).unwrap_or(EXIT_GATE_VIOLATION)
+        }
+        Err(err) => {
+            eprintln!("[braces git-client] {err}");
+            EXIT_INDETERMINATE
         }
     }
 }
 
 fn run_print_profile(repo_root: &Path, manifest: &BracesManifest, role: SandboxRole) -> u8 {
-    let policy = manifest.sandbox.policy_for_role(role);
-    match compile_seatbelt_profile(repo_root, &policy) {
+    match compile_seatbelt_profile_for_manifest(repo_root, role, manifest) {
         Ok(sbpl) => {
             println!("{sbpl}");
             EXIT_OK
@@ -65,8 +98,49 @@ fn run_sandbox_exec(
                 EXIT_GATE_VIOLATION
             }
         }
+        Err(err @ (SandboxError::Timeout { .. } | SandboxError::KernelSandboxUnavailable(_))) => {
+            eprintln!("[braces sandbox] INDETERMINATE: {err}");
+            EXIT_INDETERMINATE
+        }
         Err(err) => {
             eprintln!("[braces sandbox] {err}");
+            EXIT_GATE_VIOLATION
+        }
+    }
+}
+
+fn run_sandbox_test(
+    repo_root: &Path,
+    manifest: &BracesManifest,
+    runner: &str,
+    args: &[String],
+) -> u8 {
+    match run_test_broker(repo_root, manifest, runner, args) {
+        Ok(rep) => {
+            if !rep.stdout.is_empty() {
+                print!("{}", rep.stdout);
+            }
+            if !rep.stderr.is_empty() {
+                eprint!("{}", rep.stderr);
+            }
+            if rep.redacted_frames > 0 {
+                eprintln!(
+                    "[braces test-broker] redacted {} private ProdImpl stack frame(s)",
+                    rep.redacted_frames
+                );
+            }
+            if rep.exit_code == 0 {
+                EXIT_OK
+            } else {
+                EXIT_GATE_VIOLATION
+            }
+        }
+        Err(err @ SandboxError::Timeout { .. }) => {
+            eprintln!("[braces test-broker] INDETERMINATE: {err}");
+            EXIT_INDETERMINATE
+        }
+        Err(err) => {
+            eprintln!("[braces test-broker] {err}");
             EXIT_GATE_VIOLATION
         }
     }

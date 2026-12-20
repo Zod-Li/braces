@@ -115,6 +115,18 @@ pub enum SandboxAction {
         #[arg(long, value_enum)]
         role: RoleArg,
     },
+    Test {
+        #[arg(long)]
+        runner: String,
+        #[arg(last = true)]
+        args: Vec<String>,
+    },
+    GitClient {
+        #[arg(long)]
+        sock: PathBuf,
+        #[arg(last = true)]
+        args: Vec<String>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Subcommand)]

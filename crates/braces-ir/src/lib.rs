@@ -46,8 +46,8 @@ pub use workspace_model::{
     is_workspace_meta_path, normalize_workspace_rel,
 };
 pub use manifest_ext::{
-    AttestationConfig, FormalConfig, FreezeWindowSpec, MutationConfig, PluginsConfig,
-    RoleSandboxPolicy, SandboxConfig, SandboxMode, SandboxRole,
+    AttestationConfig, FormalConfig, FreezeWindowSpec, MutationConfig, NetworkPolicy,
+    PluginsConfig, RoleSandboxPolicy, SandboxConfig, SandboxMode, SandboxRole,
 };
 pub use sarif::{from_sarif_json, to_sarif_json};
 pub use semantic_ir::{

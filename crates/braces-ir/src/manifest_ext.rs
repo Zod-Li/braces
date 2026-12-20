@@ -66,6 +66,18 @@ impl FromStr for SandboxRole {
     }
 }
 
+/// 3-state network access boundary inside OS kernel sandboxes.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum NetworkPolicy {
+    Full,
+    #[default]
+    LoopbackOnly,
+    None,
+}
+
 /// Filesystem and network boundary policy for a single [`SandboxRole`].
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
@@ -74,6 +86,23 @@ pub struct RoleSandboxPolicy {
     pub allow_read: Vec<String>,
     pub deny_write: Vec<String>,
     pub allow_network: bool,
+    #[serde(default)]
+    pub network: Option<NetworkPolicy>,
+}
+
+impl RoleSandboxPolicy {
+    /// Resolves effective network policy, honoring explicit `network` over legacy `allow_network`.
+    #[must_use]
+    pub const fn effective_network_policy(&self) -> NetworkPolicy {
+        if let Some(n) = self.network {
+            return n;
+        }
+        if self.allow_network {
+            NetworkPolicy::Full
+        } else {
+            NetworkPolicy::LoopbackOnly
+        }
+    }
 }
 
 /// OS kernel / worktree cognitive isolation settings (`[sandbox]`).
@@ -84,7 +113,55 @@ pub struct SandboxConfig {
     pub default_hook_role: Option<SandboxRole>,
     pub max_stop_retries: u32,
     pub control_plane_paths: Vec<String>,
+    #[serde(default = "default_secret_paths")]
+    pub secrets: Vec<String>,
+    #[serde(default = "default_test_runners")]
+    pub test_runners: BTreeMap<String, Vec<String>>,
+    #[serde(default = "default_idle_timeout_secs")]
+    pub idle_timeout_secs: u64,
+    #[serde(default = "default_wall_timeout_secs")]
+    pub wall_timeout_secs: u64,
+    #[serde(default)]
+    pub autonomous: bool,
     pub roles: BTreeMap<SandboxRole, RoleSandboxPolicy>,
+}
+
+const fn default_idle_timeout_secs() -> u64 {
+    30
+}
+
+const fn default_wall_timeout_secs() -> u64 {
+    120
+}
+
+fn default_secret_paths() -> Vec<String> {
+    vec![
+        ".env".to_string(),
+        ".env.*".to_string(),
+        "**/.env".to_string(),
+        "**/.env.*".to_string(),
+        "**/*.pem".to_string(),
+        "**/*.key".to_string(),
+        "**/*.p12".to_string(),
+        "**/*.pfx".to_string(),
+    ]
+}
+
+fn default_test_runners() -> BTreeMap<String, Vec<String>> {
+    let mut map = BTreeMap::new();
+    map.insert(
+        "pytest".to_string(),
+        vec!["pytest".to_string(), "--tb=short".to_string(), "--no-header".to_string()],
+    );
+    map.insert(
+        "cargo-test".to_string(),
+        vec!["cargo".to_string(), "test".to_string()],
+    );
+    map.insert(
+        "go-test".to_string(),
+        vec!["go".to_string(), "test".to_string()],
+    );
+    map
 }
 
 impl Default for SandboxConfig {
@@ -100,6 +177,11 @@ impl Default for SandboxConfig {
             default_hook_role: None,
             max_stop_retries: 3,
             control_plane_paths: default_control_plane_paths(),
+            secrets: default_secret_paths(),
+            test_runners: default_test_runners(),
+            idle_timeout_secs: default_idle_timeout_secs(),
+            wall_timeout_secs: default_wall_timeout_secs(),
+            autonomous: false,
             roles,
         }
     }
@@ -140,6 +222,10 @@ impl SandboxConfig {
 
 fn default_control_plane_paths() -> Vec<String> {
     vec![
+        "braces.toml".to_string(),
+        "config/braces_fingerprints.json".to_string(),
+        "config/allowed_signers".to_string(),
+        "config/braces_waivers.toml".to_string(),
         ".git/hooks/**".to_string(),
         ".githooks/**".to_string(),
         ".claude/settings.json".to_string(),
@@ -161,6 +247,13 @@ fn default_worker_policy() -> RoleSandboxPolicy {
             "tests/**".to_string(),
             "**/tests/**".to_string(),
             "crates/*/tests/**".to_string(),
+            "**/*_test.go".to_string(),
+            "**/test_*.py".to_string(),
+            "**/*_test.py".to_string(),
+            "**/*_tests.rs".to_string(),
+            "**/*.test.ts".to_string(),
+            "**/*.spec.ts".to_string(),
+            "**/conftest.py".to_string(),
             "docs/golden_holdout/**".to_string(),
         ],
         allow_read: Vec::new(),
@@ -170,18 +263,41 @@ fn default_worker_policy() -> RoleSandboxPolicy {
             "**/contracts.*".to_string(),
             "**/ports.*".to_string(),
         ],
-        allow_network: true,
+        allow_network: false,
+        network: Some(NetworkPolicy::LoopbackOnly),
     }
 }
 
 fn default_blind_tdd_policy() -> RoleSandboxPolicy {
     RoleSandboxPolicy {
-        deny_read: vec!["crates/*/src/**".to_string()],
+        deny_read: vec![
+            "**/*.rs".to_string(),
+            "**/*.py".to_string(),
+            "**/*.go".to_string(),
+            "**/*.ts".to_string(),
+            "**/*.tsx".to_string(),
+            "**/*.js".to_string(),
+            "**/*.java".to_string(),
+            "**/*.kt".to_string(),
+        ],
         allow_read: vec![
+            "tests/**".to_string(),
+            "**/tests/**".to_string(),
+            "**/*_test.go".to_string(),
+            "**/test_*.py".to_string(),
+            "**/*_test.py".to_string(),
+            "**/*_tests.rs".to_string(),
+            "**/*.test.ts".to_string(),
+            "**/*.spec.ts".to_string(),
+            "**/conftest.py".to_string(),
+            "**/contracts/**".to_string(),
             "**/contracts.*".to_string(),
+            "**/ports/**".to_string(),
             "**/ports.*".to_string(),
             "**/lib.rs".to_string(),
             "**/mod.rs".to_string(),
+            "**/__init__.py".to_string(),
+            "**/index.ts".to_string(),
             "**/manifest*.rs".to_string(),
             "docs/**".to_string(),
             "schema/**".to_string(),
@@ -191,25 +307,38 @@ fn default_blind_tdd_policy() -> RoleSandboxPolicy {
             "braces.toml".to_string(),
             "config/braces_fingerprints.json".to_string(),
         ],
-        allow_network: true,
+        allow_network: false,
+        network: Some(NetworkPolicy::LoopbackOnly),
     }
 }
 
 fn default_architect_policy() -> RoleSandboxPolicy {
     RoleSandboxPolicy {
-        deny_read: vec!["**/tests/**".to_string(), "crates/*/tests/**".to_string()],
+        deny_read: vec![
+            "tests/**".to_string(),
+            "**/tests/**".to_string(),
+            "**/*_test.go".to_string(),
+            "**/test_*.py".to_string(),
+        ],
         allow_read: Vec::new(),
         deny_write: vec!["config/braces_fingerprints.json".to_string()],
         allow_network: true,
+        network: Some(NetworkPolicy::Full),
     }
 }
 
 fn default_contract_policy() -> RoleSandboxPolicy {
     RoleSandboxPolicy {
-        deny_read: vec!["**/tests/**".to_string(), "crates/*/tests/**".to_string()],
+        deny_read: vec![
+            "tests/**".to_string(),
+            "**/tests/**".to_string(),
+            "**/*_test.go".to_string(),
+            "**/test_*.py".to_string(),
+        ],
         allow_read: Vec::new(),
         deny_write: vec!["config/braces_fingerprints.json".to_string()],
-        allow_network: true,
+        allow_network: false,
+        network: Some(NetworkPolicy::LoopbackOnly),
     }
 }
 
@@ -222,6 +351,7 @@ fn default_verifier_policy() -> RoleSandboxPolicy {
             "config/braces_fingerprints.json".to_string(),
         ],
         allow_network: true,
+        network: Some(NetworkPolicy::Full),
     }
 }
 
@@ -256,6 +386,8 @@ impl Default for AttestationConfig {
             l1_paths: vec![
                 "braces.toml".to_string(),
                 "config/braces_fingerprints.json".to_string(),
+                "config/allowed_signers".to_string(),
+                "config/braces_waivers.toml".to_string(),
             ],
             zen_loc_threshold: 200,
             zen_domain_threshold: 3,

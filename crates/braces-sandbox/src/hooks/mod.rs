@@ -1,14 +1,5 @@
 mod payload;
-mod shell_cmds;
-mod shell_find;
-mod shell_flow;
-mod shell_glob;
 mod shell_guard;
-mod shell_lex;
-mod shell_pipe;
-mod shell_redir;
-mod shell_script_policy;
-mod shell_writers;
 mod stop_breaker;
 mod wire;
 
@@ -87,6 +78,7 @@ pub(super) struct PathPolicySet {
     l1_paths: GlobSet,
     l1_raw: Vec<String>,
     locked_contracts: BTreeSet<String>,
+    autonomous: bool,
 }
 
 impl PathPolicySet {
@@ -112,6 +104,9 @@ impl PathPolicySet {
             None => None,
         };
         let locked_contracts = load_locked_contracts(repo_root);
+        let autonomous = manifest.sandbox.autonomous
+            || std::env::var("BRACES_AUTONOMOUS").is_ok_and(|v| v == "1" || v == "true")
+            || std::env::var("CI").is_ok_and(|v| v == "1" || v == "true");
         Ok(Self {
             repo_root: repo_root.to_path_buf(),
             role_policy,
@@ -120,6 +115,7 @@ impl PathPolicySet {
             l1_paths,
             l1_raw: manifest.attestation.l1_paths.clone(),
             locked_contracts,
+            autonomous,
         })
     }
 
@@ -133,23 +129,15 @@ impl PathPolicySet {
             .is_some_and(|p| !p.deny_read_raw.is_empty())
     }
 
-    pub(super) fn protected_write_probes(&self) -> Vec<String> {
-        let mut out = Vec::new();
-        push_pattern_probes(&self.control_plane_raw, &mut out);
-        push_pattern_probes(&self.l1_raw, &mut out);
-        out.extend(self.locked_contracts.iter().cloned());
-        if let Some(rp) = &self.role_policy {
-            push_pattern_probes(&rp.deny_write_raw, &mut out);
+    pub(super) fn check_read_path(&self, norm: &str) -> Option<(HookOutcome, String)> {
+        if braces_ir::is_default_secret_path(norm) {
+            return Some((
+                HookOutcome::Block,
+                format!("secret access denied: `{norm}` is protected by FileClass::Secret"),
+            ));
         }
-        out
-    }
-
-    pub(super) fn protected_read_probes(&self) -> Vec<String> {
-        let mut out = Vec::new();
-        if let Some(rp) = &self.role_policy {
-            push_pattern_probes(&rp.deny_read_raw, &mut out);
-        }
-        out
+        self.check_read_path_with_mode(norm, false)
+            .map(|reason| (HookOutcome::Block, reason))
     }
 
     pub(super) fn check_write_path(&self, norm: &str) -> Option<(HookOutcome, String)> {
@@ -186,13 +174,16 @@ impl PathPolicySet {
         if matches_path_or_dir(&self.l1_paths, norm)
             || overlaps_protected_subtree(&self.l1_raw, norm)
         {
-            let outcome = if matches!(role, Some(SandboxRole::Worker | SandboxRole::BlindTdd)) {
-                HookOutcome::Block
-            } else {
-                HookOutcome::ForceAsk
-            };
+            if self.autonomous || matches!(role, Some(SandboxRole::Worker | SandboxRole::BlindTdd)) {
+                return Some((
+                    HookOutcome::Block,
+                    format!(
+                        "autonomous/restricted mode blocks direct edit to L1 path `{norm}`; export a proposal patch under `.braces/l1_proposals/` for human SSH-signed approval"
+                    ),
+                ));
+            }
             return Some((
-                outcome,
+                HookOutcome::ForceAsk,
                 format!(
                     "writing to L1 human-gated path `{norm}` requires `force_ask` confirmation"
                 ),
@@ -214,10 +205,15 @@ impl PathPolicySet {
     }
 
     pub(super) fn check_read_path_with_mode(&self, norm: &str, recursive: bool) -> Option<String> {
-        let rp = self.role_policy.as_ref()?;
         if norm.is_empty() {
             return None;
         }
+        if braces_ir::is_default_secret_path(norm) {
+            return Some(format!(
+                "secret access denied: `{norm}` is protected by FileClass::Secret"
+            ));
+        }
+        let rp = self.role_policy.as_ref()?;
         if matches_path_or_dir(&rp.deny_read, norm) && !rp.allow_read.is_match(norm) {
             return Some(format!(
                 "blind isolation active: role `{}` is forbidden from reading `{norm}`",
@@ -315,13 +311,9 @@ fn evaluate_non_shell_writes(
     target_paths: &[String],
     policies: &PathPolicySet,
 ) -> Option<(HookOutcome, String)> {
-    let probes = policies.protected_write_probes();
-    for path in target_paths {
-        let cands = match shell_glob::expand_path_candidates(repo_root, cwd, path, &probes, true) {
-            Ok(c) => c,
-            Err(hit) => return Some(hit),
-        };
-        if let Some(hit) = cands.iter().find_map(|p| policies.check_write_path(p)) {
+    for raw in target_paths {
+        let norm = normalize_tool_target(repo_root, cwd, raw);
+        if let Some(hit) = policies.check_write_path(&norm) {
             return Some(hit);
         }
     }
@@ -335,20 +327,17 @@ fn evaluate_non_shell_reads(
     recursive: bool,
     policies: &PathPolicySet,
 ) -> Option<(HookOutcome, String)> {
-    let probes = policies.protected_read_probes();
-    for path in target_paths {
-        let Ok(cands) = shell_glob::expand_path_candidates(repo_root, cwd, path, &probes, false)
-        else {
-            continue;
-        };
-        if let Some(reason) = cands
-            .iter()
-            .find_map(|p| policies.check_read_path_with_mode(p, recursive))
-        {
+    for raw in target_paths {
+        let norm = normalize_tool_target(repo_root, cwd, raw);
+        if let Some(reason) = policies.check_read_path_with_mode(&norm, recursive) {
             return Some((HookOutcome::Block, reason));
         }
     }
     None
+}
+
+fn normalize_tool_target(repo_root: &Path, cwd: &Path, raw: &str) -> String {
+    payload::normalize_repo_rel_path(repo_root, Some(cwd), raw)
 }
 
 fn make_decision(ctx: &HookEvalContext<'_>, outcome: HookOutcome, reason: String) -> HookDecision {
@@ -483,24 +472,6 @@ fn overlaps_locked_contracts(locked: &BTreeSet<String>, norm: &str) -> bool {
     locked
         .iter()
         .any(|c| c == clean || c.starts_with(&dir_prefix))
-}
-
-fn push_pattern_probes(patterns: &[String], out: &mut Vec<String>) {
-    for pat in patterns {
-        let norm = pat.replace('\\', "/");
-        let trimmed = norm.trim_start_matches("./");
-        let concrete = trimmed
-            .replace("**/", "")
-            .replace("/**", "/__braces_probe__")
-            .replace('*', "__braces_probe__");
-        if !concrete.is_empty() && !out.contains(&concrete) {
-            out.push(concrete);
-        }
-        let lit = literal_pattern_prefix(trimmed);
-        if !lit.is_empty() && !out.contains(&lit) {
-            out.push(lit);
-        }
-    }
 }
 
 fn load_locked_contracts(repo_root: &Path) -> BTreeSet<String> {

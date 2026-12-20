@@ -4,6 +4,7 @@ mod lang_checks;
 mod prod_pollution;
 mod py_checks;
 mod suppressions;
+mod test_isolation;
 mod ts_checks;
 
 use ast_grep_core::tree_sitter::StrDoc;
@@ -58,7 +59,7 @@ pub fn scan_escape_hatches(
     type_env: Option<&ScopedTypeEnv>,
 ) -> Vec<DiagnosticFinding> {
     if is_test_path(rel_path) {
-        return Vec::new();
+        return test_isolation::scan_test_isolation_escapes(rel_path, lang, &root.root());
     }
     let owned_env = type_env.is_none().then(|| ScopedTypeEnv::build(lang, root));
     let effective_env = type_env.or(owned_env.as_ref());
