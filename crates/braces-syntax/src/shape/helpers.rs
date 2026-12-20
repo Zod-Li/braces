@@ -147,6 +147,11 @@ pub(super) fn matches_configured_field(low_name: &str, targets: &[String]) -> bo
         .any(|t| low_name == braces_ir::to_canonical_snake_case(t.trim()))
 }
 
+pub(super) struct ShapeFindingDetails {
+    pub message: String,
+    pub shape_metric: Option<u32>,
+}
+
 pub(super) fn make_shape_finding(
     rel_path: &str,
     node: &Node<'_, StrDoc<BracesLang>>,
@@ -154,7 +159,16 @@ pub(super) fn make_shape_finding(
     rule_meta: ShapeRuleMeta<'_>,
     message: String,
 ) -> DiagnosticFinding {
-    make_shape_finding_with_metric(rel_path, node, qualname, rule_meta, message, Some(1))
+    make_shape_finding_with_metric(
+        rel_path,
+        node,
+        qualname,
+        rule_meta,
+        ShapeFindingDetails {
+            message,
+            shape_metric: Some(1),
+        },
+    )
 }
 
 pub(super) fn make_shape_finding_with_metric(
@@ -162,8 +176,7 @@ pub(super) fn make_shape_finding_with_metric(
     node: &Node<'_, StrDoc<BracesLang>>,
     qualname: &str,
     rule_meta: ShapeRuleMeta<'_>,
-    message: String,
-    shape_metric: Option<u32>,
+    details: ShapeFindingDetails,
 ) -> DiagnosticFinding {
     // Type-level shape findings anchor on logical `(rule_id, qualname)` + monotonic `shape_metric`
     // rather than hashing the entire class body (which caused false regressions on private method edits).
@@ -183,7 +196,7 @@ pub(super) fn make_shape_finding_with_metric(
         rule_id: rule_meta.rule_id.to_string(),
         category: FindingCategory::ShapeViolation,
         severity: rule_meta.severity,
-        message,
+        message: details.message,
         file_path: rel_path.to_string(),
         span: SourceSpan {
             start_line: u32::try_from(start.line() + 1).unwrap_or(u32::MAX),
@@ -195,7 +208,7 @@ pub(super) fn make_shape_finding_with_metric(
         suppression_reason: None,
         description: None,
         proof_class: Some(braces_ir::ProofClass::SemanticSound),
-        shape_metric,
+        shape_metric: details.shape_metric,
     }
 }
 

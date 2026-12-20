@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use braces_db::SlotCache;
 use braces_ir::BracesManifest;
 use braces_ratchet::{init_baseline, tighten_baseline};
 
@@ -22,7 +23,7 @@ pub fn cmd_ratchet(
     };
     let baseline_path = resolve_baseline_path(&base_dir, &manifest);
     match action {
-        RatchetAction::Stats => print_baseline_stats(&baseline_path),
+        RatchetAction::Stats => print_baseline_stats(repo_root, &manifest, &baseline_path),
         RatchetAction::Init => run_ratchet_init(repo_root, &manifest, &baseline_path, use_cache),
         RatchetAction::Tighten => {
             run_ratchet_tighten(repo_root, &manifest, &baseline_path, use_cache)
@@ -98,12 +99,22 @@ fn run_ratchet_tighten(
     }
 }
 
-fn print_baseline_stats(baseline_path: &Path) -> u8 {
+fn print_baseline_stats(
+    repo_root: &Path,
+    manifest: &BracesManifest,
+    baseline_path: &Path,
+) -> u8 {
+    let cache_stats = SlotCache::open_lossy(repo_root, manifest.daemon.cache_dir.as_deref()).stats();
     match load_or_empty_baseline(baseline_path)
         .and_then(|b| serde_json::to_string_pretty(&b).map_err(|e| e.to_string()))
     {
         Ok(json) => {
             println!("{json}");
+            eprintln!(
+                "[braces] cache ({}): entries={}",
+                cache_stats.db_path.display(),
+                cache_stats.entries
+            );
             EXIT_OK
         }
         Err(msg) => {

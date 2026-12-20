@@ -3,8 +3,9 @@ use std::io::Cursor;
 use braces_ir::{BracesManifest, SandboxMode, SandboxRole};
 use braces_sandbox::{
     EnforcementBackend, HookEvalContext, HookOutcome, HookPhase, McpToolBackend, MerkleWitness,
-    SandboxError, SyncWriteMode, builtin_mcp_tools, compile_seatbelt_profile, evaluate_hook_event,
-    run_in_sandbox, serve_mcp_stdio, sync_agent_configs, verify_protected_unchanged,
+    SandboxError, SyncWriteMode, builtin_mcp_tools, compile_seatbelt_profile_for_manifest,
+    evaluate_hook_event, run_in_sandbox, serve_mcp_stdio, sync_agent_configs,
+    verify_protected_unchanged,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -121,10 +122,8 @@ mode = "kernel-enforced"
     assert!(blind_read_contract.stdout.contains("PublicContract"));
 
     // 4. Seatbelt profile compilation produces valid SBPL.
-    if let Some(worker_policy) = manifest.sandbox.roles.get(&SandboxRole::Worker) {
-        let sbpl = compile_seatbelt_profile(root, worker_policy)?;
-        assert!(sbpl.contains("(version 1)"));
-    }
+    let sbpl = compile_seatbelt_profile_for_manifest(root, SandboxRole::Worker, &manifest)?;
+    assert!(sbpl.contains("(version 1)"));
 
     Ok(())
 }
@@ -233,19 +232,36 @@ fn hooks_evaluate_blocks_no_verify_and_cross_role_reads_and_asks_on_manifest() -
         phase: HookPhase::PreTool,
         agent: "claude-code",
         role_opt: Some(SandboxRole::Worker),
-        payload_json: r#"{"tool":"Edit","file_path":"braces.toml"}"#,
+        payload_json: r#"{"session_id":"s-worker","tool":"Edit","file_path":"braces.toml"}"#,
     })?;
     assert_eq!(edit_manifest_worker.outcome, HookOutcome::Block);
 
-    let edit_manifest_ask = evaluate_hook_event(&HookEvalContext {
+    // Control-plane (`braces.toml`) is unconditionally hard-Blocked even when `role_opt` is `None`.
+    let edit_manifest_none = evaluate_hook_event(&HookEvalContext {
         repo_root: root,
         manifest: &manifest,
         phase: HookPhase::PreTool,
         agent: "claude-code",
         role_opt: None,
-        payload_json: r#"{"tool":"Edit","file_path":"braces.toml"}"#,
+        payload_json: r#"{"session_id":"s-none","tool":"Edit","file_path":"braces.toml"}"#,
     })?;
-    assert_eq!(edit_manifest_ask.outcome, HookOutcome::ForceAsk);
+    assert_eq!(edit_manifest_none.outcome, HookOutcome::Block);
+
+    // Non-control-plane L1 paths require `ForceAsk` when `role_opt` is `None`.
+    let mut l1_manifest = manifest.clone();
+    l1_manifest
+        .attestation
+        .l1_paths
+        .push("docs/specs/**".to_owned());
+    let edit_l1_ask = evaluate_hook_event(&HookEvalContext {
+        repo_root: root,
+        manifest: &l1_manifest,
+        phase: HookPhase::PreTool,
+        agent: "claude-code",
+        role_opt: None,
+        payload_json: r#"{"session_id":"s-l1","tool":"Edit","file_path":"docs/specs/core.md"}"#,
+    })?;
+    assert_eq!(edit_l1_ask.outcome, HookOutcome::ForceAsk);
 
     let normal_src = evaluate_hook_event(&HookEvalContext {
         repo_root: root,

@@ -35,11 +35,12 @@ fn round28_s29_cli_hook_pre_tool_exit_codes_for_bypasses_and_allowed_cmds() -> T
     let dir = tempfile::tempdir()?;
     std::fs::write(dir.path().join("braces.toml"), "schema_version = \"2.0\"\n")?;
 
+    // Direct governance flags, direct git object leaks, secrets, and explicit write-denied paths exit 2 (Block).
     for blocked in [
-        r#"env -S "rm -f braces.toml""#,
-        "sh -c 'rm -f braces.toml'",
-        r#"find . -path "*/tests/*" -delete"#,
-        r#"python3 -c 'from pathlib import Path; Path("braces.toml").write_text("x")'"#,
+        "git commit --no-verify -m x",
+        "rm -f braces.toml",
+        "cat tests/secret.rs",
+        "cat .env",
     ] {
         let out = run_pre_tool_hook(dir.path(), blocked)?;
         assert_eq!(
@@ -51,17 +52,28 @@ fn round28_s29_cli_hook_pre_tool_exit_codes_for_bypasses_and_allowed_cmds() -> T
         );
     }
 
-    for allowed in [
-        r#"sed -i "s/tests/specs/" crates/braces-ir/src/lib.rs"#,
+    // Kernel v2: arbitrary / obfuscated shell commands for blind roles are rewritten via
+    // `hookSpecificOutput.updatedInput.command` into OS kernel Seatbelt (`braces sandbox run --role worker`).
+    for wrapped in [
+        r#"env -S "rm -f braces.toml""#,
         r#"find crates/braces-ir/src -name "*.rs""#,
     ] {
-        let out = run_pre_tool_hook(dir.path(), allowed)?;
+        let out = run_pre_tool_hook(dir.path(), wrapped)?;
         assert_eq!(
             out.status.code(),
             Some(0),
-            "`braces hook pre-tool` must exit with code 0 (Allow) for `{allowed}`: stdout={} stderr={}",
+            "`braces hook pre-tool` must exit with code 0 and wrap into sandbox for `{wrapped}`: stdout={} stderr={}",
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
+        );
+        let parsed: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+        let rewritten = parsed
+            .pointer("/hookSpecificOutput/updatedInput/command")
+            .and_then(serde_json::Value::as_str)
+            .ok_or("expected updatedInput.command sandbox wrapper")?;
+        assert!(
+            rewritten.starts_with("braces sandbox run --role worker -- /bin/sh -c "),
+            "expected OS sandbox wrapper, got: {rewritten}"
         );
     }
     Ok(())

@@ -47,31 +47,36 @@ pub fn sha256_bytes(bytes: &[u8]) -> String {
     out
 }
 
+/// Inputs for an OpenSSH-verified human architect L1 ACCEPT receipt.
+pub struct HumanAcceptSpec<'a> {
+    pub spec_path: &'a Path,
+    pub approver: &'a str,
+    pub rationale: &'a str,
+    pub sig_path: &'a Path,
+    pub allowed_signers_opt: Option<&'a Path>,
+}
+
 /// Records an L1 human approval receipt after verifying a real OpenSSH detached signature
 /// against `config/allowed_signers` (`ssh-keygen -Y verify -n braces-l1-accept`).
 pub fn record_human_accept(
     repo_root: &Path,
-    spec_path: &Path,
-    approver: &str,
-    rationale: &str,
-    sig_path: &Path,
-    allowed_signers_opt: Option<&Path>,
+    req: &HumanAcceptSpec<'_>,
     cfg: &AttestationConfig,
 ) -> Result<(HumanAcceptReceipt, PathBuf), AttestError> {
-    reject_banned_approver(approver, &cfg.banned_approver_patterns)?;
+    reject_banned_approver(req.approver, &cfg.banned_approver_patterns)?;
 
-    let abs_spec = resolve_path(repo_root, spec_path);
+    let abs_spec = resolve_path(repo_root, req.spec_path);
     if !abs_spec.is_file() {
         return Err(AttestError::SpecNotFound(abs_spec.display().to_string()));
     }
-    let abs_sig = resolve_path(repo_root, sig_path);
+    let abs_sig = resolve_path(repo_root, req.sig_path);
     if !abs_sig.is_file() {
         return Err(AttestError::SignatureVerificationFailed(format!(
             "detached signature file not found: {}",
             abs_sig.display()
         )));
     }
-    let abs_signers = match allowed_signers_opt {
+    let abs_signers = match req.allowed_signers_opt {
         Some(p) => resolve_path(repo_root, p),
         None => repo_root.join(DEFAULT_ALLOWED_SIGNERS),
     };
@@ -84,7 +89,7 @@ pub fn record_human_accept(
 
     let spec_bytes = fs::read(&abs_spec)?;
     let sig_bytes = fs::read(&abs_sig)?;
-    verify_openssh_signature(&spec_bytes, &abs_sig, &abs_signers, approver.trim())?;
+    verify_openssh_signature(&spec_bytes, &abs_sig, &abs_signers, req.approver.trim())?;
 
     let spec_sha256 = sha256_bytes(&spec_bytes);
     let sig_sha256 = sha256_bytes(&sig_bytes);
@@ -96,8 +101,8 @@ pub fn record_human_accept(
         spec_sha256: spec_sha256.clone(),
         sig_sha256,
         signers_file: rel_signers,
-        approver: approver.trim().to_string(),
-        rationale: rationale.trim().to_string(),
+        approver: req.approver.trim().to_string(),
+        rationale: req.rationale.trim().to_string(),
         accepted_unix_secs: now_unix_secs(),
     };
     let out_dir = resolve_path(repo_root, Path::new(&cfg.store_dir));

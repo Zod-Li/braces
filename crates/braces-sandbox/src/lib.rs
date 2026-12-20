@@ -26,11 +26,11 @@ pub use hooks::{
 };
 pub use mcp::{McpToolBackend, McpToolDescriptor, builtin_mcp_tools, serve_mcp_stdio};
 pub use seatbelt::{
-    EnforcementBackend, SandboxRunReport, compile_seatbelt_profile,
-    compile_seatbelt_profile_for_manifest, role_label, run_in_sandbox,
+    EnforcementBackend, SandboxRunReport, compile_seatbelt_profile_for_manifest, role_label,
+    run_in_sandbox,
 };
 pub use session::{
-    SessionSeal, capture_worktree_oid, create_sealed_worktree, diff_worktree_files,
+    LatchDelta, SessionSeal, capture_worktree_oid, create_sealed_worktree, diff_worktree_files,
     extract_session_id, load_or_init_session_seal, resolve_session_seal_path, shell_single_quote,
     update_session_latch,
 };

@@ -101,6 +101,8 @@ fn build_finding(idx: usize, spec: &FindingSpec) -> DiagnosticFinding {
             .has_reason
             .then(|| "explicit audited justification".to_string()),
         description: Some("pbt category passthrough check".to_string()),
+        proof_class: None,
+        shape_metric: None,
     }
 }
 

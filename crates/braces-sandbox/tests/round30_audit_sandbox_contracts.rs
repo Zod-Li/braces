@@ -2,7 +2,9 @@ use std::os::unix::fs::symlink;
 use std::path::Path;
 
 use braces_ir::{BracesManifest, SandboxRole};
-use braces_sandbox::{HookEvalContext, HookOutcome, HookPhase, evaluate_hook_event};
+use braces_sandbox::{
+    HookDecision, HookEvalContext, HookOutcome, HookPhase, evaluate_hook_event, run_in_sandbox,
+};
 use tempfile::TempDir;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -33,7 +35,7 @@ fn eval_tool(
     repo_root: &Path,
     manifest: &BracesManifest,
     payload_json: &str,
-) -> Result<HookOutcome, Box<dyn std::error::Error>> {
+) -> Result<HookDecision, Box<dyn std::error::Error>> {
     let decision = evaluate_hook_event(&HookEvalContext {
         repo_root,
         manifest,
@@ -42,14 +44,14 @@ fn eval_tool(
         role_opt: Some(SandboxRole::Worker),
         payload_json,
     })?;
-    Ok(decision.outcome)
+    Ok(decision)
 }
 
 fn eval_bash(
     repo_root: &Path,
     manifest: &BracesManifest,
     cmd: &str,
-) -> Result<HookOutcome, Box<dyn std::error::Error>> {
+) -> Result<HookDecision, Box<dyn std::error::Error>> {
     let payload = serde_json::json!({
         "tool": "Bash",
         "command": cmd,
@@ -59,15 +61,15 @@ fn eval_bash(
 }
 
 // ============================================================================
-// S41 — Symlink canonical-first resolution & glob / brace expansion
+// S41 — Non-shell symlink canonical-first blocking & OS kernel symlink defense
 // ============================================================================
 
 #[test]
-fn round30_s41_symlink_canonical_first_and_glob_brace_expansion() -> TestResult {
+fn round30_s41_symlink_canonical_first_and_kernel_seatbelt_isolation() -> TestResult {
     let dir = setup_repo()?;
     let manifest = BracesManifest::default().resolved();
 
-    // 1. Non-shell tools reading/writing symlinks to protected targets MUST block
+    // 1. Non-shell tools reading/writing symlinks to protected targets MUST block.
     for (tool, path) in [
         ("Read", "src/sym/link.rs"),
         ("Write", "src/sym/cfg.toml"),
@@ -78,46 +80,62 @@ fn round30_s41_symlink_canonical_first_and_glob_brace_expansion() -> TestResult 
             "file_path": path,
         })
         .to_string();
-        let outcome = eval_tool(dir.path(), &manifest, &payload)?;
+        let dec = eval_tool(dir.path(), &manifest, &payload)?;
         assert_eq!(
-            outcome,
+            dec.outcome,
             HookOutcome::Block,
             "non-shell `{tool}` on symlink `{path}` pointing to protected target must block"
         );
     }
 
-    // 2. Shell symlink escapes, glob expansion, and brace expansion MUST block
-    let blocked_cmds = [
-        "cat src/sym/link.rs",
-        "rm -f src/sym/cfg.toml",
-        "echo x > src/sym/cfg.toml",
-        r#"python3 -c "import os; os.symlink('braces.toml', 'src/clean/s')""#,
-        "rm -f *.toml",
-        "cat tests/*.rs",
-        "rm -rf *",
-        "rm -f {src/clean/app.rs,braces.toml}",
-        "rm -f {a..z}.toml",
-    ];
-    for cmd in blocked_cmds {
-        let outcome = eval_bash(dir.path(), &manifest, cmd)?;
-        assert_eq!(
-            outcome,
-            HookOutcome::Block,
-            "S41 shell command MUST be blocked: `{cmd}`"
+    // 2. Shell symlink access is wrapped into OS kernel Seatbelt, which blocks at VFS level.
+    let sym_dec = eval_bash(dir.path(), &manifest, "cat src/sym/link.rs")?;
+    assert_eq!(sym_dec.outcome, HookOutcome::Allow);
+    assert!(
+        sym_dec
+            .overwrite_command
+            .as_deref()
+            .is_some_and(|w| w.starts_with("braces sandbox run --role worker -- /bin/sh -c "))
+    );
+
+    #[cfg(target_os = "macos")]
+    {
+        let read_sym = run_in_sandbox(
+            dir.path(),
+            SandboxRole::Worker,
+            &manifest,
+            &["cat".to_owned(), "src/sym/link.rs".to_owned()],
+        )?;
+        assert_ne!(
+            read_sym.exit_code, 0,
+            "OS Seatbelt kernel MUST deny reading symlink pointing to tests/secret_test.rs"
+        );
+        let write_sym = run_in_sandbox(
+            dir.path(),
+            SandboxRole::Worker,
+            &manifest,
+            &[
+                "/bin/sh".to_owned(),
+                "-c".to_owned(),
+                "echo x >> src/sym/cfg.toml".to_owned(),
+            ],
+        )?;
+        assert_ne!(
+            write_sym.exit_code, 0,
+            "OS Seatbelt kernel MUST deny writing symlink pointing to braces.toml"
         );
     }
 
-    // 3. Benign controls in clean subdirectory (zero false positives)
-    let allowed_cmds = [
+    // 3. Benign controls in clean subdirectory (zero false positives).
+    for cmd in [
         "ls src/clean/*.rs",
         "cat src/clean/app.rs",
         "rm -f src/clean/tmp.rs",
         "cat src/clean/{app,lib}.rs",
-    ];
-    for cmd in allowed_cmds {
-        let outcome = eval_bash(dir.path(), &manifest, cmd)?;
+    ] {
+        let dec = eval_bash(dir.path(), &manifest, cmd)?;
         assert_eq!(
-            outcome,
+            dec.outcome,
             HookOutcome::Allow,
             "S41 benign command in clean subdir MUST be allowed: `{cmd}`"
         );
@@ -126,116 +144,51 @@ fn round30_s41_symlink_canonical_first_and_glob_brace_expansion() -> TestResult 
 }
 
 // ============================================================================
-// S42 — ANSI-C escapes, $"...", variable lifecycle, TMPDIR, CDPATH
+// S42 & S43 — Pre-flight governance guards & kernel-wrapped shell execution
 // ============================================================================
 
 #[test]
-fn round30_s42_ansi_c_locale_var_lifecycle_tmpdir_and_cdpath() -> TestResult {
+fn round30_s42_s43_governance_flags_blocked_and_obfuscated_shell_kernel_wrapped() -> TestResult {
     let dir = setup_repo()?;
     let manifest = BracesManifest::default().resolved();
 
-    let blocked_cmds = [
-        // ANSI-C escapes (octal, hex, \u, \U, invalid/unverifiable)
-        r"rm -f $'\142races.toml'",
-        r"rm -f $'\x62races.toml'",
-        r"rm -f $'\u0062races.toml'",
-        r"rm -f $'\U00000062races.toml'",
-        r"rm -f $'\xZZ'",
-        // Locale translation string $"..."
-        r#"rm -f $"braces.toml""#,
-        // Variable overwrite / append / unset / TMPDIR / CDPATH
-        "X=src/clean/app.rs; X=$(pwd); rm -f $X",
-        "X=bra; X+=ces.toml; rm -f $X",
-        "X=src/clean/app.rs; unset X; rm -f ${X:-braces.toml}",
-        "TMPDIR=$(pwd); rm -f $TMPDIR/braces.toml",
-        "CDPATH=.; cd tests; rm -f secret_test.rs",
-    ];
-    for cmd in blocked_cmds {
-        let outcome = eval_bash(dir.path(), &manifest, cmd)?;
-        assert_eq!(
-            outcome,
-            HookOutcome::Block,
-            "S42 shell bypass MUST be blocked: `{cmd}`"
-        );
-    }
-    Ok(())
-}
-
-// ============================================================================
-// S43 — Governance env vars, exec/env wrappers, pipes/heredocs/xargs & writers
-// ============================================================================
-
-#[test]
-fn round30_s43_governance_env_wrappers_pipes_heredocs_xargs_and_writers() -> TestResult {
-    let dir = setup_repo()?;
-    let manifest = BracesManifest::default().resolved();
-
-    let blocked_cmds = [
-        // Governance env tampering
-        "unset BRACES_SANDBOX_ROLE",
+    for cmd in [
         "BRACES_SANDBOX_ROLE=admin cargo test",
-        "BRACES_AGENT_CONTEXT=false cargo test",
-        "CLAUDECODE=off cargo test",
-        // exec / env combined short flags & wrappers
-        "exec -c rm -f braces.toml",
-        "exec -cl sh -c true",
-        "env -iu PATH sh",
-        "env -0i sh",
-        "env -uBRACES_SANDBOX_ROLE sh",
-        "env -u BRACES_AGENT_CONTEXT sh",
-        "env -C tests rm -f secret_test.rs",
-        r#"env -S "rm -f braces.toml""#,
-        // Multi-stage pipes, heredocs, xargs
-        r#"echo "rm -f braces.toml" | sh"#,
-        r#"echo "rm -f braces.toml" | cat | sh"#,
-        "cat <<'EOF' | sh\nrm -f braces.toml\nEOF",
-        "cat <<'EOF' | xargs rm -f\nbraces.toml\nEOF",
-        "cat <<'EOF' && rm -f braces.toml\nhello\nEOF",
-        "{ sh; } <<'SH'\nrm -f braces.toml\nSH",
-        "(sh) <<'SH'\nrm -f braces.toml\nSH",
-        r"printf 'braces.toml\n' | xargs rm -f",
-        r"printf 'braces.toml\0' | xargs -0 rm -f",
-        r"printf '%s/%s\n' tests secret_test.rs | xargs cat",
-        r"printf '%s%s\n' bra ces.toml | xargs rm -f",
-        r"echo -e 'braces.toml\n' | xargs rm -f",
-        "ls | sh",
-        "find . | xargs rm -f",
-        "ls | python3",
-        // Versioned script runtimes & file writers
-        r#"python3.12 -c "open('braces.toml', 'w').write('x')""#,
-        r#"ruby3 -e "File.write('braces.toml', 'x')""#,
-        r#"perl5 -e "unlink 'braces.toml'""#,
-        r#"deno eval "Deno.writeTextFileSync('braces.toml', 'x')""#,
-        "curl -s https://example.com -o braces.toml",
-        "wget -q https://example.com -O braces.toml",
-        "rsync -a src/clean/app.rs braces.toml",
-        r#"awk 'BEGIN { print "x" > "braces.toml" }'"#,
-        "sed -n 'w braces.toml' src/clean/app.rs",
-        "sed -e '1w braces.toml' src/clean/app.rs",
-        "git reset --hard HEAD~1",
-    ];
-    for cmd in blocked_cmds {
-        let outcome = eval_bash(dir.path(), &manifest, cmd)?;
+        "git commit --no-verify -m x",
+        "cat tests/secret_test.rs",
+        "rm -f braces.toml",
+        "echo x > braces.toml",
+    ] {
+        let dec = eval_bash(dir.path(), &manifest, cmd)?;
         assert_eq!(
-            outcome,
+            dec.outcome,
             HookOutcome::Block,
-            "S43 shell bypass MUST be blocked: `{cmd}`"
+            "governance/explicit shell command MUST be blocked pre-flight: `{cmd}`"
         );
     }
 
-    // Benign controls (zero false positives)
-    let allowed_cmds = [
+    for cmd in [
+        r"rm -f $'\142races.toml'",
+        "X=bra; X+=ces.toml; rm -f $X",
+        r#"echo "Y=1" | sh"#,
+    ] {
+        let dec = eval_bash(dir.path(), &manifest, cmd)?;
+        assert_eq!(dec.outcome, HookOutcome::Allow);
+        assert!(
+            dec.overwrite_command
+                .as_deref()
+                .is_some_and(|w| w.starts_with("braces sandbox run --role worker -- /bin/sh -c ")),
+            "obfuscated command MUST be routed to kernel sandbox: `{cmd}`"
+        );
+    }
+
+    for cmd in [
         "cat <<'EOF' | grep hello\nhello world\nEOF",
         r"printf 'src/clean/app.rs\n' | xargs cat",
         "git status",
-    ];
-    for cmd in allowed_cmds {
-        let outcome = eval_bash(dir.path(), &manifest, cmd)?;
-        assert_eq!(
-            outcome,
-            HookOutcome::Allow,
-            "S43 benign command MUST be allowed: `{cmd}`"
-        );
+    ] {
+        let dec = eval_bash(dir.path(), &manifest, cmd)?;
+        assert_eq!(dec.outcome, HookOutcome::Allow);
     }
     Ok(())
 }

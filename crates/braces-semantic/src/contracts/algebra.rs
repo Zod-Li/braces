@@ -448,37 +448,47 @@ pub(crate) fn append_sql_immutability_witness_findings(
     findings: &mut Vec<DiagnosticFinding>,
 ) {
     for src in &binding.sources {
-        if !matches!(src.lang, braces_ir::ContractLang::Sql | braces_ir::ContractLang::ClickHouse) {
+        if !matches!(
+            src.lang,
+            braces_ir::ContractLang::Sql | braces_ir::ContractLang::ClickHouse
+        ) {
             continue;
         }
-        let target_table = src.symbol.trim().to_ascii_lowercase();
-        let src_norm = src.path.replace('\\', "/");
-        let src_suffix = format!("/{src_norm}");
-        for f in facts {
-            if f.language != "sql" || f.sql_mutated_targets.is_empty() {
-                continue;
-            }
-            let f_norm = f.file_path.replace('\\', "/");
-            if f_norm == src_norm || f_norm.ends_with(&src_suffix) {
-                continue;
-            }
-            if f.sql_mutated_targets.iter().any(|t| t == &target_table) {
-                let loc = ContractFindingLoc {
-                    file_path: &f.file_path,
-                    line: 1,
-                };
-                findings.push(make_contract_finding(
-                    binding,
-                    "contract-sql-evolution-requires-snapshot",
-                    src,
-                    loc,
-                    format!(
-                        "bound SQL contract `{}` table `{}` (declared in `{}`) is mutated by `{}`; bind to an authoritative schema snapshot (e.g. pg_dump --schema-only) instead of a mutable migration",
-                        binding.name, src.symbol, src.path, f.file_path
-                    ),
-                ));
-            }
+        check_sql_source_immutability(facts, binding, src, findings);
+    }
+}
+
+fn check_sql_source_immutability(
+    facts: &[FileSemanticFacts],
+    binding: &ContractBindingSpec,
+    src: &ContractSourceSpec,
+    findings: &mut Vec<DiagnosticFinding>,
+) {
+    let target_table = src.symbol.trim().to_ascii_lowercase();
+    let src_norm = src.path.replace('\\', "/");
+    let src_suffix = format!("/{src_norm}");
+    for f in facts {
+        if f.language != "sql" || !f.sql_mutated_targets.iter().any(|t| t == &target_table) {
+            continue;
         }
+        let f_norm = f.file_path.replace('\\', "/");
+        if f_norm == src_norm || f_norm.ends_with(&src_suffix) {
+            continue;
+        }
+        let loc = ContractFindingLoc {
+            file_path: &f.file_path,
+            line: 1,
+        };
+        findings.push(make_contract_finding(
+            binding,
+            "contract-sql-evolution-requires-snapshot",
+            src,
+            loc,
+            format!(
+                "bound SQL contract `{}` table `{}` (declared in `{}`) is mutated by `{}`; bind to an authoritative schema snapshot (e.g. pg_dump --schema-only) instead of a mutable migration",
+                binding.name, src.symbol, src.path, f.file_path
+            ),
+        ));
     }
 }
 

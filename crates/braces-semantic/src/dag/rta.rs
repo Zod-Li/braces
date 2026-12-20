@@ -44,22 +44,33 @@ impl<'a> RtaState<'a> {
             self.activate_file_imported_traits(file, graph);
         }
         if matches!(sym.kind, SymbolKind::Type | SymbolKind::TraitOrInterface) {
-            let pkg = graph.sym_norm_pkgs[id].as_str();
-            if self.live_types.insert((pkg, sym.name.as_str())) {
-                for mid in graph.implicit_runtime_method_ids(pkg, &sym.name) {
-                    self.mark_live(mid, graph);
-                }
-                if sym.is_in_seam || sym.kind == SymbolKind::TraitOrInterface {
-                    for mid in graph.public_method_ids(pkg, &sym.name) {
-                        self.mark_live(mid, graph);
-                    }
-                }
-            }
-            self.live_type_names.insert(sym.name.as_str());
+            self.activate_live_type(id, sym, graph);
         }
-        if sym.kind == SymbolKind::TraitOrInterface { self.live_traits.insert(sym.name.as_str()); }
         self.worklist.push_back(id);
         for owner_id in graph.enclosing_owner_type_ids(id) { self.mark_live(owner_id, graph); }
+    }
+
+    fn activate_live_type(
+        &mut self,
+        id: SymId,
+        sym: &'a braces_ir::SymbolDef,
+        graph: &'a SymbolGraph<'a>,
+    ) {
+        let pkg = graph.sym_norm_pkgs[id].as_str();
+        if self.live_types.insert((pkg, sym.name.as_str())) {
+            for mid in graph.implicit_runtime_method_ids(pkg, &sym.name) {
+                self.mark_live(mid, graph);
+            }
+            if sym.is_in_seam || sym.kind == SymbolKind::TraitOrInterface {
+                for mid in graph.public_method_ids(pkg, &sym.name) {
+                    self.mark_live(mid, graph);
+                }
+            }
+        }
+        self.live_type_names.insert(sym.name.as_str());
+        if sym.kind == SymbolKind::TraitOrInterface {
+            self.live_traits.insert(sym.name.as_str());
+        }
     }
 
     fn activate_file_imported_traits(&mut self, file: &'a FileSemanticFacts, graph: &'a SymbolGraph<'a>) {

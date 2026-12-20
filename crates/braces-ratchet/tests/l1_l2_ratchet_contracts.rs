@@ -131,6 +131,8 @@ fn ratchet_violation_propagates_diagnostic_description() -> TestResult {
             ),
             suppression_reason: None,
             description: Some(desc.to_owned()),
+            proof_class: None,
+            shape_metric: None,
         }],
         ..ScanReport::default()
     };

@@ -56,6 +56,8 @@ fn base_dag_cfg() -> DagConfig {
         entrypoints: vec!["crates/app/src/main.rs".to_owned()],
         enforce_entrypoint_reachability: false,
         library_roots: Vec::new(),
+        public_roots: Vec::new(),
+        packages: Vec::new(),
     }
 }
 

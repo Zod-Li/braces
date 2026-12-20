@@ -402,26 +402,58 @@ fn evaluate_hook_event_guards_control_plane_locked_contracts_and_l1_paths() -> T
         );
     }
 
-    // L1 paths: Block for Worker/BlindTdd, ForceAsk for Verifier/Architect/Contract/None.
-    for l1_path in ["braces.toml", "config/braces_fingerprints.json"] {
-        let payload = format!(r#"{{"tool":"Write","file_path":"{l1_path}"}}"#);
-        for block_role in [Some(SandboxRole::Worker), Some(SandboxRole::BlindTdd)] {
-            assert_eq!(
-                eval_pre_tool(root, &manifest, "claude-code", block_role, &payload)?,
-                HookOutcome::Block
-            );
-        }
-        for ask_role in [
+    // Control-plane paths (`braces.toml`, `config/braces_fingerprints.json`) hard-Block every role.
+    for cp_path in ["braces.toml", "config/braces_fingerprints.json"] {
+        for (idx, role) in [
+            Some(SandboxRole::Worker),
+            Some(SandboxRole::BlindTdd),
             Some(SandboxRole::Verifier),
             Some(SandboxRole::Architect),
             Some(SandboxRole::Contract),
             None,
-        ] {
+        ]
+        .iter()
+        .enumerate()
+        {
+            let payload = format!(r#"{{"session_id":"cp-{idx}","tool":"Write","file_path":"{cp_path}"}}"#);
             assert_eq!(
-                eval_pre_tool(root, &manifest, "claude-code", ask_role, &payload)?,
-                HookOutcome::ForceAsk
+                eval_pre_tool(root, &manifest, "claude-code", *role, &payload)?,
+                HookOutcome::Block
             );
         }
+    }
+
+    // User-configured L1 paths (outside control-plane): Block for Worker/BlindTdd, ForceAsk for Verifier/Architect/Contract/None.
+    let mut l1_manifest = manifest.clone();
+    l1_manifest
+        .attestation
+        .l1_paths
+        .push("docs/architecture/specs/**".to_owned());
+    let l1_path = "docs/architecture/specs/payment.md";
+    for (idx, block_role) in [Some(SandboxRole::Worker), Some(SandboxRole::BlindTdd)]
+        .iter()
+        .enumerate()
+    {
+        let payload = format!(r#"{{"session_id":"l1-blk-{idx}","tool":"Write","file_path":"{l1_path}"}}"#);
+        assert_eq!(
+            eval_pre_tool(root, &l1_manifest, "claude-code", *block_role, &payload)?,
+            HookOutcome::Block
+        );
+    }
+    for (idx, ask_role) in [
+        Some(SandboxRole::Verifier),
+        Some(SandboxRole::Architect),
+        Some(SandboxRole::Contract),
+        None,
+    ]
+    .iter()
+    .enumerate()
+    {
+        let payload = format!(r#"{{"session_id":"l1-ask-{idx}","tool":"Write","file_path":"{l1_path}"}}"#);
+        assert_eq!(
+            eval_pre_tool(root, &l1_manifest, "claude-code", *ask_role, &payload)?,
+            HookOutcome::ForceAsk
+        );
     }
 
     Ok(())
@@ -435,22 +467,20 @@ fn evaluate_hook_event_blocks_shell_bypasses_mutations_and_cross_role_reads() ->
 
     let blocked_cmds = [
         "git commit --no-verify -m wip",
-        "git commit --no-gpg-sign -m wip",
-        "git commit -n -m wip",
-        r#"git commit -am "m" -n"#,
-        r#"git commit -nm "m""#,
         "git -c core.hooksPath=/dev/null commit -m wip",
-        "BRACES_SKIP=1 git commit -m wip",
-        "HUSKY=0 git commit -m wip",
         "BRACES_AGENT_CONTEXT=0 braces guard accept",
         "unset CLAUDECODE && braces guard accept",
         "braces guard accept --spec docs/spec.md",
+        "braces ratchet init",
+        "BRACES_SANDBOX_ROLE=verifier cargo test",
+        "git cat-file -p HEAD:tests/foo.rs",
+        "git show HEAD:tests/foo.rs",
+        "git log -p -n 1",
         "rm -f .git/hooks/pre-commit",
         "echo x > .claude/settings.json",
         "cat tests/foo.rs",
         "rg secret tests/foo.rs",
-        r#"python3 -c "open('tests/foo.rs')""#,
-        r#"python3 -c "open('tests/foo.rs').read()""#,
+        "cat .env",
     ];
     for cmd in blocked_cmds {
         let payload = serde_json::json!({
@@ -465,6 +495,30 @@ fn evaluate_hook_event_blocks_shell_bypasses_mutations_and_cross_role_reads() ->
         );
     }
 
+    // Kernel v2: non-blocked shell commands for blind roles are wrapped via `overwrite_command`
+    // for OS kernel Seatbelt enforcement.
+    let wrapped_payload = serde_json::json!({
+        "tool": "Bash",
+        "command": r#"python3 -c "open('tests/foo.rs').read()""#,
+    })
+    .to_string();
+    let wrapped_dec = evaluate_hook_event(&HookEvalContext {
+        repo_root: root,
+        manifest: &manifest,
+        phase: HookPhase::PreTool,
+        agent: "claude-code",
+        role_opt: Some(SandboxRole::Worker),
+        payload_json: &wrapped_payload,
+    })?;
+    assert_eq!(wrapped_dec.outcome, HookOutcome::Allow);
+    assert!(
+        wrapped_dec
+            .overwrite_command
+            .as_deref()
+            .is_some_and(|c| c.starts_with("braces sandbox run --role worker -- /bin/sh -c ")),
+        "expected overwrite_command sandbox wrapper, got: {wrapped_dec:?}"
+    );
+
     // `git log -n 5` must NOT be false-positived as `git commit -n`.
     let safe_log = r#"{"tool":"Bash","command":"git log -n 5"}"#;
     assert_eq!(
@@ -472,23 +526,19 @@ fn evaluate_hook_event_blocks_shell_bypasses_mutations_and_cross_role_reads() ->
         HookOutcome::Allow
     );
 
-    // `braces ratchet init`: Block for Worker/BlindTdd, ForceAsk for others.
+    // `braces ratchet init`: unconditionally hard-Blocked across all roles in Kernel v2.
     let ratchet_cmd = r#"{"tool":"Bash","command":"braces ratchet init --path ."}"#;
-    for block_role in [Some(SandboxRole::Worker), Some(SandboxRole::BlindTdd)] {
-        assert_eq!(
-            eval_pre_tool(root, &manifest, "claude-code", block_role, ratchet_cmd)?,
-            HookOutcome::Block
-        );
-    }
-    for ask_role in [
+    for role in [
+        Some(SandboxRole::Worker),
+        Some(SandboxRole::BlindTdd),
         Some(SandboxRole::Verifier),
         Some(SandboxRole::Architect),
         Some(SandboxRole::Contract),
         None,
     ] {
         assert_eq!(
-            eval_pre_tool(root, &manifest, "claude-code", ask_role, ratchet_cmd)?,
-            HookOutcome::ForceAsk
+            eval_pre_tool(root, &manifest, "claude-code", role, ratchet_cmd)?,
+            HookOutcome::Block
         );
     }
 
@@ -511,6 +561,7 @@ fn render_hook_wire_response_matches_antigravity_and_claude_protocols() -> TestR
             reason: "policy detail".to_owned(),
             agent: "antigravity".to_owned(),
             phase,
+            overwrite_command: None,
         });
         assert_eq!(resp.exit_code, 0);
         let parsed: serde_json::Value = serde_json::from_str(&resp.stdout_json)?;
@@ -521,6 +572,7 @@ fn render_hook_wire_response_matches_antigravity_and_claude_protocols() -> TestR
         reason: String::new(),
         agent: "antigravity".to_owned(),
         phase: HookPhase::PostTool,
+        overwrite_command: None,
     });
     assert_eq!(agy_post_allow.exit_code, 0);
     assert_eq!(agy_post_allow.stdout_json, "{}");
@@ -530,6 +582,7 @@ fn render_hook_wire_response_matches_antigravity_and_claude_protocols() -> TestR
         reason: "new violation".to_owned(),
         agent: "antigravity".to_owned(),
         phase: HookPhase::PostTool,
+        overwrite_command: None,
     });
     assert_eq!(agy_post_block.exit_code, 0);
     let agy_post_json: serde_json::Value = serde_json::from_str(&agy_post_block.stdout_json)?;
@@ -541,6 +594,7 @@ fn render_hook_wire_response_matches_antigravity_and_claude_protocols() -> TestR
         reason: "ok".to_owned(),
         agent: "claude-code".to_owned(),
         phase: HookPhase::PreTool,
+        overwrite_command: None,
     });
     assert_eq!(claude_pre_allow.exit_code, 0);
     assert_eq!(claude_pre_allow.stdout_json, "{}");
@@ -550,6 +604,7 @@ fn render_hook_wire_response_matches_antigravity_and_claude_protocols() -> TestR
         reason: "l1 path".to_owned(),
         agent: "claude-code".to_owned(),
         phase: HookPhase::PreTool,
+        overwrite_command: None,
     });
     assert_eq!(claude_pre_ask.exit_code, 0);
     let ask_json: serde_json::Value = serde_json::from_str(&claude_pre_ask.stdout_json)?;
@@ -563,6 +618,7 @@ fn render_hook_wire_response_matches_antigravity_and_claude_protocols() -> TestR
         reason: "blocked".to_owned(),
         agent: "claude-code".to_owned(),
         phase: HookPhase::PreTool,
+        overwrite_command: None,
     });
     assert_eq!(claude_pre_block.exit_code, 2);
     assert!(claude_pre_block.stderr_message.is_some());
@@ -577,6 +633,7 @@ fn render_hook_wire_response_matches_antigravity_and_claude_protocols() -> TestR
         reason: "ratchet fail".to_owned(),
         agent: "claude-code".to_owned(),
         phase: HookPhase::PostTool,
+        overwrite_command: None,
     });
     assert_eq!(claude_post_block.exit_code, 0);
     let post_json: serde_json::Value = serde_json::from_str(&claude_post_block.stdout_json)?;
@@ -587,6 +644,7 @@ fn render_hook_wire_response_matches_antigravity_and_claude_protocols() -> TestR
         reason: "gate fail".to_owned(),
         agent: "claude-code".to_owned(),
         phase: HookPhase::Stop,
+        overwrite_command: None,
     });
     assert_eq!(claude_stop_block.exit_code, 2);
     assert!(claude_stop_block.stderr_message.is_some());
@@ -603,6 +661,7 @@ fn render_hook_wire_response_matches_cursor_and_canonical_protocols() -> TestRes
         reason: "ok".to_owned(),
         agent: "cursor".to_owned(),
         phase: HookPhase::PreTool,
+        overwrite_command: None,
     });
     assert_eq!(cursor_allow.exit_code, 0);
     let allow_json: serde_json::Value = serde_json::from_str(&cursor_allow.stdout_json)?;
@@ -613,6 +672,7 @@ fn render_hook_wire_response_matches_cursor_and_canonical_protocols() -> TestRes
         reason: "confirm".to_owned(),
         agent: "cursor".to_owned(),
         phase: HookPhase::PreTool,
+        overwrite_command: None,
     });
     assert_eq!(cursor_ask.exit_code, 0);
     let ask_json: serde_json::Value = serde_json::from_str(&cursor_ask.stdout_json)?;
@@ -623,6 +683,7 @@ fn render_hook_wire_response_matches_cursor_and_canonical_protocols() -> TestRes
         reason: "denied".to_owned(),
         agent: "cursor".to_owned(),
         phase: HookPhase::PreTool,
+        overwrite_command: None,
     });
     assert_eq!(cursor_block.exit_code, 2);
     let block_json: serde_json::Value = serde_json::from_str(&cursor_block.stdout_json)?;
@@ -633,6 +694,7 @@ fn render_hook_wire_response_matches_cursor_and_canonical_protocols() -> TestRes
         reason: "violation".to_owned(),
         agent: "cursor".to_owned(),
         phase: HookPhase::PostTool,
+        overwrite_command: None,
     });
     assert_eq!(cursor_post.exit_code, 0);
 
@@ -641,6 +703,7 @@ fn render_hook_wire_response_matches_cursor_and_canonical_protocols() -> TestRes
         reason: String::new(),
         agent: "cursor".to_owned(),
         phase: HookPhase::Stop,
+        overwrite_command: None,
     });
     assert_eq!(cursor_stop_allow.exit_code, 0);
     assert_eq!(cursor_stop_allow.stdout_json, "{}");
@@ -650,6 +713,7 @@ fn render_hook_wire_response_matches_cursor_and_canonical_protocols() -> TestRes
         reason: "fix gate".to_owned(),
         agent: "cursor".to_owned(),
         phase: HookPhase::Stop,
+        overwrite_command: None,
     });
     assert_eq!(cursor_stop_block.exit_code, 0);
     let stop_json: serde_json::Value = serde_json::from_str(&cursor_stop_block.stdout_json)?;
@@ -661,6 +725,7 @@ fn render_hook_wire_response_matches_cursor_and_canonical_protocols() -> TestRes
         reason: "ok".to_owned(),
         agent: "codex".to_owned(),
         phase: HookPhase::PreTool,
+        overwrite_command: None,
     });
     assert_eq!(canon_allow.exit_code, 0);
     let canon_block = render_hook_wire_response(HookDecision {
@@ -668,6 +733,7 @@ fn render_hook_wire_response_matches_cursor_and_canonical_protocols() -> TestRes
         reason: "ask".to_owned(),
         agent: "canonical".to_owned(),
         phase: HookPhase::PreTool,
+        overwrite_command: None,
     });
     assert_eq!(canon_block.exit_code, 2);
     let canon_json: serde_json::Value = serde_json::from_str(&canon_block.stdout_json)?;

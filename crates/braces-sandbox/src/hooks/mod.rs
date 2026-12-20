@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use braces_ir::{
-    BracesManifest, Ecosystem, ProfileKind, SandboxMode, SandboxRole, is_polyglot_test_path,
+    BracesManifest, FileClass, ProfileKind, SandboxMode, SandboxRole, classify_workspace_path,
 };
 use globset::GlobSet;
 use serde::{Deserialize, Serialize};
@@ -17,7 +17,7 @@ use serde_json::Value;
 use crate::SandboxError;
 use crate::seatbelt::role_label;
 use crate::session::{
-    SessionSeal, extract_session_id, load_or_init_session_seal, shell_single_quote,
+    LatchDelta, SessionSeal, extract_session_id, load_or_init_session_seal, shell_single_quote,
     update_session_latch,
 };
 use crate::witness::build_glob_set;
@@ -329,58 +329,80 @@ fn evaluate_coordinator_latch(
     parsed: &self::payload::ParsedHookPayload,
     effective_role: Option<SandboxRole>,
 ) -> Option<(HookOutcome, String)> {
-    if !ctx.manifest.project.profiles.contains(&ProfileKind::BlindTdd) {
-        return None;
-    }
-    if !matches!(effective_role, None | Some(SandboxRole::Verifier)) {
+    if !ctx.manifest.project.profiles.contains(&ProfileKind::BlindTdd)
+        || !matches!(effective_role, None | Some(SandboxRole::Verifier))
+    {
         return None;
     }
     let cwd = parsed.cwd_hint.as_deref().unwrap_or(ctx.repo_root);
-    let mut saw_test_read = false;
-    let mut saw_prod_write = false;
-    let mut saw_test_write = false;
+    let mut delta = LatchDelta::default();
+    let step_ctx = LatchStepCtx {
+        session_id,
+        seal,
+        kind: parsed.tool_kind,
+    };
     for raw in &parsed.target_paths {
         let norm = normalize_tool_target(ctx.repo_root, cwd, raw);
-        let is_test = is_polyglot_test_path(&norm);
-        let is_prod = !is_test && !matches!(Ecosystem::from_path(&norm), Ecosystem::Other | Ecosystem::Sql);
-        match (parsed.tool_kind, is_test, is_prod) {
-            (ToolKind::Read | ToolKind::Other, true, _) => {
-                if seal.wrote_prod {
-                    return Some((
-                        HookOutcome::Block,
-                        format!(
-                            "coordinator epistemic latch: session `{session_id}` already modified production code; spawn an isolated `blind-tdd` subagent instead of reading `{norm}`"
-                        ),
-                    ));
-                }
-                saw_test_read = true;
-            }
-            (ToolKind::Write, false, true) => {
-                if seal.read_tests || seal.wrote_tests {
-                    return Some((
-                        HookOutcome::Block,
-                        format!(
-                            "coordinator epistemic latch: session `{session_id}` already read/wrote tests; spawn a fresh `worker` subagent without test context to edit `{norm}`"
-                        ),
-                    ));
-                }
-                saw_prod_write = true;
-            }
-            (ToolKind::Write, true, _) => {
-                if seal.wrote_prod {
-                    return Some((
-                        HookOutcome::Block,
-                        format!(
-                            "coordinator epistemic latch: session `{session_id}` already modified production code; spawn an isolated `blind-tdd` subagent to edit `{norm}`"
-                        ),
-                    ));
-                }
-                saw_test_write = true;
-            }
-            _ => {}
+        let cls = classify_workspace_path(&norm);
+        if let Some(block) = check_latch_transition(&step_ctx, cls, &norm, &mut delta) {
+            return Some(block);
         }
     }
-    update_session_latch(ctx.repo_root, session_id, saw_test_read, saw_prod_write, saw_test_write);
+    update_session_latch(ctx.repo_root, session_id, delta);
+    None
+}
+
+struct LatchStepCtx<'a> {
+    session_id: &'a str,
+    seal: &'a SessionSeal,
+    kind: ToolKind,
+}
+
+fn check_latch_transition(
+    step: &LatchStepCtx<'_>,
+    cls: FileClass,
+    norm: &str,
+    delta: &mut LatchDelta,
+) -> Option<(HookOutcome, String)> {
+    match (step.kind, cls) {
+        (ToolKind::Read | ToolKind::Other, FileClass::TestSource) => {
+            if step.seal.wrote_prod {
+                return Some((
+                    HookOutcome::Block,
+                    format!(
+                        "coordinator epistemic latch: session `{}` already modified production code; spawn an isolated `blind-tdd` subagent instead of reading `{norm}`",
+                        step.session_id
+                    ),
+                ));
+            }
+            delta.read_tests = true;
+        }
+        (ToolKind::Write, FileClass::ProdSource) => {
+            if step.seal.read_tests || step.seal.wrote_tests {
+                return Some((
+                    HookOutcome::Block,
+                    format!(
+                        "coordinator epistemic latch: session `{}` already read/wrote tests; spawn a fresh `worker` subagent without test context to edit `{norm}`",
+                        step.session_id
+                    ),
+                ));
+            }
+            delta.wrote_prod = true;
+        }
+        (ToolKind::Write, FileClass::TestSource) => {
+            if step.seal.wrote_prod {
+                return Some((
+                    HookOutcome::Block,
+                    format!(
+                        "coordinator epistemic latch: session `{}` already modified production code; spawn an isolated `blind-tdd` subagent to edit `{norm}`",
+                        step.session_id
+                    ),
+                ));
+            }
+            delta.wrote_tests = true;
+        }
+        _ => {}
+    }
     None
 }
 

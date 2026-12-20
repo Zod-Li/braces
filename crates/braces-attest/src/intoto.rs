@@ -1,9 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::path::Path;
 
-use braces_ir::AttestationConfig;
 use serde::{Deserialize, Serialize};
 
 use crate::AttestError;
@@ -44,42 +42,6 @@ pub struct InTotoStatement {
 #[must_use]
 pub fn compute_diff_sha256(diff_bytes: &[u8]) -> String {
     sha256_bytes(diff_bytes)
-}
-
-/// Emits an In-Toto v1.0 attestation bundle JSON file under `cfg.store_dir`.
-pub fn sign_attestation(
-    repo_root: &Path,
-    cfg: &AttestationConfig,
-    mut predicate: BracesAttestationPredicate,
-) -> Result<(InTotoStatement, PathBuf), AttestError> {
-    if predicate.created_unix_secs == 0 {
-        predicate.created_unix_secs = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-    }
-    let mut digest = BTreeMap::new();
-    digest.insert("sha256".to_string(), predicate.diff_sha256.clone());
-
-    let stmt = InTotoStatement {
-        statement_type: "https://in-toto.io/Statement/v1".to_string(),
-        subject: vec![InTotoSubject {
-            name: "git-diff".to_string(),
-            digest,
-        }],
-        predicate_type: "https://braces.dev/attestation/v1".to_string(),
-        predicate: predicate.clone(),
-    };
-
-    let store_dir = if Path::new(&cfg.store_dir).is_absolute() {
-        PathBuf::from(&cfg.store_dir)
-    } else {
-        repo_root.join(&cfg.store_dir)
-    };
-    fs::create_dir_all(&store_dir)?;
-    let prefix_len = predicate.diff_sha256.len().min(16);
-    let out_path = store_dir.join(format!("{}.intoto.json", &predicate.diff_sha256[..prefix_len]));
-    fs::write(&out_path, format!("{}\n", serde_json::to_string_pretty(&stmt)?))?;
-    Ok((stmt, out_path))
 }
 
 /// Verifies an In-Toto v1.0 bundle against `expected_diff_sha256` and structural validity.

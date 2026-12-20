@@ -252,11 +252,29 @@ fn cli_hook_pre_tool_resolves_root_from_subdir_and_emits_host_wire_formats() -> 
         Some("deny")
     );
 
-    // Claude Code: L1 path for Verifier -> ForceAsk (exit 0 + permissionDecision == "ask").
-    let claude_ask = run_braces_in_dir(
+    // Claude Code: control-plane (`braces.toml`) is unconditionally hard-Blocked even for Verifier.
+    let claude_cp_block = run_braces_in_dir(
         &tmp.path,
         &["hook", "pre-tool", "--agent", "claude-code", "--role", "verifier"],
         Some(r#"{"tool_name":"Edit","tool_input":{"file_path":"braces.toml"}}"#),
+    )?;
+    assert_eq!(claude_cp_block.status.code(), Some(2));
+    let cp_json: serde_json::Value = serde_json::from_slice(&claude_cp_block.stdout)?;
+    assert_eq!(
+        cp_json
+            .pointer("/hookSpecificOutput/permissionDecision")
+            .and_then(serde_json::Value::as_str),
+        Some("deny")
+    );
+
+    // Claude Code: user-configured L1 path (outside control-plane) -> ForceAsk for Verifier.
+    let mut manifest_txt = std::fs::read_to_string(tmp.path.join("braces.toml"))?;
+    manifest_txt.push_str("\n[attestation]\nl1_paths = [\"docs/specs/**\"]\n");
+    std::fs::write(tmp.path.join("braces.toml"), manifest_txt)?;
+    let claude_ask = run_braces_in_dir(
+        &tmp.path,
+        &["hook", "pre-tool", "--agent", "claude-code", "--role", "verifier"],
+        Some(r#"{"tool_name":"Edit","tool_input":{"file_path":"docs/specs/design.md"}}"#),
     )?;
     assert_eq!(claude_ask.status.code(), Some(0));
     let ask_json: serde_json::Value = serde_json::from_slice(&claude_ask.stdout)?;

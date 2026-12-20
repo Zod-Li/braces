@@ -43,15 +43,6 @@ pub struct SandboxRunReport {
     pub protected_paths_verified: bool,
 }
 
-/// Compiles a compact `O(patterns)` 4-Stage SBPL profile for `repo_root` and `policy` (zero disk walk).
-pub fn compile_seatbelt_profile(
-    repo_root: &Path,
-    policy: &RoleSandboxPolicy,
-) -> Result<String, SandboxError> {
-    let manifest = BracesManifest::default().resolved();
-    compile_4stage_sbpl(repo_root, policy, &manifest)
-}
-
 /// Compiles the full manifest-aware 4-Stage Monotone SBPL profile (`Secrets` + `ControlPlane` + `.git/objects` Final Override).
 pub fn compile_seatbelt_profile_for_manifest(
     repo_root: &Path,
@@ -140,50 +131,62 @@ fn emit_stage4_final_overrides(
     policy: &RoleSandboxPolicy,
     manifest: &BracesManifest,
 ) {
-    // 4a. Unconditional Secret protection (`.env*`, `*.pem`, `*.key`, `.git/config`).
     for pat in &manifest.sandbox.secrets {
         lines.push(glob_to_sbpl_rule("deny file-read-data", real_root, root_str, pat));
     }
-    let (git_dir_opt, common_dir_opt) = resolve_git_dirs(real_root);
-    for gdir in [git_dir_opt.as_ref(), common_dir_opt.as_ref()].into_iter().flatten() {
+    let git_dirs = collect_unique_git_dirs(real_root);
+    for gdir in &git_dirs {
         lines.push(format!(
             "(deny file-read-data (literal \"{}\"))",
             escape_sbpl_path(&gdir.join("config"))
         ));
     }
-
-    // 4b. Blind roles: block `.git/objects`, `index`, `logs` while exposing pure 40-byte SHA refs.
     if !policy.deny_read.is_empty() {
-        for gdir in [git_dir_opt.as_ref(), common_dir_opt.as_ref()].into_iter().flatten() {
+        emit_stage4_blind_git_rules(lines, &git_dirs);
+    }
+    emit_stage4_control_plane_rules(lines, real_root, root_str, manifest, &git_dirs);
+}
+
+fn collect_unique_git_dirs(real_root: &Path) -> BTreeSet<PathBuf> {
+    let (git_dir_opt, common_dir_opt) = resolve_git_dirs(real_root);
+    [git_dir_opt, common_dir_opt].into_iter().flatten().collect()
+}
+
+fn emit_stage4_blind_git_rules(lines: &mut Vec<String>, git_dirs: &BTreeSet<PathBuf>) {
+    for gdir in git_dirs {
+        for sub in ["objects", "logs"] {
             lines.push(format!(
                 "(deny file-read-data (subpath \"{}\"))",
-                escape_sbpl_path(&gdir.join("objects"))
-            ));
-            lines.push(format!(
-                "(deny file-read-data (subpath \"{}\"))",
-                escape_sbpl_path(&gdir.join("logs"))
-            ));
-            lines.push(format!(
-                "(deny file-read-data (literal \"{}\"))",
-                escape_sbpl_path(&gdir.join("index"))
-            ));
-            lines.push(format!(
-                "(allow file-read-data (literal \"{}\"))",
-                escape_sbpl_path(&gdir.join("HEAD"))
-            ));
-            lines.push(format!(
-                "(allow file-read-data (subpath \"{}\"))",
-                escape_sbpl_path(&gdir.join("refs"))
-            ));
-            lines.push(format!(
-                "(allow file-read-data (literal \"{}\"))",
-                escape_sbpl_path(&gdir.join("packed-refs"))
+                escape_sbpl_path(&gdir.join(sub))
             ));
         }
-        lines.push("(allow file-read-data (vnode-type DIRECTORY))".to_string());
+        lines.push(format!(
+            "(deny file-read-data (literal \"{}\"))",
+            escape_sbpl_path(&gdir.join("index"))
+        ));
+        lines.push(format!(
+            "(allow file-read-data (literal \"{}\"))",
+            escape_sbpl_path(&gdir.join("HEAD"))
+        ));
+        lines.push(format!(
+            "(allow file-read-data (subpath \"{}\"))",
+            escape_sbpl_path(&gdir.join("refs"))
+        ));
+        lines.push(format!(
+            "(allow file-read-data (literal \"{}\"))",
+            escape_sbpl_path(&gdir.join("packed-refs"))
+        ));
     }
+    lines.push("(allow file-read-data (vnode-type DIRECTORY))".to_string());
+}
 
-    // 4c. Unconditional ControlPlane + L1 write freeze at final override position.
+fn emit_stage4_control_plane_rules(
+    lines: &mut Vec<String>,
+    real_root: &Path,
+    root_str: &str,
+    manifest: &BracesManifest,
+    git_dirs: &BTreeSet<PathBuf>,
+) {
     let mut cp_rules = BTreeSet::new();
     for pat in manifest
         .sandbox
@@ -194,15 +197,13 @@ fn emit_stage4_final_overrides(
         cp_rules.insert(glob_to_sbpl_rule("deny file-write*", real_root, root_str, pat));
     }
     lines.extend(cp_rules);
-    for gdir in [git_dir_opt.as_ref(), common_dir_opt.as_ref()].into_iter().flatten() {
-        lines.push(format!(
-            "(deny file-write* (subpath \"{}\"))",
-            escape_sbpl_path(&gdir.join("braces"))
-        ));
-        lines.push(format!(
-            "(deny file-write* (subpath \"{}\"))",
-            escape_sbpl_path(&gdir.join("hooks"))
-        ));
+    for gdir in git_dirs {
+        for sub in ["braces", "hooks"] {
+            lines.push(format!(
+                "(deny file-write* (subpath \"{}\"))",
+                escape_sbpl_path(&gdir.join(sub))
+            ));
+        }
     }
 }
 
@@ -409,29 +410,28 @@ fn read_head_sha(repo_root: &Path) -> Option<String> {
     let git_dir = git_dir_opt?;
     let head = fs::read_to_string(git_dir.join("HEAD")).ok()?;
     let trimmed = head.trim();
-    if let Some(ref_name) = trimmed.strip_prefix("ref:") {
-        let ref_rel = ref_name.trim();
-        for base in [Some(&git_dir), common_dir_opt.as_ref()].into_iter().flatten() {
-            if let Ok(sha) = fs::read_to_string(base.join(ref_rel)) {
-                let s = sha.trim();
-                if !s.is_empty() {
-                    return Some(s.to_string());
-                }
-            }
-            if let Ok(packed) = fs::read_to_string(base.join("packed-refs")) {
-                for line in packed.lines() {
-                    if let Some((sha, name)) = line.split_once(' ')
-                        && name.trim() == ref_rel
-                        && !sha.starts_with('#')
-                    {
-                        return Some(sha.trim().to_string());
-                    }
-                }
-            }
+    let Some(ref_name) = trimmed.strip_prefix("ref:") else {
+        return (!trimmed.is_empty()).then(|| trimmed.to_string());
+    };
+    let ref_rel = ref_name.trim();
+    [Some(&git_dir), common_dir_opt.as_ref()]
+        .into_iter()
+        .flatten()
+        .find_map(|base| resolve_ref_in_git_dir(base, ref_rel))
+}
+
+fn resolve_ref_in_git_dir(base: &Path, ref_rel: &str) -> Option<String> {
+    if let Ok(sha) = fs::read_to_string(base.join(ref_rel)) {
+        let s = sha.trim();
+        if !s.is_empty() {
+            return Some(s.to_string());
         }
-        return None;
     }
-    (!trimmed.is_empty()).then(|| trimmed.to_string())
+    let packed = fs::read_to_string(base.join("packed-refs")).ok()?;
+    packed.lines().find_map(|line| {
+        let (sha, name) = line.split_once(' ')?;
+        (name.trim() == ref_rel && !sha.starts_with('#')).then(|| sha.trim().to_string())
+    })
 }
 
 fn glob_to_sbpl_rule(op: &str, real_root: &Path, escaped_root: &str, pattern: &str) -> String {
@@ -458,24 +458,35 @@ fn glob_pattern_to_posix_ere(glob: &str) -> String {
     let mut out = String::with_capacity(glob.len() * 2);
     let mut i = 0;
     while i < chars.len() {
-        if i + 2 < chars.len() && chars[i] == '*' && chars[i + 1] == '*' && chars[i + 2] == '/' {
-            out.push_str("(.*/)?");
-            i += 3;
-        } else if i + 1 < chars.len() && chars[i] == '*' && chars[i + 1] == '*' {
-            out.push_str(".*");
-            i += 2;
-        } else if chars[i] == '*' {
-            out.push_str("[^/]*");
-            i += 1;
-        } else if chars[i] == '?' {
-            out.push_str("[^/]");
-            i += 1;
-        } else {
-            push_escaped_ere_char(&mut out, chars[i]);
-            i += 1;
-        }
+        i += emit_ere_token(&chars[i..], &mut out);
     }
     out
+}
+
+fn emit_ere_token(slice: &[char], out: &mut String) -> usize {
+    match slice {
+        ['*', '*', '/', ..] => {
+            out.push_str("(.*/)?");
+            3
+        }
+        ['*', '*', ..] => {
+            out.push_str(".*");
+            2
+        }
+        ['*', ..] => {
+            out.push_str("[^/]*");
+            1
+        }
+        ['?', ..] => {
+            out.push_str("[^/]");
+            1
+        }
+        [ch, ..] => {
+            push_escaped_ere_char(out, *ch);
+            1
+        }
+        [] => 0,
+    }
 }
 
 fn escape_regex_literal(raw: &str) -> String {

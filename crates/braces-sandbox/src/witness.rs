@@ -60,14 +60,6 @@ impl MerkleWitness {
         Ok(Self { root_blake3, files })
     }
 
-    /// Captures a `< 5ms` scoped `BLAKE3` witness covering ONLY `protected_patterns` (never full-repo double-scan).
-    pub fn capture_protected(
-        repo_root: &Path,
-        protected_patterns: &[String],
-    ) -> Result<Self, SandboxError> {
-        Self::capture_protected_with_ignores(repo_root, protected_patterns, &[])
-    }
-
     /// Captures a scoped `BLAKE3` witness for `protected_patterns`, pruning `ignores` during wildcard scans.
     pub fn capture_protected_with_ignores(
         repo_root: &Path,

@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use braces_db::ContentCache;
+use braces_db::{CacheTelemetry, SlotCache};
 use braces_ir::{CachedFileUnit, FileEntropyReport, FileSemanticFacts, FileSigSummary};
 use proptest::prelude::*;
 use proptest::test_runner::{Config as ProptestConfig, RngAlgorithm, RngSeed};
@@ -161,8 +161,9 @@ fn mask_to_active_set(paths: &[String], mask: u16) -> BTreeSet<String> {
 fn exec_sig_op(
     op: &CacheOp,
     paths: &[String],
-    cache: &ContentCache,
+    cache: &SlotCache,
     oracle: &mut CacheOracle,
+    tel: &mut CacheTelemetry,
 ) -> Result<(), TestCaseError> {
     match op {
         CacheOp::PutSig {
@@ -173,9 +174,7 @@ fn exec_sig_op(
             let path = &paths[path_idx % paths.len()];
             let key = make_key("sig", *key_id);
             let summary = make_sig(path, *rev);
-            cache
-                .put_sig_slots(&[(path.clone(), key.clone(), summary.clone())])
-                .map_err(|e| TestCaseError::fail(e.to_string()))?;
+            cache.try_put_sig_slots(&[(path.clone(), key.clone(), summary.clone())], tel);
             oracle.sigs.insert(path.clone(), (key, summary));
         }
         CacheOp::GetSig {
@@ -192,9 +191,7 @@ fn exec_sig_op(
             } else {
                 make_key("sig-miss", *key_id)
             };
-            let actual = cache
-                .get_sig_slots(&[(path.clone(), query_key.clone())])
-                .map_err(|e| TestCaseError::fail(e.to_string()))?;
+            let actual = cache.get_sig_slots(&[(path.clone(), query_key.clone())]);
             let expected: BTreeMap<String, FileSigSummary> = oracle
                 .sigs
                 .get(path)
@@ -212,8 +209,9 @@ fn exec_sig_op(
 fn exec_unit_op(
     op: &CacheOp,
     paths: &[String],
-    cache: &ContentCache,
+    cache: &SlotCache,
     oracle: &mut CacheOracle,
+    tel: &mut CacheTelemetry,
 ) -> Result<(), TestCaseError> {
     match op {
         CacheOp::PutUnit {
@@ -224,9 +222,7 @@ fn exec_unit_op(
             let path = &paths[path_idx % paths.len()];
             let key = make_key("unit", *key_id);
             let unit = make_unit(path, *loc);
-            cache
-                .put_unit_slots(&[(path.clone(), key.clone(), unit.clone())])
-                .map_err(|e| TestCaseError::fail(e.to_string()))?;
+            cache.try_put_unit_slots(&[(path.clone(), key.clone(), unit.clone())], tel);
             oracle.units.insert(path.clone(), (key, unit));
         }
         CacheOp::GetUnit {
@@ -243,9 +239,7 @@ fn exec_unit_op(
             } else {
                 make_key("unit-miss", *key_id)
             };
-            let actual = cache
-                .get_unit_slots(&[(path.clone(), query_key.clone())])
-                .map_err(|e| TestCaseError::fail(e.to_string()))?;
+            let actual = cache.get_unit_slots(&[(path.clone(), query_key.clone())]);
             let expected: BTreeMap<String, CachedFileUnit> = oracle
                 .units
                 .get(path)
@@ -263,38 +257,31 @@ fn exec_unit_op(
 fn exec_prune_or_toolchain_op(
     op: &CacheOp,
     paths: &[String],
-    cache: &ContentCache,
+    cache: &SlotCache,
     oracle: &mut CacheOracle,
+    tel: &mut CacheTelemetry,
 ) -> Result<(), TestCaseError> {
     match op {
         CacheOp::Prune { active_mask } => {
             let active = mask_to_active_set(paths, *active_mask);
-            let removed = cache
-                .prune_stale_paths(&active)
-                .map_err(|e| TestCaseError::fail(e.to_string()))?;
+            let removed = cache.try_prune_stale_paths(&active, tel);
             let expected_removed = oracle.prune_expected(&active);
             prop_assert_eq!(removed, expected_removed);
 
-            let stats = cache
-                .stats()
-                .map_err(|e| TestCaseError::fail(e.to_string()))?;
+            let stats = cache.stats();
             prop_assert_eq!(stats.entries, oracle.total_slot_entries());
             let active_bound = u64::try_from(active.len()).unwrap_or(u64::MAX);
             prop_assert!(stats.entries <= active_bound.saturating_mul(2));
         }
         CacheOp::PruneNoStale => {
             let active = oracle.active_union();
-            let removed = cache
-                .prune_stale_paths(&active)
-                .map_err(|e| TestCaseError::fail(e.to_string()))?;
+            let removed = cache.try_prune_stale_paths(&active, tel);
             prop_assert_eq!(removed, 0);
         }
         CacheOp::RecordToolchainPass { cmd_idx, key_id } => {
             let cmd = format!("tc_cmd_{cmd_idx}");
             let merkle = make_key("tc", *key_id);
-            cache
-                .record_toolchain_pass(&cmd, &merkle)
-                .map_err(|e| TestCaseError::fail(e.to_string()))?;
+            cache.try_record_toolchain_pass(&cmd, &merkle, tel);
             oracle.toolchain.insert(cmd, merkle);
         }
         CacheOp::CheckToolchainPass {
@@ -312,9 +299,7 @@ fn exec_prune_or_toolchain_op(
             } else {
                 make_key("tc-miss", *key_id)
             };
-            let actual = cache
-                .check_toolchain_pass(&cmd, &query_key)
-                .map_err(|e| TestCaseError::fail(e.to_string()))?;
+            let actual = cache.check_toolchain_pass(&cmd, &query_key);
             let expected = oracle.toolchain.get(&cmd).is_some_and(|k| k == &query_key);
             prop_assert_eq!(actual, expected);
         }
@@ -326,21 +311,22 @@ fn exec_prune_or_toolchain_op(
 fn execute_op(
     op: &CacheOp,
     paths: &[String],
-    cache: &ContentCache,
+    cache: &SlotCache,
     oracle: &mut CacheOracle,
+    tel: &mut CacheTelemetry,
 ) -> Result<(), TestCaseError> {
     match op {
         CacheOp::PutSig { .. } | CacheOp::GetSig { .. } => {
-            exec_sig_op(op, paths, cache, oracle)
+            exec_sig_op(op, paths, cache, oracle, tel)
         }
         CacheOp::PutUnit { .. } | CacheOp::GetUnit { .. } => {
-            exec_unit_op(op, paths, cache, oracle)
+            exec_unit_op(op, paths, cache, oracle, tel)
         }
         CacheOp::Prune { .. }
         | CacheOp::PruneNoStale
         | CacheOp::RecordToolchainPass { .. }
         | CacheOp::CheckToolchainPass { .. } => {
-            exec_prune_or_toolchain_op(op, paths, cache, oracle)
+            exec_prune_or_toolchain_op(op, paths, cache, oracle, tel)
         }
         CacheOp::Reopen => Ok(()),
     }
@@ -350,7 +336,7 @@ proptest! {
     #![proptest_config(det_cfg(28, 0xB003_0003_0003_0001))]
 
     #[test]
-    fn pbt_03_cache_state_machine_matches_oracle_and_lazy_rw_upgrade(
+    fn pbt_03_cache_state_machine_matches_oracle_and_ephemeral_rw_upgrade(
         pool_len in 1usize..=10,
         ops in prop::collection::vec(cache_op_strategy(), 12..=32),
     ) {
@@ -361,44 +347,37 @@ proptest! {
             .map(|i| format!("src/mod_{i}.rs"))
             .collect();
 
-        let mut cache = ContentCache::open(tmp.path(), Some(&cache_dir_str))
-            .map_err(|e| TestCaseError::fail(e.to_string()))?;
+        let mut cache = SlotCache::open_lossy(tmp.path(), Some(&cache_dir_str));
         let mut oracle = CacheOracle::default();
+        let mut tel = CacheTelemetry::default();
 
         for op in &ops {
             if matches!(op, CacheOp::Reopen) {
                 drop(cache);
-                cache = ContentCache::open(tmp.path(), Some(&cache_dir_str))
-                    .map_err(|e| TestCaseError::fail(e.to_string()))?;
+                cache = SlotCache::open_lossy(tmp.path(), Some(&cache_dir_str));
                 continue;
             }
-            execute_op(op, &paths, &cache, &mut oracle)?;
+            execute_op(op, &paths, &cache, &mut oracle, &mut tel)?;
         }
 
-        // Explicit ReadOnly open -> read-only query -> zero-stale prune -> lazy RW upgrade.
+        // Reopen in shared ReadOnly mode -> query -> zero-stale prune -> ephemeral RW write.
         drop(cache);
-        let ro_cache = ContentCache::open(tmp.path(), Some(&cache_dir_str))
-            .map_err(|e| TestCaseError::fail(e.to_string()))?;
-        let stats = ro_cache
-            .stats()
-            .map_err(|e| TestCaseError::fail(e.to_string()))?;
+        let ro_cache = SlotCache::open_lossy(tmp.path(), Some(&cache_dir_str));
+        let stats = ro_cache.stats();
         prop_assert_eq!(stats.entries, oracle.total_slot_entries());
 
         let active_all = oracle.active_union();
-        let zero_removed = ro_cache
-            .prune_stale_paths(&active_all)
-            .map_err(|e| TestCaseError::fail(e.to_string()))?;
+        let zero_removed = ro_cache.try_prune_stale_paths(&active_all, &mut tel);
         prop_assert_eq!(zero_removed, 0);
 
         let upgrade_path = paths[0].clone();
         let upgrade_key = "sig:lazy-upgrade-v3".to_string();
         let upgrade_sig = make_sig(&upgrade_path, 9999);
-        ro_cache
-            .put_sig_slots(&[(upgrade_path.clone(), upgrade_key.clone(), upgrade_sig.clone())])
-            .map_err(|e| TestCaseError::fail(e.to_string()))?;
-        let fetched = ro_cache
-            .get_sig_slots(&[(upgrade_path.clone(), upgrade_key)])
-            .map_err(|e| TestCaseError::fail(e.to_string()))?;
+        ro_cache.try_put_sig_slots(
+            &[(upgrade_path.clone(), upgrade_key.clone(), upgrade_sig.clone())],
+            &mut tel,
+        );
+        let fetched = ro_cache.get_sig_slots(&[(upgrade_path.clone(), upgrade_key)]);
         prop_assert_eq!(fetched.get(&upgrade_path), Some(&upgrade_sig));
     }
 }
@@ -419,31 +398,25 @@ proptest! {
             .map(|i| format!("crates/m/src/f_{i}.rs"))
             .collect();
 
-        let cache = ContentCache::open(tmp.path(), Some(&cache_dir_str))
-            .map_err(|e| TestCaseError::fail(e.to_string()))?;
+        let cache = SlotCache::open_lossy(tmp.path(), Some(&cache_dir_str));
         let mut oracle = BTreeMap::new();
+        let mut tel = CacheTelemetry::default();
 
         for (idx, key_id, rev) in &writes {
             let path = &paths[idx % paths.len()];
             let key = make_key("sig", *key_id);
             let sig = make_sig(path, *rev);
-            cache
-                .put_sig_slots(&[(path.clone(), key.clone(), sig.clone())])
-                .map_err(|e| TestCaseError::fail(e.to_string()))?;
+            cache.try_put_sig_slots(&[(path.clone(), key.clone(), sig.clone())], &mut tel);
             oracle.insert(path.clone(), (key, sig));
         }
 
         let active = mask_to_active_set(&paths, active_mask);
-        let removed = cache
-            .prune_stale_paths(&active)
-            .map_err(|e| TestCaseError::fail(e.to_string()))?;
+        let removed = cache.try_prune_stale_paths(&active, &mut tel);
         let expected_removed = oracle.keys().filter(|k| !active.contains(*k)).count();
         prop_assert_eq!(removed, expected_removed);
 
         oracle.retain(|k, _| active.contains(k));
-        let stats = cache
-            .stats()
-            .map_err(|e| TestCaseError::fail(e.to_string()))?;
+        let stats = cache.stats();
         let active_len = u64::try_from(active.len()).unwrap_or(u64::MAX);
         let oracle_len = u64::try_from(oracle.len()).unwrap_or(u64::MAX);
         prop_assert_eq!(stats.entries, oracle_len);

@@ -41,8 +41,13 @@ impl PackageModuleTree {
                 continue;
             }
             let info = packages.entry(pkg.clone()).or_default();
-            let jvm_root = jvm_roots.get(&pkg).map(Vec::as_slice);
-            register_file_in_pkg(f, &pkg, seam_names, jvm_root, public_root_globs, info);
+            let reg_ctx = PkgFileRegisterCtx {
+                norm_package: &pkg,
+                seams: seam_names,
+                jvm_root: jvm_roots.get(&pkg).map(Vec::as_slice),
+                public_root_globs,
+            };
+            register_file_in_pkg(f, &reg_ctx, info);
         }
         Self {
             packages,
@@ -192,35 +197,53 @@ fn lcp_jvm_dirs(dirs: &[Vec<String>], seam_names: &BTreeSet<&str>) -> Option<Vec
     (!prefix.is_empty()).then_some(prefix)
 }
 
+struct PkgFileRegisterCtx<'a> {
+    norm_package: &'a str,
+    seams: &'a BTreeSet<&'a str>,
+    jvm_root: Option<&'a [String]>,
+    public_root_globs: &'a GlobSet,
+}
+
 fn register_file_in_pkg(
     f: &FileSemanticFacts,
-    norm_package: &str,
-    seams: &BTreeSet<&str>,
-    jvm_root: Option<&[String]>,
-    public_root_globs: &GlobSet,
+    ctx: &PkgFileRegisterCtx<'_>,
     info: &mut PackageModuleInfo,
 ) {
-    let rel_segs = relative_segments_inside_pkg(&f.file_path, norm_package, &f.language, jvm_root);
+    let rel_segs =
+        relative_segments_inside_pkg(&f.file_path, ctx.norm_package, &f.language, ctx.jvm_root);
     if rel_segs.is_empty() {
         return;
     }
-    if public_root_globs.is_match(&f.file_path) && !has_explicit_private_segment(&rel_segs, seams) {
+    if ctx.public_root_globs.is_match(&f.file_path)
+        && !has_explicit_private_segment(&rel_segs, ctx.seams)
+    {
         record_public_seam_prefix(&rel_segs, info);
     }
-    let is_dir_scoped_lang = matches!(f.language.as_str(), "java" | "kotlin" | "go");
     if rel_segs.len() == 1 {
-        let stem = strip_code_ext(&rel_segs[0]);
-        if ROOT_BARREL_STEMS.contains(&stem) {
-            info.has_root_barrel = true;
-            for sym in f.symbols.iter().filter(|s| s.is_public && s.name != "*") {
-                info.root_barrel_exports.insert(sym.name.clone());
-            }
-        } else if !is_dir_scoped_lang && stem != "main" && !stem.is_empty() {
-            record_submod(stem, seams, info);
+        register_root_level_file(f, &rel_segs[0], ctx.seams, info);
+        return;
+    }
+    record_submod(&rel_segs[0], ctx.seams, info);
+}
+
+fn register_root_level_file(
+    f: &FileSemanticFacts,
+    file_seg: &str,
+    seams: &BTreeSet<&str>,
+    info: &mut PackageModuleInfo,
+) {
+    let stem = strip_code_ext(file_seg);
+    if ROOT_BARREL_STEMS.contains(&stem) {
+        info.has_root_barrel = true;
+        for sym in f.symbols.iter().filter(|s| s.is_public && s.name != "*") {
+            info.root_barrel_exports.insert(sym.name.clone());
         }
         return;
     }
-    record_submod(&rel_segs[0], seams, info);
+    let is_dir_scoped_lang = matches!(f.language.as_str(), "java" | "kotlin" | "go");
+    if !is_dir_scoped_lang && stem != "main" && !stem.is_empty() {
+        record_submod(stem, seams, info);
+    }
 }
 
 fn record_public_seam_prefix(rel_segs: &[String], info: &mut PackageModuleInfo) {

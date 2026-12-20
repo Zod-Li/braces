@@ -2,10 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use braces_db::{ContentCache, SmartCache};
-use braces_ir::{
-    CachedFileUnit, DaemonConfig, FileSemanticFacts, FileSigSummary,
-};
+use braces_db::{CacheTelemetry, SlotCache};
+use braces_ir::{CachedFileUnit, FileSemanticFacts, FileSigSummary};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -68,15 +66,19 @@ fn slot_cache_bounds_entries_to_o_n_files_across_repeated_edits_and_prunes_stale
     let tmp = TempDir::new("slot-bound")?;
     let cache_dir = tmp.path.join("cache");
     let cache_str = cache_dir.to_str().ok_or("non-utf8 cache dir")?;
-    let cache = ContentCache::open(&tmp.path, Some(cache_str))?;
+    let cache = SlotCache::open_lossy(&tmp.path, Some(cache_str));
+    let mut tel = CacheTelemetry::default();
 
     let files = ["src/a.rs", "src/b.rs", "src/c.rs"];
     for f in files {
         let key = make_slot_key("cfg1", f, "pub fn init() -> i32 { 0 }");
-        cache.put_sig_slots(&[(f.to_owned(), key.clone(), make_sig(f, "core", "i32"))])?;
-        cache.put_unit_slots(&[(f.to_owned(), key, make_unit(f, "core"))])?;
+        cache.try_put_sig_slots(
+            &[(f.to_owned(), key.clone(), make_sig(f, "core", "i32"))],
+            &mut tel,
+        );
+        cache.try_put_unit_slots(&[(f.to_owned(), key, make_unit(f, "core"))], &mut tel);
     }
-    let baseline_entries = cache.stats()?.entries;
+    let baseline_entries = cache.stats().entries;
     assert_eq!(
         baseline_entries, 6,
         "initial slot count must equal 2 * N_files (sig_slots_v3 + unit_slots_v3)"
@@ -86,21 +88,31 @@ fn slot_cache_bounds_entries_to_o_n_files_across_repeated_edits_and_prunes_stale
     for rev in 1..=5_u32 {
         let content = format!("pub fn init() -> i64 {{ {rev} }}");
         let key = make_slot_key("cfg1", "src/a.rs", &content);
-        cache.put_sig_slots(&[(
-            "src/a.rs".to_owned(),
-            key.clone(),
-            make_sig("src/a.rs", "core", "i64"),
-        )])?;
-        cache.put_unit_slots(&[("src/a.rs".to_owned(), key.clone(), make_unit("src/a.rs", "core"))])?;
+        cache.try_put_sig_slots(
+            &[(
+                "src/a.rs".to_owned(),
+                key.clone(),
+                make_sig("src/a.rs", "core", "i64"),
+            )],
+            &mut tel,
+        );
+        cache.try_put_unit_slots(
+            &[(
+                "src/a.rs".to_owned(),
+                key.clone(),
+                make_unit("src/a.rs", "core"),
+            )],
+            &mut tel,
+        );
 
         // Latest key hits, while old keys miss.
-        let hit_sig = cache.get_sig_slots(&[("src/a.rs".to_owned(), key.clone())])?;
+        let hit_sig = cache.get_sig_slots(&[("src/a.rs".to_owned(), key.clone())]);
         assert!(hit_sig.contains_key("src/a.rs"));
-        let hit_unit = cache.get_unit_slots(&[("src/a.rs".to_owned(), key)])?;
+        let hit_unit = cache.get_unit_slots(&[("src/a.rs".to_owned(), key)]);
         assert!(hit_unit.contains_key("src/a.rs"));
     }
 
-    let after_edits = cache.stats()?.entries;
+    let after_edits = cache.stats().entries;
     assert_eq!(
         after_edits, baseline_entries,
         "repeated edits to the same file must overwrite in-place and remain O(N_files)"
@@ -111,32 +123,29 @@ fn slot_cache_bounds_entries_to_o_n_files_across_repeated_edits_and_prunes_stale
 
     // Prune `src/c.rs` and verify stale slot removal from both tables.
     let active = BTreeSet::from(["src/a.rs".to_owned(), "src/b.rs".to_owned()]);
-    cache.prune_stale_paths(&active)?;
-    assert_eq!(cache.stats()?.entries, 4);
+    cache.try_prune_stale_paths(&active, &mut tel);
+    assert_eq!(cache.stats().entries, 4);
 
     Ok(())
 }
 
 #[test]
-fn smart_cache_toolchain_pass_roundtrip_and_miss_on_digest_change() -> TestResult {
+fn slot_cache_toolchain_pass_roundtrip_and_miss_on_digest_change() -> TestResult {
     let tmp = TempDir::new("tc-pass")?;
     let cache_dir = tmp.path.join("cache");
     let cache_str = cache_dir.to_str().ok_or("non-utf8 cache dir")?;
-    let cfg = DaemonConfig {
-        enabled: false,
-        cache_dir: Some(cache_str.to_owned()),
-        ..DaemonConfig::default()
-    };
-    let smart = SmartCache::open(&tmp.path, &cfg)?;
+    let cache = SlotCache::open_lossy(&tmp.path, Some(cache_str));
+    let mut tel = CacheTelemetry::default();
 
     let cmd_id = "cargo-check";
     let key1 = "blake3-toolchain-pass-key-v1";
     let key2 = "blake3-toolchain-pass-key-v2";
 
-    assert!(!smart.check_toolchain_pass(cmd_id, key1)?);
-    smart.record_toolchain_pass(cmd_id, key1)?;
-    assert!(smart.check_toolchain_pass(cmd_id, key1)?);
-    assert!(!smart.check_toolchain_pass(cmd_id, key2)?);
+    assert!(!cache.check_toolchain_pass(cmd_id, key1));
+    cache.try_record_toolchain_pass(cmd_id, key1, &mut tel);
+    assert!(!tel.write_skipped_contention);
+    assert!(cache.check_toolchain_pass(cmd_id, key1));
+    assert!(!cache.check_toolchain_pass(cmd_id, key2));
 
     Ok(())
 }

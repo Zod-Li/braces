@@ -88,66 +88,15 @@ fn render_antigravity(decision: HookDecision) -> HookWireResponse {
 fn render_claude_code(decision: HookDecision) -> HookWireResponse {
     match (decision.phase, decision.outcome) {
         (HookPhase::PreTool, HookOutcome::Allow) if decision.overwrite_command.is_some() => {
-            let cmd = decision.overwrite_command.as_deref().unwrap_or_default();
-            let body = json!({
-                "hookSpecificOutput": {
-                    "hookEventName": "PreToolUse",
-                    "permissionDecision": "allow",
-                    "updatedInput": { "command": cmd },
-                }
-            });
-            HookWireResponse {
-                decision,
-                stdout_json: compact_json(&body),
-                stderr_message: None,
-                exit_code: EXIT_ALLOW,
-            }
+            render_claude_pre_tool_overwrite(decision)
         }
-        (_, HookOutcome::Allow) => HookWireResponse {
-            decision,
-            stdout_json: "{}".to_string(),
-            stderr_message: None,
-            exit_code: EXIT_ALLOW,
-        },
-        (HookPhase::PreTool, HookOutcome::ForceAsk) => {
-            let body = json!({
-                "hookSpecificOutput": {
-                    "hookEventName": "PreToolUse",
-                    "permissionDecision": "ask",
-                    "permissionDecisionReason": decision.reason,
-                }
-            });
-            HookWireResponse {
-                decision,
-                stdout_json: compact_json(&body),
-                stderr_message: None,
-                exit_code: EXIT_ALLOW,
-            }
-        }
-        (HookPhase::PreTool, HookOutcome::Block) => {
-            let body = json!({
-                "hookSpecificOutput": {
-                    "hookEventName": "PreToolUse",
-                    "permissionDecision": "deny",
-                    "permissionDecisionReason": decision.reason,
-                }
-            });
-            let stderr = Some(format!("[braces] {}", decision.reason));
-            HookWireResponse {
-                decision,
-                stdout_json: compact_json(&body),
-                stderr_message: stderr,
-                exit_code: EXIT_BLOCK,
-            }
+        (_, HookOutcome::Allow) => wire_ok(decision, "{}".to_string(), None),
+        (HookPhase::PreTool, HookOutcome::ForceAsk | HookOutcome::Block) => {
+            render_claude_pre_tool_gate(decision)
         }
         (HookPhase::PostTool, HookOutcome::Block | HookOutcome::ForceAsk) => {
             let body = json!({ "decision": "block", "reason": decision.reason });
-            HookWireResponse {
-                decision,
-                stdout_json: compact_json(&body),
-                stderr_message: None,
-                exit_code: EXIT_ALLOW,
-            }
+            wire_ok(decision, compact_json(&body), None)
         }
         (HookPhase::Stop, HookOutcome::Block | HookOutcome::ForceAsk) => {
             let body = json!({ "decision": "block", "reason": decision.reason });
@@ -159,6 +108,36 @@ fn render_claude_code(decision: HookDecision) -> HookWireResponse {
                 exit_code: EXIT_BLOCK,
             }
         }
+    }
+}
+
+fn render_claude_pre_tool_overwrite(decision: HookDecision) -> HookWireResponse {
+    let cmd = decision.overwrite_command.as_deref().unwrap_or_default();
+    let body = json!({
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "allow",
+            "updatedInput": { "command": cmd },
+        }
+    });
+    wire_ok(decision, compact_json(&body), None)
+}
+
+fn render_claude_pre_tool_gate(decision: HookDecision) -> HookWireResponse {
+    let is_block = decision.outcome == HookOutcome::Block;
+    let body = json!({
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": if is_block { "deny" } else { "ask" },
+            "permissionDecisionReason": decision.reason,
+        }
+    });
+    let stderr = is_block.then(|| format!("[braces] {}", decision.reason));
+    HookWireResponse {
+        decision,
+        stdout_json: compact_json(&body),
+        stderr_message: stderr,
+        exit_code: if is_block { EXIT_BLOCK } else { EXIT_ALLOW },
     }
 }
 

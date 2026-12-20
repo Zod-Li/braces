@@ -46,6 +46,48 @@ fn run_braces(args: &[&str]) -> Result<Output, std::io::Error> {
         .output()
 }
 
+fn sign_spec_with_ephemeral_ssh_key(
+    root: &std::path::Path,
+    spec_rel: &str,
+    principal: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    std::fs::create_dir_all(root.join("config"))?;
+    let key_path = root.join(".tmp_test_ed25519");
+    if !key_path.exists() {
+        let keygen = Command::new("/usr/bin/ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-C", principal, "-f"])
+            .arg(&key_path)
+            .output()?;
+        if !keygen.status.success() {
+            return Err(format!(
+                "ssh-keygen failed: {}",
+                String::from_utf8_lossy(&keygen.stderr)
+            )
+            .into());
+        }
+        let pub_key = std::fs::read_to_string(root.join(".tmp_test_ed25519.pub"))?;
+        let parts: Vec<&str> = pub_key.split_whitespace().collect();
+        std::fs::write(
+            root.join("config/allowed_signers"),
+            format!("{principal} {} {}\n", parts[0], parts[1]),
+        )?;
+    }
+    let abs_spec = root.join(spec_rel);
+    let sign = Command::new("/usr/bin/ssh-keygen")
+        .args(["-Y", "sign", "-n", "braces-l1-accept", "-f"])
+        .arg(&key_path)
+        .arg(&abs_spec)
+        .output()?;
+    if !sign.status.success() {
+        return Err(format!(
+            "ssh-keygen -Y sign failed: {}",
+            String::from_utf8_lossy(&sign.stderr)
+        )
+        .into());
+    }
+    Ok(format!("{spec_rel}.sig"))
+}
+
 #[test]
 fn cli_sync_agents_and_hook_enforcement() -> TestResult {
     let tmp = TempDir::new("sync-hook")?;
@@ -152,23 +194,45 @@ l1_paths = ["crates/risk/**"]
         "expected L1 classification in {cls_str}"
     );
 
-    // Agent context env var must forbid `guard accept` in isolated child process.
-    let agent_blocked = Command::new(env!("CARGO_BIN_EXE_braces"))
-        .env("BRACES_AGENT_CONTEXT", "1")
-        .args([
-            "guard",
-            "--path",
-            root,
-            "--config",
-            cfg,
-            "accept",
-            "--spec",
-            "docs/spec.md",
-            "--approver",
-            "boyuli",
-        ])
-        .output()?;
-    assert_ne!(agent_blocked.status.code(), Some(0));
+    let sig_rel = sign_spec_with_ephemeral_ssh_key(&tmp.path, "docs/spec.md", "boyuli")?;
+
+    // Forged signature must fail closed (exit 1 = GateViolation).
+    tmp.write(
+        "docs/forged.sig",
+        "-----BEGIN SSH SIGNATURE-----\nAAAA\n-----END SSH SIGNATURE-----\n",
+    )?;
+    let forged_blocked = run_braces(&[
+        "guard",
+        "--path",
+        root,
+        "--config",
+        cfg,
+        "accept",
+        "--spec",
+        "docs/spec.md",
+        "--approver",
+        "boyuli",
+        "--sig",
+        "docs/forged.sig",
+    ])?;
+    assert_eq!(forged_blocked.status.code(), Some(1));
+
+    // Banned AI approver handle must fail closed even with a valid signature.
+    let banned_blocked = run_braces(&[
+        "guard",
+        "--path",
+        root,
+        "--config",
+        cfg,
+        "accept",
+        "--spec",
+        "docs/spec.md",
+        "--approver",
+        "claude-code",
+        "--sig",
+        &sig_rel,
+    ])?;
+    assert_eq!(banned_blocked.status.code(), Some(1));
 
     let human_ok = run_braces(&[
         "guard",
@@ -181,6 +245,8 @@ l1_paths = ["crates/risk/**"]
         "docs/spec.md",
         "--approver",
         "boyuli",
+        "--sig",
+        &sig_rel,
         "--rationale",
         "signed off",
     ])?;
@@ -447,6 +513,7 @@ fn verify_release_window_and_plugin(tmp: &TempDir, root: &str, cfg: &str) -> Tes
     ])?;
     assert_ne!(freeze_fail.status.code(), Some(0));
 
+    let release_sig = sign_spec_with_ephemeral_ssh_key(&tmp.path, "docs/release.md", "boyuli")?;
     let accept_out = run_braces(&[
         "guard",
         "--path",
@@ -458,6 +525,8 @@ fn verify_release_window_and_plugin(tmp: &TempDir, root: &str, cfg: &str) -> Tes
         "docs/release.md",
         "--approver",
         "boyuli",
+        "--sig",
+        &release_sig,
         "--rationale",
         "hotfix",
     ])?;

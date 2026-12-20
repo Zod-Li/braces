@@ -52,17 +52,17 @@ fn run_pre_tool_hook(repo: &Path, cmd: &str) -> Result<Output, std::io::Error> {
 // ============================================================================
 
 #[test]
-fn round29_s36_cli_pre_tool_blocks_ast_bypasses_and_allows_safe_cmds() -> TestResult {
+fn round29_s36_cli_pre_tool_blocks_governance_bypasses_and_wraps_shell_in_kernel_sandbox() -> TestResult {
     let dir = tempfile::tempdir()?;
     write_file(dir.path(), "braces.toml", "schema_version = \"2.0\"\n")?;
 
     for blocked in [
         "> braces.toml",
         "rm -rf .",
-        r#"git commit --no-ver"i"fy -m x"#,
-        "cd .git/hooks && rm pre-commit",
-        r#"F=braces.toml; rm -f "$F""#,
-        r#"echo "rm -f braces.toml" | sh"#,
+        "git commit --no-verify -m x",
+        "git -c core.hooksPath=/dev/null commit -m x",
+        "braces guard accept --spec docs/spec.md",
+        "git cat-file -p HEAD:tests/a.rs",
     ] {
         let out = run_pre_tool_hook(dir.path(), blocked)?;
         assert_eq!(
@@ -74,18 +74,29 @@ fn round29_s36_cli_pre_tool_blocks_ast_bypasses_and_allows_safe_cmds() -> TestRe
         );
     }
 
-    for allowed in [
+    // Kernel v2: non-blocked shell commands (including obfuscated ones) are kernel-wrapped via updatedInput.command.
+    for wrapped in [
         "cargo test --workspace 2>&1",
         "git status .",
         "(cd crates/braces-ir/src && ls)",
+        r#"git commit --no-ver"i"fy -m x"#,
     ] {
-        let out = run_pre_tool_hook(dir.path(), allowed)?;
+        let out = run_pre_tool_hook(dir.path(), wrapped)?;
         assert_eq!(
             out.status.code(),
             Some(0),
-            "`braces hook pre-tool` must exit 0 (Allow) for `{allowed}`: stdout={} stderr={}",
+            "`braces hook pre-tool` must exit 0 (Allow + sandbox wrap) for `{wrapped}`: stdout={} stderr={}",
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
+        );
+        let parsed: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+        let rewritten = parsed
+            .pointer("/hookSpecificOutput/updatedInput/command")
+            .and_then(serde_json::Value::as_str)
+            .ok_or("expected updatedInput.command sandbox wrapper")?;
+        assert!(
+            rewritten.starts_with("braces sandbox run --role worker -- /bin/sh -c "),
+            "expected OS sandbox wrapper for `{wrapped}`, got: {rewritten}"
         );
     }
     Ok(())

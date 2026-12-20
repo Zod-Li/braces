@@ -8,7 +8,7 @@ use crate::type_infer::ScopedTypeEnv;
 use super::ShapeCtx;
 use super::extract::TypeFieldMeta;
 use super::helpers::{
-    ShapeRuleMeta, has_partial_default_marker, is_bool_type, is_nullable_type,
+    ShapeFindingDetails, ShapeRuleMeta, has_partial_default_marker, is_bool_type, is_nullable_type,
     is_public_type_record, make_shape_finding, make_shape_finding_with_metric,
     matches_configured_field,
 };
@@ -52,8 +52,10 @@ pub(super) fn check_boolean_explosion(
                 rule_id: "shape-boolean-state-explosion",
                 severity: Severity::Warning,
             },
-            msg,
-            Some(bool_count),
+            ShapeFindingDetails {
+                message: msg,
+                shape_metric: Some(bool_count),
+            },
         ));
     }
 }
@@ -125,8 +127,10 @@ pub(super) fn check_nullable_product_explosion(
                 rule_id: "shape-nullable-product-explosion",
                 severity: Severity::Warning,
             },
-            msg,
-            Some(nullable_u32),
+            ShapeFindingDetails {
+                message: msg,
+                shape_metric: Some(nullable_u32),
+            },
         ));
     }
 }
@@ -163,8 +167,10 @@ pub(super) fn check_sparse_tag_payload(
                 rule_id: "shape-sparse-tag-payload",
                 severity: Severity::Warning,
             },
-            msg,
-            Some(u32::try_from(nullable_count).unwrap_or(u32::MAX)),
+            ShapeFindingDetails {
+                message: msg,
+                shape_metric: Some(u32::try_from(nullable_count).unwrap_or(u32::MAX)),
+            },
         ));
     }
 }

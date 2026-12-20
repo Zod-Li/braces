@@ -244,6 +244,8 @@ fn sarif_roundtrip_preserves_shape_violation_and_toolchain_gate_categories() -> 
         ),
         suppression_reason: None,
         description: Some("Counterexample: 4 bools permit 16 combinations including illegal states. Remedy: replace with an enum.".to_owned()),
+        proof_class: None,
+        shape_metric: None,
     };
 
     let toolchain_finding = DiagnosticFinding {
@@ -267,6 +269,8 @@ fn sarif_roundtrip_preserves_shape_violation_and_toolchain_gate_categories() -> 
         ),
         suppression_reason: None,
         description: None,
+        proof_class: None,
+        shape_metric: None,
     };
 
     let report = ScanReport {

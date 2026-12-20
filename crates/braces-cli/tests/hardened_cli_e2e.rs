@@ -225,6 +225,8 @@ format_check_commands = []
             fingerprint: StableFingerprint::compute("ext-scanner", "EXT001", "ok", "ext_hash_1"),
             suppression_reason: None,
             description: None,
+            proof_class: None,
+            shape_metric: None,
         }],
         ..ScanReport::default()
     };

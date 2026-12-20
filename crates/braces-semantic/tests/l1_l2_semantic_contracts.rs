@@ -309,6 +309,7 @@ fn dag_wildcard_deny_imports_and_shortest_closed_cycle_chain() -> TestResult {
         entrypoints: Vec::new(),
         enforce_entrypoint_reachability: false,
         library_roots: Vec::new(),
+        ..DagConfig::default()
     };
 
     let rust_domain = extract_facts(
@@ -415,6 +416,7 @@ fn reachability_test_cfg() -> DagConfig {
         entrypoints: vec!["crates/app/src/main.rs".to_owned()],
         enforce_entrypoint_reachability: true,
         library_roots: Vec::new(),
+        ..DagConfig::default()
     }
 }
 

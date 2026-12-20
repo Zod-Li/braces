@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use braces_db::ContentCache;
+use braces_db::SlotCache;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -113,8 +113,8 @@ fn m2_c2_slot_cache_stays_o_n_files_across_five_edits_and_condensation_dag_prese
     assert_eq!(cold_json["cache_hits"].as_u64(), Some(0));
 
     let baseline_entries = {
-        let cc = ContentCache::open(&tmp.path, Some(cache_str))?;
-        cc.stats()?.entries
+        let cc = SlotCache::open_lossy(&tmp.path, Some(cache_str));
+        cc.stats().entries
     };
     assert_eq!(
         baseline_entries, 8,
@@ -148,8 +148,8 @@ fn m2_c2_slot_cache_stays_o_n_files_across_five_edits_and_condensation_dag_prese
     }
 
     let entries_after = {
-        let cc = ContentCache::open(&tmp.path, Some(cache_str))?;
-        cc.stats()?.entries
+        let cc = SlotCache::open_lossy(&tmp.path, Some(cache_str));
+        cc.stats().entries
     };
     assert_eq!(
         entries_after, baseline_entries,

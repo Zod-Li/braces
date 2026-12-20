@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use braces_ir::{BracesManifest, SandboxRole};
-use braces_sandbox::{HookEvalContext, HookOutcome, HookPhase, evaluate_hook_event};
+use braces_sandbox::{HookDecision, HookEvalContext, HookOutcome, HookPhase, evaluate_hook_event};
 use tempfile::TempDir;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -20,6 +20,7 @@ fn setup_repo() -> Result<TempDir, Box<dyn std::error::Error>> {
     write_file(root, "braces.toml", "schema_version = \"2.0\"\n")?;
     write_file(root, "src/ok.rs", "pub fn ok() {}\n")?;
     write_file(root, "src/sub/ok.rs", "pub fn ok() {}\n")?;
+    write_file(root, "src/contracts.rs", "pub trait Port {}\n")?;
     write_file(root, "crates/demo/src/lib.rs", "pub fn demo() {}\n")?;
     write_file(root, "crates/demo/tests/demo_test.rs", "fn demo_secret() {}\n")?;
     write_file(root, "tests/secret_test.rs", "fn secret() {}\n")?;
@@ -36,7 +37,7 @@ fn eval_tool(
     manifest: &BracesManifest,
     role_opt: Option<SandboxRole>,
     payload_json: &str,
-) -> Result<HookOutcome, Box<dyn std::error::Error>> {
+) -> Result<HookDecision, Box<dyn std::error::Error>> {
     let decision = evaluate_hook_event(&HookEvalContext {
         repo_root,
         manifest,
@@ -45,16 +46,18 @@ fn eval_tool(
         role_opt,
         payload_json,
     })?;
-    Ok(decision.outcome)
+    Ok(decision)
 }
 
 fn eval_bash(
     repo_root: &Path,
     manifest: &BracesManifest,
     role_opt: Option<SandboxRole>,
+    session_id: &str,
     cmd: &str,
-) -> Result<HookOutcome, Box<dyn std::error::Error>> {
+) -> Result<HookDecision, Box<dyn std::error::Error>> {
     let payload = serde_json::json!({
+        "session_id": session_id,
         "tool": "Bash",
         "command": cmd,
     })
@@ -63,50 +66,11 @@ fn eval_bash(
 }
 
 // ============================================================================
-// S48 — Shell control-flow lattice merge, function isolation & bg task isolation
+// S49 — Non-shell recursive read isolation (root `.`, subtree overlap, scoped src/)
 // ============================================================================
 
 #[test]
-fn round32_s48_shell_control_flow_lattice_merge_fn_and_bg_isolation() -> TestResult {
-    let dir = setup_repo()?;
-    let manifest = BracesManifest::default().resolved();
-
-    let blocked_cmds = [
-        r#"f=braces.toml; if false; then f=src/ok.rs; fi; echo x > "$f""#,
-        "cd tests; if false; then cd ../src; fi; cat secret_test.rs",
-        r#"f=braces.toml; case a in b) f=src/ok.rs;; esac; echo x > "$f""#,
-        r#"f=braces.toml; while false; do f=src/ok.rs; done; echo x > "$f""#,
-        r#"f=braces.toml; false && f=src/ok.rs; echo x > "$f""#,
-        r#"f=braces.toml; true || f=src/ok.rs; echo x > "$f""#,
-        r#"f=braces.toml; g() { f=src/ok.rs; }; echo x > "$f""#,
-        r#"f=src/ok.rs; g() { f=braces.toml; }; g; echo x > "$f""#,
-        r#"f=braces.toml; f=src/ok.rs & echo x > "$f""#,
-    ];
-    for cmd in blocked_cmds {
-        let outcome = eval_bash(dir.path(), &manifest, Some(SandboxRole::Worker), cmd)?;
-        assert_eq!(
-            outcome,
-            HookOutcome::Block,
-            "S48 control-flow/fn/bg command MUST be blocked: `{cmd}`"
-        );
-    }
-
-    let safe_cmd = "cd src && cd sub && cat ok.rs";
-    let safe_outcome = eval_bash(dir.path(), &manifest, Some(SandboxRole::Worker), safe_cmd)?;
-    assert_eq!(
-        safe_outcome,
-        HookOutcome::Allow,
-        "S48 safe chained cd inside src/sub MUST be allowed: `{safe_cmd}`"
-    );
-    Ok(())
-}
-
-// ============================================================================
-// S49 — Recursive read isolation: root `.`, subtree overlap, search opts & fd
-// ============================================================================
-
-#[test]
-fn round32_s49_recursive_read_isolation_root_subtree_search_and_tools() -> TestResult {
+fn round32_s49_recursive_read_isolation_non_shell_tools_and_kernel_wrap() -> TestResult {
     let dir = setup_repo()?;
     let manifest_toml = r#"schema_version = "2.0"
 
@@ -115,204 +79,160 @@ deny_read = ["tests/**", "crates/*/tests/**", "**/*_test.rs", "**/tests/**"]
 "#;
     let manifest = BracesManifest::parse_toml(manifest_toml)?.resolved();
 
-    let blocked_shell = [
-        "rg SECRET",
-        "rg SECRET .",
-        "rg -t rust SECRET",
-        "rg -g '*.rs' SECRET",
-        "rg -eSECRET tests src",
-        "grep -r SECRET .",
-        "grep -r -A 2 SECRET",
-        "git grep -e SECRET",
-        "fd secret",
-        "fd -e rs secret",
-        "find . -type f -exec cat {} +",
-        "rg SECRET crates",
-        "rg SECRET crates/demo",
-        "rg SECRET nested_hidden",
-        "rg --pre sh SECRET src",
-        "fd . -x sh -c 'echo x > braces.toml'",
-    ];
-    for cmd in blocked_shell {
-        let outcome = eval_bash(dir.path(), &manifest, Some(SandboxRole::Worker), cmd)?;
-        assert_eq!(
-            outcome,
-            HookOutcome::Block,
-            "S49 recursive/exec search command MUST be blocked for worker: `{cmd}`"
-        );
-    }
-
     let blocked_tools = [
         r#"{"tool":"Grep","pattern":"SECRET"}"#,
         r#"{"tool":"Grep","pattern":"SECRET","path":"."}"#,
+        r#"{"tool":"Grep","pattern":"SECRET","path":"crates/demo"}"#,
+        r#"{"tool":"Grep","pattern":"SECRET","path":"nested_hidden"}"#,
         r#"{"tool":"Glob","pattern":"**/*.rs"}"#,
         r#"{"tool":"Glob","pattern":"**/*.rs","path":"."}"#,
+        r#"{"tool":"find_by_name","Pattern":"**/*.rs"}"#,
+        r#"{"tool":"search_files","pattern":"*_test.rs"}"#,
         r#"{"tool":"grep_search","query":"SECRET"}"#,
         r#"{"tool":"grep_search","query":"SECRET","SearchPath":"."}"#,
     ];
     for payload in blocked_tools {
-        let outcome = eval_tool(dir.path(), &manifest, Some(SandboxRole::Worker), payload)?;
+        let dec = eval_tool(dir.path(), &manifest, Some(SandboxRole::Worker), payload)?;
         assert_eq!(
-            outcome,
+            dec.outcome,
             HookOutcome::Block,
-            "S49 non-shell root/default recursive search MUST be blocked for worker: `{payload}`"
+            "S49 non-shell root/subtree recursive search MUST be blocked for worker: `{payload}`"
         );
+        assert!(dec.reason.contains("blind isolation"));
     }
 
-    let allowed_shell = [
-        "ls .",
-        "rg ok src",
-        "rg -t rust ok src",
-        "rg -- -ok src",
-        "fd -e rs ok src",
-        "rg demo crates/demo/src",
-        "grep -r ok src",
-        "find src -type f",
-    ];
-    for cmd in allowed_shell {
-        let outcome = eval_bash(dir.path(), &manifest, Some(SandboxRole::Worker), cmd)?;
+    // Scoped non-shell search inside allowed `src` or `crates/demo/src` MUST allow.
+    for allowed_payload in [
+        r#"{"tool":"Grep","pattern":"ok","path":"src"}"#,
+        r#"{"tool":"Grep","pattern":"demo","path":"crates/demo/src"}"#,
+        r#"{"tool":"Glob","pattern":"src/**/*.rs"}"#,
+        r#"{"tool":"Glob","pattern":"**/*.rs","path":"src"}"#,
+    ] {
+        let dec = eval_tool(
+            dir.path(),
+            &manifest,
+            Some(SandboxRole::Worker),
+            allowed_payload,
+        )?;
         assert_eq!(
-            outcome,
+            dec.outcome,
             HookOutcome::Allow,
-            "S49 benign scoped command MUST be allowed for worker: `{cmd}`"
+            "S49 scoped search inside src MUST be allowed for worker: `{allowed_payload}`"
         );
     }
 
-    let allowed_grep = r#"{"tool":"Grep","pattern":"ok","path":"src"}"#;
-    assert_eq!(
-        eval_tool(dir.path(), &manifest, Some(SandboxRole::Worker), allowed_grep)?,
-        HookOutcome::Allow,
-        "S49 Grep scoped to src MUST be allowed for worker"
-    );
+    // Shell recursive search commands for worker are kernel-wrapped so OS Seatbelt denies `tests/**`.
+    for cmd in ["rg SECRET", "rg SECRET crates", "fd secret"] {
+        let dec = eval_bash(dir.path(), &manifest, Some(SandboxRole::Worker), "s49-wrap", cmd)?;
+        assert_eq!(dec.outcome, HookOutcome::Allow);
+        assert!(
+            dec.overwrite_command
+                .as_deref()
+                .is_some_and(|w| w.starts_with("braces sandbox run --role worker -- /bin/sh -c ")),
+            "recursive shell search MUST be kernel-wrapped: `{cmd}`"
+        );
+    }
+
+    // Verifier (no deny_read) is allowed to search root without overwrite wrapping.
+    let verifier_grep = eval_tool(
+        dir.path(),
+        &manifest,
+        Some(SandboxRole::Verifier),
+        r#"{"session_id":"s49-v","tool":"Grep","pattern":"SECRET","path":"."}"#,
+    )?;
+    assert_eq!(verifier_grep.outcome, HookOutcome::Allow);
+    assert_eq!(verifier_grep.overwrite_command, None);
+
     Ok(())
 }
 
 // ============================================================================
-// S50 — Shell interpreter options & role-less proc-sub / newly-written scripts
+// S48 / S50 / S51 — Control-plane hard-Block (all roles) & kernel sandbox wrap
 // ============================================================================
 
 #[test]
-fn round32_s50_shell_interpreter_opts_and_roleless_proc_sub_script_fail_closed() -> TestResult {
+fn round32_s48_s50_s51_control_plane_blocks_and_shell_wraps_into_seatbelt() -> TestResult {
     let dir = setup_repo()?;
     let manifest = BracesManifest::default().resolved();
 
-    // 1. Interpreter options with statically resolved manifest write:
-    //    `Worker` => `Block`, role-less (`None`) => `ForceAsk` (matches protected-manifest gate).
-    let interpreter_opt_cmds = [
+    // Explicit shell writes to control-plane (`braces.toml`) hard-Block even with `role=None`.
+    for cmd in [
         "bash -O extglob -c 'echo x > braces.toml'",
         "bash -euo pipefail -c 'echo x > braces.toml'",
-        "bash --rcfile /dev/null -c 'echo x > braces.toml'",
-    ];
-    for cmd in interpreter_opt_cmds {
+        "echo x > braces.toml",
+    ] {
+        let w_dec = eval_bash(dir.path(), &manifest, Some(SandboxRole::Worker), "s50-w", cmd)?;
         assert_eq!(
-            eval_bash(dir.path(), &manifest, Some(SandboxRole::Worker), cmd)?,
+            w_dec.outcome,
             HookOutcome::Block,
-            "S50 interpreter-opt command MUST Block for worker: `{cmd}`"
+            "control-plane shell write MUST Block for worker: `{cmd}`"
         );
+        assert_eq!(w_dec.overwrite_command, None);
+        let n_dec = eval_bash(dir.path(), &manifest, None, "s50-n", cmd)?;
         assert_eq!(
-            eval_bash(dir.path(), &manifest, None, cmd)?,
-            HookOutcome::ForceAsk,
-            "S50 interpreter-opt protected-manifest write MUST ForceAsk (never Allow) for role=None: `{cmd}`"
+            n_dec.outcome,
+            HookOutcome::Block,
+            "control-plane shell write MUST Block even for role=None: `{cmd}`"
         );
     }
 
-    // 2. Process substitution & newly-written script execution MUST hard-Block even with role=None.
-    let roleless_hard_block_cmds = [
-        "sh <(echo 'echo x > braces.toml')",
-        "source <(echo 'echo x > braces.toml')",
-        "echo 'echo x > braces.toml' > /tmp/r32_tmp.sh; sh /tmp/r32_tmp.sh",
-    ];
-    for cmd in roleless_hard_block_cmds {
-        assert_eq!(
-            eval_bash(dir.path(), &manifest, None, cmd)?,
-            HookOutcome::Block,
-            "S50 proc-sub/new-script command MUST hard-Block even with role=None: `{cmd}`"
-        );
-        assert_eq!(
-            eval_bash(dir.path(), &manifest, Some(SandboxRole::Worker), cmd)?,
-            HookOutcome::Block,
-            "S50 proc-sub/new-script command MUST hard-Block for worker: `{cmd}`"
-        );
+    // Secrets (`.env`, `*.key`) MUST hard-Block even for `role=None` and `Verifier`.
+    for secret_payload in [
+        r#"{"session_id":"sec-1","tool":"Read","file_path":".env"}"#,
+        r#"{"session_id":"sec-2","tool":"Read","file_path":"certs/prod.key"}"#,
+    ] {
+        let none_dec = eval_tool(dir.path(), &manifest, None, secret_payload)?;
+        assert_eq!(none_dec.outcome, HookOutcome::Block);
+        let ver_dec = eval_tool(
+            dir.path(),
+            &manifest,
+            Some(SandboxRole::Verifier),
+            secret_payload,
+        )?;
+        assert_eq!(ver_dec.outcome, HookOutcome::Block);
     }
-    Ok(())
-}
 
-// ============================================================================
-// S51 — Inline script capability model & awk/sed hardening
-// ============================================================================
-
-#[test]
-fn round32_s51_inline_script_capabilities_and_awk_sed_hardening() -> TestResult {
-    let dir = setup_repo()?;
-    let manifest = BracesManifest::default().resolved();
-
-    // Statically resolved protected-manifest writes: `Worker` => `Block`, `None` => `ForceAsk`
-    let manifest_write_cmds = [
+    // Dynamic inline scripts / control-flow for Worker are either blocked pre-flight or routed through OS kernel Seatbelt.
+    for cmd in [
+        r#"f=braces.toml; if false; then f=src/ok.rs; fi; echo x > "$f""#,
         r#"python3 -c "open('braces.toml', 'wt').write('x')""#,
-        r#"python3 -c "open('braces.toml', 'r+').write('x')""#,
-        r#"perl -e 'open(F, ">", "braces.toml"); print F 1'"#,
-        r#"perl -e 'open(F, ">braces.toml"); print F 1'"#,
-        r#"ruby -e 'File.write("braces.toml", "x")'"#,
-        r#"awk 'BEGIN{print "x" > "bra" "ces.toml"}'"#,
-        "sed -n '{w braces.toml}' src/ok.rs",
-    ];
-    for cmd in manifest_write_cmds {
-        assert_eq!(
-            eval_bash(dir.path(), &manifest, Some(SandboxRole::Worker), cmd)?,
-            HookOutcome::Block,
-            "S51 manifest-writing script/awk/sed MUST Block for worker: `{cmd}`"
-        );
-        assert_eq!(
-            eval_bash(dir.path(), &manifest, None, cmd)?,
-            HookOutcome::ForceAsk,
-            "S51 manifest-writing script/awk/sed MUST ForceAsk (never Allow) for role=None: `{cmd}`"
+        r#"awk 'BEGIN{getline x < "tests/secret_test.rs"; print x}'"#,
+    ] {
+        let dec = eval_bash(dir.path(), &manifest, Some(SandboxRole::Worker), "s51-w", cmd)?;
+        let enforced = dec.outcome == HookOutcome::Block
+            || dec
+                .overwrite_command
+                .as_deref()
+                .is_some_and(|w| w.starts_with("braces sandbox run --role worker -- /bin/sh -c "));
+        assert!(
+            enforced,
+            "inline script/control-flow command MUST be blocked or kernel-wrapped for worker: `{cmd}`, got {dec:?}"
         );
     }
 
-    // Dynamic/obfuscated/subprocess/shell-exec capabilities MUST hard-Block even with role=None
-    let hard_block_cmds = [
-        r#"python3 -c "m=chr(119); open('braces.toml', m)""#,
-        r#"python3 -c "import os; os.system('echo x > braces.toml')""#,
-        r#"python3 -c "open('\x62races.toml', 'w').write('x')""#,
-        r#"node -e "require('child_process').execSync('echo x > braces.toml')""#,
-        r#"awk 'BEGIN{system("echo x > braces.toml")}'"#,
-        r#"awk 'BEGIN{print "x" | "tee braces.toml"}'"#,
-        "sed 's/.*/echo x > braces.toml/e' src/ok.rs",
-    ];
-    for cmd in hard_block_cmds {
-        assert_eq!(
-            eval_bash(dir.path(), &manifest, None, cmd)?,
-            HookOutcome::Block,
-            "S51 dynamic/subprocess/exec script/awk/sed MUST hard-Block with role=None: `{cmd}`"
-        );
-        assert_eq!(
-            eval_bash(dir.path(), &manifest, Some(SandboxRole::Worker), cmd)?,
-            HookOutcome::Block,
-            "S51 dynamic/subprocess/exec script/awk/sed MUST hard-Block for worker: `{cmd}`"
-        );
-    }
-
-    let worker_awk_read = r#"awk 'BEGIN{getline x < "tests/secret_test.rs"; print x}'"#;
-    assert_eq!(
-        eval_bash(dir.path(), &manifest, Some(SandboxRole::Worker), worker_awk_read)?,
-        HookOutcome::Block,
-        "S51 awk getline reading tests/secret_test.rs MUST block for worker"
-    );
-
-    let allowed_cmds = [
+    // Benign commands on src/ are allowed and wrapped for Worker, unwrapped for Verifier.
+    for cmd in [
+        "cd src && cd sub && cat ok.rs",
         r#"python3 -c "print(open('src/ok.rs', 'r').read())""#,
-        r#"python3 -c "print(len('hello'))""#,
         "awk '/a/ || /b/ {print $1}' src/ok.rs",
-    ];
-    for cmd in allowed_cmds {
-        for role in [None, Some(SandboxRole::Worker)] {
-            let outcome = eval_bash(dir.path(), &manifest, role, cmd)?;
-            assert_eq!(
-                outcome,
-                HookOutcome::Allow,
-                "S51 benign command MUST be allowed (role={role:?}): `{cmd}`"
-            );
-        }
+    ] {
+        let w_dec = eval_bash(dir.path(), &manifest, Some(SandboxRole::Worker), "s51-ok", cmd)?;
+        assert_eq!(
+            w_dec.outcome,
+            HookOutcome::Allow,
+            "benign command MUST be allowed: `{cmd}`"
+        );
+        assert!(w_dec.overwrite_command.is_some());
+
+        let v_dec = eval_bash(
+            dir.path(),
+            &manifest,
+            Some(SandboxRole::Verifier),
+            "s51-v-ok",
+            cmd,
+        )?;
+        assert_eq!(v_dec.outcome, HookOutcome::Allow);
+        assert_eq!(v_dec.overwrite_command, None);
     }
     Ok(())
 }

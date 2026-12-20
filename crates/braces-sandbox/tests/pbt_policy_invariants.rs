@@ -60,7 +60,7 @@ const ORDINARY_PATHS: &[&str] = &[
     "tests/integration.rs",
     "crates/core/src/lib.rs",
     "crates/core/src/worker.rs",
-    "secret/private.key",
+    "secret/private.dat",
     "secret/public.md",
     "docs/spec.md",
     "docs/notes.txt",
@@ -139,6 +139,7 @@ proptest! {
             allow_read: allow_read.clone(),
             deny_write: deny_write.clone(),
             allow_network: true,
+            network: None,
         };
         for role in ALL_ROLES {
             manifest.sandbox.roles.insert(role, custom_policy.clone());
@@ -194,11 +195,15 @@ proptest! {
         check_l1 in any::<bool>(),
     ) {
         let tmp = TempDir::new().map_err(|e| TestCaseError::fail(e.to_string()))?;
-        let manifest = BracesManifest::default();
+        let mut manifest = BracesManifest::default();
+        manifest
+            .attestation
+            .l1_paths
+            .push("docs/architecture/specs/**".to_string());
         let path = if check_l1 {
-            "braces.toml"
+            "docs/architecture/specs/design.md"
         } else {
-            ".claude/settings.json"
+            "braces.toml"
         };
         let payload = build_pretool_payload(path, true, false);
         let ctx = HookEvalContext {

@@ -5,7 +5,7 @@ pub mod error;
 pub mod evaluator;
 
 pub use baseline::{
-    BASELINE_SCHEMA_V2, BASELINE_SCHEMA_V3, FingerprintAllowance, FunctionCeiling, RatchetBaseline,
+    BASELINE_SCHEMA_V3, FingerprintAllowance, FunctionCeiling, RatchetBaseline,
 };
 pub use error::RatchetError;
 pub use evaluator::{

@@ -98,6 +98,42 @@ pub fn normalize_workspace_rel(raw: &str) -> String {
     s.trim_start_matches('/').to_string()
 }
 
+const TEST_FILE_SUFFIXES: &[&str] = &[
+    "_test.go",
+    "_test.py",
+    "_test.rs",
+    "_tests.rs",
+    ".test.ts",
+    ".test.tsx",
+    ".test.js",
+    ".spec.ts",
+    ".spec.tsx",
+    ".spec.js",
+    "test.java",
+    "test.kt",
+];
+
+/// Classifies `rel_path` into its mutually exclusive [`FileClass`].
+#[must_use]
+pub fn classify_workspace_path(rel_path: &str) -> FileClass {
+    if is_default_secret_path(rel_path) {
+        return FileClass::Secret;
+    }
+    if is_tool_cache_path(rel_path) {
+        return FileClass::ToolCache;
+    }
+    if is_workspace_meta_path(rel_path) {
+        return FileClass::WorkspaceMeta;
+    }
+    if is_polyglot_test_path(rel_path) {
+        return FileClass::TestSource;
+    }
+    if Ecosystem::from_path(rel_path) == Ecosystem::Sql {
+        return FileClass::SqlSchema;
+    }
+    FileClass::ProdSource
+}
+
 /// Returns `true` if `rel_path` matches standard polyglot test path conventions.
 #[must_use]
 pub fn is_polyglot_test_path(rel_path: &str) -> bool {
@@ -112,19 +148,8 @@ pub fn is_polyglot_test_path(rel_path: &str) -> bool {
     }
     let fname = segs.last().copied().unwrap_or("");
     fname.starts_with("test_")
-        || fname.ends_with("_test.go")
-        || fname.ends_with("_test.py")
-        || fname.ends_with("_test.rs")
-        || fname.ends_with("_tests.rs")
-        || fname.ends_with(".test.ts")
-        || fname.ends_with(".test.tsx")
-        || fname.ends_with(".test.js")
-        || fname.ends_with(".spec.ts")
-        || fname.ends_with(".spec.tsx")
-        || fname.ends_with(".spec.js")
-        || fname.ends_with("test.java")
-        || fname.ends_with("test.kt")
         || fname == "conftest.py"
+        || TEST_FILE_SUFFIXES.iter().any(|sfx| fname.ends_with(sfx))
 }
 
 /// Returns `true` if `rel_path` belongs to standard build or static-analysis tool caches.

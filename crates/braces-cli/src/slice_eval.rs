@@ -85,14 +85,14 @@ pub fn evaluate_slice_files(
     } else {
         active_sigs
     };
-    let (eval_files, induced_files) = build_eval_file_set(
-        &targets,
-        &manifest.contracts.bindings,
-        &all_sigs,
-        &changed_syms,
-        &sig_causes,
+    let eval_ctx = SliceEvalSetCtx {
+        bindings: &manifest.contracts.bindings,
+        all_sigs: &all_sigs,
+        changed_syms: &changed_syms,
+        sym_causes: &sig_causes,
         include_reverse_deps,
-    );
+    };
+    let (eval_files, induced_files) = build_eval_file_set(&targets, &eval_ctx);
 
     let ws_index = build_workspace_index_from_sigs(&all_sigs);
     let (mut report, facts) = scan_slice_units(repo_root, manifest, &suite, &eval_files, &ws_index);
@@ -261,15 +261,28 @@ fn diff_sig_exports(
     }
 }
 
+struct SliceEvalSetCtx<'a> {
+    bindings: &'a [ContractBindingSpec],
+    all_sigs: &'a BTreeMap<String, FileSigSummary>,
+    changed_syms: &'a BTreeSet<String>,
+    sym_causes: &'a BTreeMap<String, String>,
+    include_reverse_deps: bool,
+}
+
 fn build_eval_file_set(
     targets: &[String],
-    bindings: &[ContractBindingSpec],
-    all_sigs: &BTreeMap<String, FileSigSummary>,
-    changed_syms: &BTreeSet<String>,
-    sym_causes: &BTreeMap<String, String>,
-    include_reverse_deps: bool,
+    ctx: &SliceEvalSetCtx<'_>,
 ) -> (Vec<String>, BTreeMap<String, Vec<String>>) {
     let mut set: BTreeSet<String> = targets.iter().cloned().collect();
+    add_contract_peer_files(ctx.bindings, &mut set);
+    let mut induced = BTreeMap::new();
+    if ctx.include_reverse_deps && !ctx.changed_syms.is_empty() {
+        collect_induced_dependents(ctx, &mut set, &mut induced);
+    }
+    (set.into_iter().collect(), induced)
+}
+
+fn add_contract_peer_files(bindings: &[ContractBindingSpec], set: &mut BTreeSet<String>) {
     for binding in bindings {
         let touches_binding = binding
             .sources
@@ -281,26 +294,29 @@ fn build_eval_file_set(
             }
         }
     }
-    let mut induced = BTreeMap::new();
-    if include_reverse_deps && !changed_syms.is_empty() {
-        let closure = expand_carrier_closure(changed_syms, all_sigs);
-        for (path, sig) in all_sigs {
-            if set.contains(path) {
-                continue;
-            }
-            let matched: Vec<String> = sig
-                .referenced_external_idents
-                .iter()
-                .filter(|id| closure.contains(id.as_str()))
-                .map(|id| sym_causes.get(id).cloned().unwrap_or_else(|| id.clone()))
-                .collect();
-            if !matched.is_empty() {
-                set.insert(path.clone());
-                induced.insert(path.clone(), matched);
-            }
+}
+
+fn collect_induced_dependents(
+    ctx: &SliceEvalSetCtx<'_>,
+    set: &mut BTreeSet<String>,
+    induced: &mut BTreeMap<String, Vec<String>>,
+) {
+    let closure = expand_carrier_closure(ctx.changed_syms, ctx.all_sigs);
+    for (path, sig) in ctx.all_sigs {
+        if set.contains(path) {
+            continue;
+        }
+        let matched: Vec<String> = sig
+            .referenced_external_idents
+            .iter()
+            .filter(|id| closure.contains(id.as_str()))
+            .map(|id| ctx.sym_causes.get(id).cloned().unwrap_or_else(|| id.clone()))
+            .collect();
+        if !matched.is_empty() {
+            set.insert(path.clone());
+            induced.insert(path.clone(), matched);
         }
     }
-    (set.into_iter().collect(), induced)
 }
 
 fn expand_carrier_closure(
@@ -311,25 +327,29 @@ fn expand_carrier_closure(
     for _ in 0..3 {
         let prev_len = closure.len();
         for sig in all_sigs.values() {
-            for (fn_name, ret_ty) in &sig.exported_fn_returns {
-                if closure.iter().any(|sym| ret_ty.contains(sym.as_str())) {
-                    closure.insert(fn_name.clone());
-                }
-            }
-            for (ty_name, fields) in &sig.exported_type_fields {
-                if fields
-                    .values()
-                    .any(|ft| closure.iter().any(|sym| ft.contains(sym.as_str())))
-                {
-                    closure.insert(ty_name.clone());
-                }
-            }
+            expand_sig_carriers(sig, &mut closure);
         }
         if closure.len() == prev_len {
             break;
         }
     }
     closure
+}
+
+fn expand_sig_carriers(sig: &FileSigSummary, closure: &mut BTreeSet<String>) {
+    for (fn_name, ret_ty) in &sig.exported_fn_returns {
+        if closure.iter().any(|sym| ret_ty.contains(sym.as_str())) {
+            closure.insert(fn_name.clone());
+        }
+    }
+    for (ty_name, fields) in &sig.exported_type_fields {
+        let carries = fields
+            .values()
+            .any(|ft| closure.iter().any(|sym| ft.contains(sym.as_str())));
+        if carries {
+            closure.insert(ty_name.clone());
+        }
+    }
 }
 
 fn build_workspace_index_from_sigs(

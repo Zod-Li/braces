@@ -42,8 +42,8 @@ pub use manifest::{
     ToolchainConfig, generate_manifest_json_schema,
 };
 pub use workspace_model::{
-    Ecosystem, FileClass, is_default_secret_path, is_polyglot_test_path, is_tool_cache_path,
-    is_workspace_meta_path, normalize_workspace_rel,
+    Ecosystem, FileClass, classify_workspace_path, is_default_secret_path, is_polyglot_test_path,
+    is_tool_cache_path, is_workspace_meta_path, normalize_workspace_rel,
 };
 pub use manifest_ext::{
     AttestationConfig, FormalConfig, FreezeWindowSpec, MutationConfig, NetworkPolicy,

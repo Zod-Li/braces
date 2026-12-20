@@ -172,6 +172,8 @@ fn sample_sarif_findings() -> Vec<DiagnosticFinding> {
             ),
             suppression_reason: None,
             description: Some("Counterexample: datetime.now() breaks deterministic replay. Remedy: pass explicit as_of: datetime.".to_owned()),
+            proof_class: None,
+            shape_metric: None,
         },
         DiagnosticFinding {
             tool: "escape-hatch".to_owned(),
@@ -194,6 +196,8 @@ fn sample_sarif_findings() -> Vec<DiagnosticFinding> {
             ),
             suppression_reason: Some("legacy interop".to_owned()),
             description: None,
+            proof_class: None,
+            shape_metric: None,
         },
         DiagnosticFinding {
             tool: "prompt-budget".to_owned(),
@@ -216,6 +220,8 @@ fn sample_sarif_findings() -> Vec<DiagnosticFinding> {
             ),
             suppression_reason: None,
             description: None,
+            proof_class: None,
+            shape_metric: None,
         },
     ]
 }

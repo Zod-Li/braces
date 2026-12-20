@@ -68,6 +68,8 @@ fn enforcement_backend_and_sandbox_error_have_no_dead_variants() {
         SandboxError::Walk(_) => "walk",
         SandboxError::EmptyCommand => "empty",
         SandboxError::WitnessWriteViolation(_) => "witness",
+        SandboxError::KernelSandboxUnavailable(_) => "unavailable",
+        SandboxError::Timeout { .. } => "timeout",
         SandboxError::Execution(_) => "exec",
     };
     assert_eq!(tag, "empty");
@@ -82,8 +84,19 @@ fn worktree_witness_mode_verifies_protected_paths_and_catches_tampering() -> Tes
     let mut manifest = BracesManifest::default().resolved();
     manifest.sandbox.mode = SandboxMode::WorktreeWitness;
 
+    // Phase 3 fail-closed invariant: `WorktreeWitness` cannot enforce `deny_read` and MUST fail closed
+    // with `KernelSandboxUnavailable` for blind roles (`Worker`, `BlindTdd`).
     let clean_cmd = vec!["sh".to_owned(), "-c".to_owned(), "echo witness-ok".to_owned()];
-    let report = run_in_sandbox(&tmp.path, SandboxRole::Worker, &manifest, &clean_cmd)?;
+    let blind_err = run_in_sandbox(&tmp.path, SandboxRole::Worker, &manifest, &clean_cmd)
+        .err()
+        .ok_or("expected WorktreeWitness to fail closed for role with deny_read")?;
+    assert!(
+        matches!(blind_err, SandboxError::KernelSandboxUnavailable(ref r) if r == "worker"),
+        "expected KernelSandboxUnavailable(\"worker\"), got: {blind_err:?}"
+    );
+
+    // Non-read-restricted role (`Verifier`) runs under WorktreeWitness and catches write tampering.
+    let report = run_in_sandbox(&tmp.path, SandboxRole::Verifier, &manifest, &clean_cmd)?;
     assert_eq!(report.backend, EnforcementBackend::WorktreeWitness);
     assert_eq!(report.exit_code, 0);
     assert!(report.protected_paths_verified);
@@ -96,7 +109,7 @@ fn worktree_witness_mode_verifies_protected_paths_and_catches_tampering() -> Tes
         "-c".to_owned(),
         "echo '# tampered' >> braces.toml".to_owned(),
     ];
-    let err = run_in_sandbox(&tmp.path, SandboxRole::Worker, &manifest, &tamper_cmd)
+    let err = run_in_sandbox(&tmp.path, SandboxRole::Verifier, &manifest, &tamper_cmd)
         .err()
         .ok_or("expected WitnessWriteViolation when mutating braces.toml under WorktreeWitness")?;
     assert!(

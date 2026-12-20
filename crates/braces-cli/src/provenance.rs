@@ -35,6 +35,7 @@ impl BinaryProvenance {
     #[must_use]
     pub fn to_json_value(&self) -> Value {
         json!({
+            "banner": CLI_VERSION_BANNER,
             "version": self.version,
             "git_sha": self.git_sha,
             "git_dirty": self.git_dirty,

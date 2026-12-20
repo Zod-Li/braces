@@ -374,7 +374,7 @@ impl SlotCache {
 
 fn try_open_ro(db_path: &Path) -> Option<ReadOnlyDatabase> {
     let meta = db_path.metadata().ok()?;
-    if !meta.is_file() || meta.len() == 0 {
+    if !meta.is_file() || meta.len() < 1 {
         return None;
     }
     let ro = ReadOnlyDatabase::open(db_path).ok()?;

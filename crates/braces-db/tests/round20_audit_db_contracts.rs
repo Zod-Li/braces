@@ -1,11 +1,6 @@
-use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixListener;
-use std::sync::{Arc, Mutex};
-use std::thread;
+use std::collections::BTreeSet;
 
-use braces_db::daemon_rpc::DAEMON_PROTOCOL_VERSION;
-use braces_db::{ContentCache, DaemonClient, resolve_socket_path};
+use braces_db::{CacheTelemetry, SlotCache};
 use braces_ir::{CachedFileUnit, FileSemanticFacts, FileSigSummary};
 use redb::{Database, TableDefinition};
 use tempfile::TempDir;
@@ -16,157 +11,61 @@ const SIG_SLOTS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("sig_
 const UNIT_SLOTS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("unit_slots_v3");
 
 // ============================================================================
-// S1 — Daemon protocol version negotiation & legacy Pong (missing protocol_version)
+// S1 — SlotCache self-heals on corrupt JSON slots (framed & unframed)
 // ============================================================================
 
-#[test]
-fn round20_s1_daemon_protocol_version_is_2_and_rejects_legacy_pong() -> TestResult {
-    assert_eq!(DAEMON_PROTOCOL_VERSION, 2);
-
-    let tmp = TempDir::new()?;
-    let cache_dir = tmp.path().join("cache");
-    std::fs::create_dir_all(&cache_dir)?;
-    let sock_path = resolve_socket_path(tmp.path(), cache_dir.to_str());
-
-    let listener = UnixListener::bind(&sock_path)?;
-    let observed_ops = Arc::new(Mutex::new(Vec::<String>::new()));
-    let observed_clone = Arc::clone(&observed_ops);
-
-    let server = thread::spawn(move || {
-        // First connection: Ping -> reply with legacy Pong missing `protocol_version` (deserializes as 0)
-        // Second connection: Shutdown triggered by DaemonClient rejecting stale daemon
-        for expected_idx in 0..2 {
-            let Ok((mut stream, _)) = listener.accept() else {
-                break;
-            };
-            let mut reader = BufReader::new(stream.try_clone().unwrap_or_else(|_| unreachable!()));
-            let mut line = String::new();
-            if reader.read_line(&mut line).is_ok() {
-                if let Ok(mut guard) = observed_clone.lock() {
-                    guard.push(line.trim().to_string());
-                }
-                let resp = if expected_idx == 0 {
-                    "{\"kind\":\"pong\"}\n"
-                } else {
-                    "{\"kind\":\"stopped\"}\n"
-                };
-                let _ = stream.write_all(resp.as_bytes());
-                let _ = stream.flush();
-            }
-        }
-    });
-
-    let client = DaemonClient::try_connect(tmp.path(), cache_dir.to_str());
-    let _ = server.join();
-
-    assert!(
-        client.is_none(),
-        "DaemonClient must reject a legacy Pong missing protocol_version (deserialized as 0 != 2)"
-    );
-    let ops = observed_ops
-        .lock()
-        .map_err(|_| "mutex poisoned")?
-        .clone();
-    assert_eq!(
-        ops.len(),
-        2,
-        "client should send ping followed by shutdown to stale daemon, got: {ops:?}"
-    );
-    assert!(ops[0].contains("\"ping\""), "first op must be ping: {:?}", ops[0]);
-    assert!(
-        ops[1].contains("\"shutdown\""),
-        "second op must be shutdown: {:?}",
-        ops[1]
-    );
+fn inject_corrupt_slots(db_path: &std::path::Path) -> TestResult {
+    let db = Database::open(db_path)?;
+    let txn = db.begin_write()?;
+    {
+        let mut sig_tbl = txn.open_table(SIG_SLOTS_TABLE)?;
+        sig_tbl.insert(
+            "src/corrupt_framed.rs",
+            b"\x1ekey-framed\0{\"broken\":".as_slice(),
+        )?;
+        sig_tbl.insert("src/corrupt_legacy.rs", b"{not valid json".as_slice())?;
+        let mut unit_tbl = txn.open_table(UNIT_SLOTS_TABLE)?;
+        unit_tbl.insert(
+            "src/corrupt_unit.rs",
+            b"\x1ekey-unit\0{truncated".as_slice(),
+        )?;
+    }
+    txn.commit()?;
     Ok(())
 }
 
 #[test]
-fn round20_s1_daemon_client_accepts_matching_protocol_version() -> TestResult {
+fn round20_s1_slot_cache_self_heals_corrupt_slot_json() -> TestResult {
     let tmp = TempDir::new()?;
     let cache_dir = tmp.path().join("cache");
-    std::fs::create_dir_all(&cache_dir)?;
-    let sock_path = resolve_socket_path(tmp.path(), cache_dir.to_str());
-
-    let listener = UnixListener::bind(&sock_path)?;
-    let server = thread::spawn(move || {
-        if let Ok((mut stream, _)) = listener.accept() {
-            let mut reader = BufReader::new(stream.try_clone().unwrap_or_else(|_| unreachable!()));
-            let mut line = String::new();
-            let _ = reader.read_line(&mut line);
-            let resp = format!(
-                "{{\"kind\":\"pong\",\"protocol_version\":{DAEMON_PROTOCOL_VERSION}}}\n"
-            );
-            let _ = stream.write_all(resp.as_bytes());
-            let _ = stream.flush();
-        }
-    });
-
-    let client = DaemonClient::try_connect(tmp.path(), cache_dir.to_str());
-    let _ = server.join();
-
-    assert!(
-        client.is_some(),
-        "DaemonClient must connect when Pong advertises DAEMON_PROTOCOL_VERSION == 2"
-    );
-    Ok(())
-}
-
-// ============================================================================
-// S1 — ContentCache self-heals on corrupt JSON slots (framed & unframed)
-// ============================================================================
-
-#[test]
-fn round20_s1_content_cache_self_heals_corrupt_slot_json() -> TestResult {
-    let tmp = TempDir::new()?;
-    let cache_dir = tmp.path().join("cache");
+    let mut tel = CacheTelemetry::default();
+    let good_sig = FileSigSummary {
+        file_path: "src/good.rs".to_string(),
+        package: "app".to_string(),
+        ..FileSigSummary::default()
+    };
     let db_path = {
-        let cache = ContentCache::open(tmp.path(), cache_dir.to_str())?;
-        cache.put_sig_slots(&[(
-            "src/good.rs".to_string(),
-            "key-good".to_string(),
-            FileSigSummary {
-                file_path: "src/good.rs".to_string(),
-                package: "app".to_string(),
-                declared_types: Vec::new(),
-                exported_fn_returns: BTreeMap::new(),
-                exported_type_fields: BTreeMap::new(),
-                newtypes: BTreeMap::new(),
-                direct_imported_pkgs: Vec::new(),
-            },
-        )])?;
+        let cache = SlotCache::open_lossy(tmp.path(), cache_dir.to_str());
+        cache.try_put_sig_slots(
+            &[(
+                "src/good.rs".to_string(),
+                "key-good".to_string(),
+                good_sig.clone(),
+            )],
+            &mut tel,
+        );
+        assert!(!tel.write_skipped_contention);
         cache.db_path().to_path_buf()
     };
 
-    // Inject corrupt framed JSON and corrupt legacy unframed JSON directly into redb tables.
-    {
-        let db = Database::open(&db_path)?;
-        let txn = db.begin_write()?;
-        {
-            let mut sig_tbl = txn.open_table(SIG_SLOTS_TABLE)?;
-            // Framed slot with matching key but broken JSON body
-            sig_tbl.insert(
-                "src/corrupt_framed.rs",
-                b"\x1ekey-framed\x1e{\"broken\":".as_slice(),
-            )?;
-            // Legacy unframed slot with broken JSON
-            sig_tbl.insert("src/corrupt_legacy.rs", b"{not valid json".as_slice())?;
+    inject_corrupt_slots(&db_path)?;
 
-            let mut unit_tbl = txn.open_table(UNIT_SLOTS_TABLE)?;
-            unit_tbl.insert(
-                "src/corrupt_unit.rs",
-                b"\x1ekey-unit\x1e{truncated".as_slice(),
-            )?;
-        }
-        txn.commit()?;
-    }
-
-    let cache = ContentCache::open(tmp.path(), cache_dir.to_str())?;
+    let cache = SlotCache::open_lossy(tmp.path(), cache_dir.to_str());
     let sig_hits = cache.get_sig_slots(&[
         ("src/corrupt_framed.rs".to_string(), "key-framed".to_string()),
         ("src/corrupt_legacy.rs".to_string(), "key-legacy".to_string()),
         ("src/good.rs".to_string(), "key-good".to_string()),
-    ])?;
+    ]);
     assert!(
         !sig_hits.contains_key("src/corrupt_framed.rs"),
         "corrupt framed sig slot must self-heal as cache miss"
@@ -175,18 +74,33 @@ fn round20_s1_content_cache_self_heals_corrupt_slot_json() -> TestResult {
         !sig_hits.contains_key("src/corrupt_legacy.rs"),
         "corrupt legacy sig slot must self-heal as cache miss"
     );
-    assert!(
-        sig_hits.contains_key("src/good.rs"),
+    assert_eq!(
+        sig_hits.get("src/good.rs"),
+        Some(&good_sig),
         "valid sibling sig slot must remain readable alongside corrupt slots"
     );
+
+    // `get_any_sig_slots` and `list_all_sig_slots` must also filter out corrupt slots cleanly.
+    let any_hits = cache.get_any_sig_slots(&[
+        "src/corrupt_framed.rs".to_string(),
+        "src/corrupt_legacy.rs".to_string(),
+        "src/good.rs".to_string(),
+    ]);
+    assert_eq!(any_hits.len(), 1);
+    assert_eq!(any_hits.get("src/good.rs"), Some(&good_sig));
+
+    let all_sigs = cache.list_all_sig_slots();
+    assert_eq!(all_sigs.len(), 1);
+    assert_eq!(all_sigs.get("src/good.rs"), Some(&good_sig));
 
     let unit_hits = cache.get_unit_slots(&[(
         "src/corrupt_unit.rs".to_string(),
         "key-unit".to_string(),
-    )])?;
-    assert!(
-        unit_hits.is_empty(),
-        "corrupt unit slot must self-heal as empty Ok result rather than hard error"
+    )]);
+    assert_eq!(
+        unit_hits.len(),
+        0,
+        "corrupt unit slot must self-heal as empty result rather than hard error"
     );
 
     // Overwriting the corrupt slot with a valid entry must recover cleanly.
@@ -201,15 +115,26 @@ fn round20_s1_content_cache_self_heals_corrupt_slot_json() -> TestResult {
             ..FileSemanticFacts::default()
         },
     };
-    cache.put_unit_slots(&[(
-        "src/corrupt_unit.rs".to_string(),
-        "key-unit".to_string(),
-        recovered.clone(),
-    )])?;
+    cache.try_put_unit_slots(
+        &[(
+            "src/corrupt_unit.rs".to_string(),
+            "key-unit".to_string(),
+            recovered.clone(),
+        )],
+        &mut tel,
+    );
+    assert!(!tel.write_skipped_contention);
     let re_read = cache.get_unit_slots(&[(
         "src/corrupt_unit.rs".to_string(),
         "key-unit".to_string(),
-    )])?;
+    )]);
     assert_eq!(re_read.get("src/corrupt_unit.rs"), Some(&recovered));
+
+    // Pruning stale corrupt slots removes them cleanly without error.
+    let active = BTreeSet::from(["src/good.rs".to_string(), "src/corrupt_unit.rs".to_string()]);
+    let pruned = cache.try_prune_stale_paths(&active, &mut tel);
+    assert_eq!(pruned, 2);
+    assert_eq!(cache.stats().entries, 2);
+
     Ok(())
 }

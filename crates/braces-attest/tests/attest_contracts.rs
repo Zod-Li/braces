@@ -1,7 +1,10 @@
+use std::collections::BTreeMap;
+
 use braces_attest::{
-    AttestError, BlastRadiusInput, BracesAttestationPredicate, RoutingTrack,
-    classify_blast_radius, compute_diff_sha256, lock_stage2_contracts, record_human_accept,
-    sha256_bytes, sign_attestation, verify_attestation, verify_stage3_integrity,
+    AttestError, BlastRadiusInput, BracesAttestationPredicate, HumanAcceptSpec, InTotoStatement,
+    InTotoSubject, RoutingTrack, classify_blast_radius, compute_diff_sha256,
+    lock_stage2_contracts, record_human_accept, sha256_bytes, verify_attestation,
+    verify_stage3_integrity,
 };
 use braces_ir::BracesManifest;
 
@@ -98,8 +101,45 @@ zen_domain_threshold = 3
     Ok(())
 }
 
+fn setup_ephemeral_ssh_signer(
+    root: &std::path::Path,
+    spec_rel: &std::path::Path,
+    principal: &str,
+) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
+    std::fs::create_dir_all(root.join("config"))?;
+    let key_path = root.join("architect_ed25519");
+    let keygen = std::process::Command::new("/usr/bin/ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-C", principal, "-f"])
+        .arg(&key_path)
+        .output()?;
+    assert!(
+        keygen.status.success(),
+        "ssh-keygen key creation failed: {}",
+        String::from_utf8_lossy(&keygen.stderr)
+    );
+    let pub_key = std::fs::read_to_string(root.join("architect_ed25519.pub"))?;
+    let pub_parts: Vec<&str> = pub_key.split_whitespace().collect();
+    std::fs::write(
+        root.join("config/allowed_signers"),
+        format!("{principal} {} {}\n", pub_parts[0], pub_parts[1]),
+    )?;
+    let sign = std::process::Command::new("/usr/bin/ssh-keygen")
+        .args(["-Y", "sign", "-n", "braces-l1-accept", "-f"])
+        .arg(&key_path)
+        .arg(root.join(spec_rel))
+        .output()?;
+    assert!(
+        sign.status.success(),
+        "ssh-keygen -Y sign failed: {}",
+        String::from_utf8_lossy(&sign.stderr)
+    );
+    let sig_rel = std::path::PathBuf::from(format!("{}.sig", spec_rel.display()));
+    assert!(root.join(&sig_rel).is_file());
+    Ok(sig_rel)
+}
+
 #[test]
-fn human_accept_blocks_banned_handles_and_pins_sha256_for_human() -> TestResult {
+fn human_accept_blocks_banned_handles_and_verifies_openssh_signature() -> TestResult {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
     let spec_rel = std::path::Path::new("docs/spec.md");
@@ -107,12 +147,20 @@ fn human_accept_blocks_banned_handles_and_pins_sha256_for_human() -> TestResult 
     let spec_bytes = b"# Order Engine Spec\nInvariant: qty > 0\n";
     std::fs::write(root.join(spec_rel), spec_bytes)?;
 
+    let sig_rel = setup_ephemeral_ssh_signer(root, spec_rel, "boyuli")?;
     let manifest = BracesManifest::default().resolved();
     let cfg = &manifest.attestation;
 
-    // Banned handles (`claude`, `bot`) must be rejected.
+    // Banned handles (`claude`, `bot`) must be rejected before signature check.
     for bad_handle in ["claude-code", "review-bot"] {
-        let err = record_human_accept(root, spec_rel, bad_handle, "looks good", cfg)
+        let req = HumanAcceptSpec {
+            spec_path: spec_rel,
+            approver: bad_handle,
+            rationale: "looks good",
+            sig_path: &sig_rel,
+            allowed_signers_opt: None,
+        };
+        let err = record_human_accept(root, &req, cfg)
             .err()
             .ok_or("expected banned approver handle to be rejected")?;
         assert!(
@@ -121,12 +169,61 @@ fn human_accept_blocks_banned_handles_and_pins_sha256_for_human() -> TestResult 
         );
     }
 
-    // Valid human approver produces a SHA-256 pinned receipt.
-    let (receipt, receipt_path) =
-        record_human_accept(root, spec_rel, "boyuli", "reviewed architecture spec", cfg)?;
+    // Missing, forged, or unlisted principal signatures must fail closed.
+    let forged_rel = std::path::Path::new("docs/forged.sig");
+    std::fs::write(
+        root.join(forged_rel),
+        "-----BEGIN SSH SIGNATURE-----\nAAAA\n-----END SSH SIGNATURE-----\n",
+    )?;
+    for (approver, sig) in [
+        ("boyuli", std::path::Path::new("docs/does_not_exist.sig")),
+        ("boyuli", forged_rel),
+        ("eve", sig_rel.as_path()),
+    ] {
+        let req = HumanAcceptSpec {
+            spec_path: spec_rel,
+            approver,
+            rationale: "reject",
+            sig_path: sig,
+            allowed_signers_opt: None,
+        };
+        let err = record_human_accept(root, &req, cfg)
+            .err()
+            .ok_or("expected invalid signature/principal to fail")?;
+        assert!(matches!(err, AttestError::SignatureVerificationFailed(_)));
+    }
+
+    // Valid human approver with real OpenSSH signature produces a SHA-256 pinned receipt.
+    let valid_req = HumanAcceptSpec {
+        spec_path: spec_rel,
+        approver: "boyuli",
+        rationale: "reviewed architecture spec",
+        sig_path: &sig_rel,
+        allowed_signers_opt: None,
+    };
+    let (receipt, receipt_path) = record_human_accept(root, &valid_req, cfg)?;
     assert_eq!(receipt.approver, "boyuli");
     assert_eq!(receipt.spec_sha256, sha256_bytes(spec_bytes));
+    assert_eq!(receipt.signers_file, "config/allowed_signers");
+    assert_ne!(receipt.sig_sha256, "");
     assert!(receipt_path.exists());
+
+    // Tampering with spec after signing must fail verification.
+    std::fs::write(root.join(spec_rel), b"# Tampered Spec\n")?;
+    let tampered_req = HumanAcceptSpec {
+        spec_path: spec_rel,
+        approver: "boyuli",
+        rationale: "tampered",
+        sig_path: &sig_rel,
+        allowed_signers_opt: None,
+    };
+    let tampered_err = record_human_accept(root, &tampered_req, cfg)
+        .err()
+        .ok_or("expected tampered spec to fail signature verification")?;
+    assert!(matches!(
+        tampered_err,
+        AttestError::SignatureVerificationFailed(_)
+    ));
 
     Ok(())
 }
@@ -166,28 +263,33 @@ fn stage2_contract_lock_and_stage3_integrity_detect_tampering() -> TestResult {
 }
 
 #[test]
-fn intoto_attestation_sign_and_verify_rejects_diff_mismatch() -> TestResult {
+fn intoto_attestation_verify_rejects_diff_mismatch() -> TestResult {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
-    let cfg = BracesManifest::default().resolved().attestation;
 
     let diff_bytes = b"diff --git a/src/lib.rs b/src/lib.rs\n+pub fn x() {}\n";
     let diff_sha256 = compute_diff_sha256(diff_bytes);
 
-    let predicate = BracesAttestationPredicate {
-        diff_sha256: diff_sha256.clone(),
-        role: "verifier".to_owned(),
-        ratchet_passed: true,
-        escape_hatch_count: 0,
-        contract_check_passed: true,
-        mutation_kill_ratio: Some(1.0),
-        builder_id: "braces-ci".to_owned(),
-        created_unix_secs: 1_700_000_000,
+    let statement = InTotoStatement {
+        statement_type: "https://in-toto.io/Statement/v1".to_owned(),
+        subject: vec![InTotoSubject {
+            name: "git-diff".to_owned(),
+            digest: BTreeMap::from([("sha256".to_owned(), diff_sha256.clone())]),
+        }],
+        predicate_type: "https://braces.dev/attestation/v1".to_owned(),
+        predicate: BracesAttestationPredicate {
+            diff_sha256: diff_sha256.clone(),
+            role: "verifier".to_owned(),
+            ratchet_passed: true,
+            escape_hatch_count: 0,
+            contract_check_passed: true,
+            mutation_kill_ratio: Some(1.0),
+            builder_id: "braces-ci".to_owned(),
+            created_unix_secs: 1_700_000_000,
+        },
     };
-
-    let (statement, att_path) = sign_attestation(root, &cfg, predicate)?;
-    assert_eq!(statement.statement_type, "https://in-toto.io/Statement/v1");
-    assert!(att_path.exists());
+    let att_path = root.join("attestation.intoto.json");
+    std::fs::write(&att_path, serde_json::to_string_pretty(&statement)?)?;
 
     let verified = verify_attestation(&att_path, &diff_sha256)?;
     assert_eq!(verified.statement_type, "https://in-toto.io/Statement/v1");

@@ -27,6 +27,17 @@ pub struct HookTargetArgs {
     pub role: Option<RoleArg>,
 }
 
+/// Execution switches for `braces gate`.
+#[derive(Debug, Args)]
+pub struct GateModeArgs {
+    #[arg(long)]
+    pub toolchain: bool,
+    #[arg(long)]
+    pub ci: bool,
+    #[arg(long)]
+    pub emit_receipt: bool,
+}
+
 #[derive(Debug, Parser)]
 #[command(
     name = "braces",
@@ -81,12 +92,8 @@ pub enum Command {
         path: PathBuf,
         #[arg(long)]
         config: Option<PathBuf>,
-        #[arg(long)]
-        toolchain: bool,
-        #[arg(long)]
-        ci: bool,
-        #[arg(long)]
-        emit_receipt: bool,
+        #[command(flatten)]
+        mode: GateModeArgs,
         #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
         format: OutputFormat,
         #[arg(long)]

@@ -202,31 +202,56 @@ fn execute_filtered_git(
     }
 }
 
+const FORBIDDEN_GIT_FLAGS: &[&str] = &[
+    "-c",
+    "-S",
+    "-G",
+    "-p",
+    "--patch",
+    "--no-index",
+    "--ext-diff",
+    "--textconv",
+    "--find-object",
+    "--grep",
+    "--git-dir",
+    "--work-tree",
+    "--exec-path",
+];
+
+const FORBIDDEN_GIT_PREFIXES: &[&str] = &["--output", "-S", "-G", "--git-dir=", "--work-tree="];
+
 fn validate_git_args(subcmd: &str, rest: &[String]) -> Option<String> {
     if !matches!(subcmd, "status" | "diff" | "log" | "rev-parse") {
         return Some(format!(
             "subcommand `git {subcmd}` is not permitted under blind isolation (allowed: status, diff, log, rev-parse)"
         ));
     }
-    for arg in rest {
-        if arg.contains(':') {
-            return Some(format!("colon revision/blob syntax `{arg}` is forbidden under blind isolation"));
-        }
-        if matches!(
-            arg.as_str(),
-            "-c" | "-S" | "-G" | "-p" | "--patch" | "--no-index" | "--ext-diff" | "--textconv"
-                | "--find-object" | "--grep" | "--git-dir" | "--work-tree" | "--exec-path"
-        ) || arg.starts_with("--output")
-            || arg.starts_with("-S")
-            || arg.starts_with("-G")
-            || arg.starts_with("--git-dir=")
-            || arg.starts_with("--work-tree=")
-        {
-            return Some(format!("flag `{arg}` is forbidden under blind isolation"));
-        }
+    if let Some(err) = rest.iter().find_map(|arg| check_single_git_arg(arg)) {
+        return Some(err);
     }
-    if subcmd == "log" && !rest.iter().any(|a| a == "--oneline" || a.starts_with("--format") || a == "-1") {
-        return Some("blind isolation requires `git log --oneline` or `-1` (no patch/pickaxe body)".to_string());
+    if subcmd == "log"
+        && !rest
+            .iter()
+            .any(|a| a == "--oneline" || a.starts_with("--format") || a == "-1")
+    {
+        return Some(
+            "blind isolation requires `git log --oneline` or `-1` (no patch/pickaxe body)"
+                .to_string(),
+        );
+    }
+    None
+}
+
+fn check_single_git_arg(arg: &str) -> Option<String> {
+    if arg.contains(':') {
+        return Some(format!(
+            "colon revision/blob syntax `{arg}` is forbidden under blind isolation"
+        ));
+    }
+    if FORBIDDEN_GIT_FLAGS.contains(&arg)
+        || FORBIDDEN_GIT_PREFIXES.iter().any(|p| arg.starts_with(p))
+    {
+        return Some(format!("flag `{arg}` is forbidden under blind isolation"));
     }
     None
 }

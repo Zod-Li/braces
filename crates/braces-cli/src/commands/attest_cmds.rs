@@ -2,8 +2,8 @@ use std::fs;
 use std::path::Path;
 
 use braces_attest::{
-    BlastRadiusInput, classify_blast_radius, compute_diff_sha256, lock_stage2_contracts,
-    record_human_accept, verify_attestation, verify_stage3_integrity,
+    BlastRadiusInput, HumanAcceptSpec, classify_blast_radius, compute_diff_sha256,
+    lock_stage2_contracts, record_human_accept, verify_attestation, verify_stage3_integrity,
 };
 use braces_ir::BracesManifest;
 
@@ -29,11 +29,13 @@ pub fn cmd_guard(action: GuardAction, repo_root: &Path, config_opt: Option<&Path
             signers,
         } => run_guard_accept(
             repo_root,
-            &spec,
-            &approver,
-            &rationale,
-            &sig,
-            signers.as_deref(),
+            &GuardAcceptInput {
+                spec: &spec,
+                approver: &approver,
+                rationale: &rationale,
+                sig: &sig,
+                signers: signers.as_deref(),
+            },
             &manifest,
         ),
         GuardAction::LockContracts { out, files } => run_guard_lock(repo_root, &files, &out),
@@ -80,24 +82,23 @@ fn run_guard_classify(
     }
 }
 
-fn run_guard_accept(
-    repo_root: &Path,
-    spec: &Path,
-    approver: &str,
-    rationale: &str,
-    sig: &Path,
-    signers: Option<&Path>,
-    manifest: &BracesManifest,
-) -> u8 {
-    match record_human_accept(
-        repo_root,
-        spec,
-        approver,
-        rationale,
-        sig,
-        signers,
-        &manifest.attestation,
-    ) {
+struct GuardAcceptInput<'a> {
+    spec: &'a Path,
+    approver: &'a str,
+    rationale: &'a str,
+    sig: &'a Path,
+    signers: Option<&'a Path>,
+}
+
+fn run_guard_accept(repo_root: &Path, input: &GuardAcceptInput<'_>, manifest: &BracesManifest) -> u8 {
+    let req = HumanAcceptSpec {
+        spec_path: input.spec,
+        approver: input.approver,
+        rationale: input.rationale,
+        sig_path: input.sig,
+        allowed_signers_opt: input.signers,
+    };
+    match record_human_accept(repo_root, &req, &manifest.attestation) {
         Ok((rec, path)) => {
             println!(
                 "[braces guard] SSH-verified ACCEPT recorded `{}` (sha256={}) -> {}",

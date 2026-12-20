@@ -69,6 +69,12 @@ fn cli_list_rules_text_json_lang_filters_and_invalid_lang() -> TestResult {
     let tmp = TempDir::new("list-rules")?;
     let root = tmp.path.to_str().ok_or("non-utf8 repo path")?;
 
+    // 0. Fail-closed root discovery: running without `braces.toml` exits with code 2 (ConfigError).
+    let missing_manifest = run_braces(&["list-rules", "--path", root])?;
+    assert_eq!(missing_manifest.status.code(), Some(2));
+
+    tmp.write("braces.toml", "schema_version = \"2.0\"\n")?;
+
     // 1. Default text output succeeds, includes rules across languages, and renders `why:` descriptions.
     let text_out = run_braces(&["list-rules", "--path", root])?;
     assert_eq!(text_out.status.code(), Some(0));

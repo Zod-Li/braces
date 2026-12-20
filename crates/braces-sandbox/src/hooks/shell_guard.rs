@@ -33,31 +33,39 @@ pub(super) fn inspect_shell_command(
         return None;
     }
     let lower = trimmed.to_ascii_lowercase();
-    for (needle, reason) in FORBIDDEN_GOVERNANCE_FLAGS {
-        if lower.contains(needle) {
-            return Some((HookOutcome::Block, (*reason).to_string()));
-        }
+    if let Some((_, reason)) = FORBIDDEN_GOVERNANCE_FLAGS
+        .iter()
+        .find(|(needle, _)| lower.contains(needle))
+    {
+        return Some((HookOutcome::Block, (*reason).to_string()));
     }
-    if policies.has_read_restrictions() {
-        for sub in DIRECT_GIT_LEAK_SUBCMDS {
-            if lower.contains(sub) {
-                return Some((
-                    HookOutcome::Block,
-                    format!(
-                        "blind isolation active: `{}` can bypass workspace file boundaries via `.git/objects`; use `git status` or `git diff` inside `braces sandbox run`",
-                        sub.trim()
-                    ),
-                ));
-            }
-        }
-        if lower.contains("git log") && (lower.contains(" -s") || lower.contains(" -g") || lower.contains(" -p")) {
-            return Some((
-                HookOutcome::Block,
-                "blind isolation active: `git log -p/-S/-G` is blocked to prevent `.git/objects` side-channel leaks".to_string(),
-            ));
-        }
+    if policies.has_read_restrictions()
+        && let Some(hit) = check_direct_git_leak(&lower)
+    {
+        return Some(hit);
     }
     check_explicit_protected_tokens(trimmed, policies)
+}
+
+fn check_direct_git_leak(lower: &str) -> Option<(HookOutcome, String)> {
+    if let Some(sub) = DIRECT_GIT_LEAK_SUBCMDS.iter().find(|s| lower.contains(*s)) {
+        return Some((
+            HookOutcome::Block,
+            format!(
+                "blind isolation active: `{}` can bypass workspace file boundaries via `.git/objects`; use `git status` or `git diff` inside `braces sandbox run`",
+                sub.trim()
+            ),
+        ));
+    }
+    if lower.contains("git log")
+        && [" -s", " -g", " -p"].iter().any(|flag| lower.contains(flag))
+    {
+        return Some((
+            HookOutcome::Block,
+            "blind isolation active: `git log -p/-S/-G` is blocked to prevent `.git/objects` side-channel leaks".to_string(),
+        ));
+    }
+    None
 }
 
 fn check_explicit_protected_tokens(

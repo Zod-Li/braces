@@ -494,6 +494,7 @@ fn m7_c1_rta_symbol_reachability_precision_and_zero_fp_controls() -> TestResult 
         enforce_entrypoint_reachability: true,
         library_roots: Vec::new(),
         deny_imports: Vec::new(),
+        ..DagConfig::default()
     };
     let facts = build_m7_rta_facts(&cfg);
     let rep = analyze_architecture_dag_with_extra_edges(&facts, &cfg, &[])?;

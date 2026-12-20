@@ -9,8 +9,6 @@ pub enum AttestError {
     Json(#[from] serde_json::Error),
     #[error("Glob pattern error: {0}")]
     Glob(#[from] globset::Error),
-    #[error("Refused human ACCEPT inside agent context environment (`{0}`)")]
-    AgentContextForbidden(String),
     #[error("Approver handle `{0}` matches forbidden agent/bot pattern `{1}`")]
     BannedApproverHandle(String, String),
     #[error("Target spec file not found: {0}")]

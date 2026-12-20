@@ -334,6 +334,7 @@ fn single_pkg_layers_cfg() -> DagConfig {
         entrypoints: Vec::new(),
         enforce_entrypoint_reachability: false,
         library_roots: Vec::new(),
+        ..DagConfig::default()
     }
 }
 
@@ -657,6 +658,7 @@ fn rta_glob_entrypoints_and_exact_deprecated_api_call_line() -> TestResult {
         entrypoints: vec!["crates/*/src/main.rs".to_owned()],
         enforce_entrypoint_reachability: true,
         library_roots: Vec::new(),
+        ..DagConfig::default()
     };
 
     let lib_src = r#"#[deprecated(note = "use modern_fn")]

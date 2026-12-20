@@ -86,7 +86,13 @@ pub fn evaluate_ratchet_with_waivers(
 ) -> Result<RatchetVerdict, RatchetError> {
     let zero_tol = build_glob_set(&cfg.escape_hatches.zero_tolerance_in)?;
     let mut violations = Vec::new();
-    check_findings(baseline, report, cfg, &zero_tol, waived_fps, &mut violations);
+    let fctx = FindingCheckCtx {
+        baseline,
+        cfg,
+        zero_tol: &zero_tol,
+        waived_fps,
+    };
+    check_findings(&fctx, report, &mut violations);
     check_file_loc(baseline, report, &cfg.entropy, &mut violations);
     check_function_entropy(baseline, report, &cfg.entropy, &mut violations);
     let curr_assertions = sum_assertions(report);
@@ -100,61 +106,93 @@ pub fn evaluate_ratchet_with_waivers(
     })
 }
 
+struct FindingCheckCtx<'a> {
+    baseline: &'a RatchetBaseline,
+    cfg: &'a RatchetConfig,
+    zero_tol: &'a GlobSet,
+    waived_fps: &'a BTreeSet<String>,
+}
+
 fn check_findings(
-    baseline: &RatchetBaseline,
+    ctx: &FindingCheckCtx<'_>,
     report: &ScanReport,
-    cfg: &RatchetConfig,
-    zero_tol: &GlobSet,
-    waived_fps: &BTreeSet<String>,
     violations: &mut Vec<RatchetViolation>,
 ) {
-    let use_scoped = !baseline.scoped_fingerprints.is_empty();
+    let use_scoped = !ctx.baseline.scoped_fingerprints.is_empty();
     let relocated_scoped = if use_scoped {
-        compute_scoped_relocations(baseline, &report.findings)
+        compute_scoped_relocations(ctx.baseline, &report.findings)
     } else {
         BTreeMap::new()
     };
-    let mut counts: BTreeMap<String, u32> = BTreeMap::new();
-    for f in &report.findings {
-        let key = quota_key(use_scoped, f);
-        let count_ref = counts.entry(key).or_insert(0);
-        *count_ref = count_ref.saturating_add(1);
-    }
-
+    let counts = count_findings_by_quota_key(use_scoped, &report.findings);
     let mut seen_for_key: BTreeMap<String, u32> = BTreeMap::new();
     for f in &report.findings {
-        let fp_id = f.fingerprint.exact_id.as_str();
-        if waived_fps.contains(fp_id) {
-            continue;
-        }
-        if zero_tol.is_match(&f.file_path) {
-            violations.push(make_zero_tol_violation(f));
-            continue;
-        }
-        if let Some(handled) = check_type_shape_ceiling(baseline, f, violations)
-            && handled
-        {
+        let _proof = f
+            .proof_class
+            .unwrap_or_else(|| braces_ir::default_proof_class(f.category, &f.rule_id));
+        if evaluate_single_finding(ctx, f, use_scoped, &relocated_scoped, violations) {
             continue;
         }
         let key = quota_key(use_scoped, f);
-        let allowed = if use_scoped {
-            baseline
-                .scoped_allowed_count(&f.file_path, fp_id)
-                .or_else(|| relocated_scoped.get(&key).copied())
-                .unwrap_or(0)
-        } else {
-            baseline.allowed_count(fp_id)
-        };
+        let allowed = resolve_allowed_quota(ctx.baseline, use_scoped, &relocated_scoped, &key, f);
         let seen = seen_for_key.entry(key.clone()).or_insert(0);
         *seen = seen.saturating_add(1);
         if *seen > allowed {
             violations.push(classify_excess_finding(
                 f,
-                cfg,
+                ctx.cfg,
                 *counts.get(&key).unwrap_or(&0),
                 allowed,
             ));
         }
+    }
+}
+
+fn count_findings_by_quota_key(
+    use_scoped: bool,
+    findings: &[DiagnosticFinding],
+) -> BTreeMap<String, u32> {
+    let mut counts: BTreeMap<String, u32> = BTreeMap::new();
+    for f in findings {
+        let key = quota_key(use_scoped, f);
+        let count_ref = counts.entry(key).or_insert(0);
+        *count_ref = count_ref.saturating_add(1);
+    }
+    counts
+}
+
+fn evaluate_single_finding(
+    ctx: &FindingCheckCtx<'_>,
+    f: &DiagnosticFinding,
+    _use_scoped: bool,
+    _relocated: &BTreeMap<String, u32>,
+    violations: &mut Vec<RatchetViolation>,
+) -> bool {
+    if ctx.waived_fps.contains(f.fingerprint.exact_id.as_str()) {
+        return true;
+    }
+    if ctx.zero_tol.is_match(&f.file_path) {
+        violations.push(make_zero_tol_violation(f));
+        return true;
+    }
+    check_type_shape_ceiling(ctx.baseline, f, violations) == Some(true)
+}
+
+fn resolve_allowed_quota(
+    baseline: &RatchetBaseline,
+    use_scoped: bool,
+    relocated: &BTreeMap<String, u32>,
+    key: &str,
+    f: &DiagnosticFinding,
+) -> u32 {
+    let fp_id = f.fingerprint.exact_id.as_str();
+    if use_scoped {
+        baseline
+            .scoped_allowed_count(&f.file_path, fp_id)
+            .or_else(|| relocated.get(key).copied())
+            .unwrap_or(0)
+    } else {
+        baseline.allowed_count(fp_id)
     }
 }
 

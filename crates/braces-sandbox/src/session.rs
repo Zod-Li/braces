@@ -86,25 +86,27 @@ pub fn load_or_init_session_seal(
         .unwrap_or(fresh)
 }
 
+/// Monotonic latch flag updates recorded during Coordinator mode evaluation.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LatchDelta {
+    pub read_tests: bool,
+    pub wrote_prod: bool,
+    pub wrote_tests: bool,
+}
+
 /// Persists updated Coordinator epistemic latch flags without altering write-once `base_tree_oid` or `role`.
-pub fn update_session_latch(
-    repo_root: &Path,
-    session_id: &str,
-    read_tests: bool,
-    wrote_prod: bool,
-    wrote_tests: bool,
-) {
+pub fn update_session_latch(repo_root: &Path, session_id: &str, delta: LatchDelta) {
     let seal_path = resolve_session_seal_path(repo_root, session_id);
     let mut seal = load_or_init_session_seal(repo_root, session_id, None);
-    let changed = (read_tests && !seal.read_tests)
-        || (wrote_prod && !seal.wrote_prod)
-        || (wrote_tests && !seal.wrote_tests);
+    let changed = (delta.read_tests && !seal.read_tests)
+        || (delta.wrote_prod && !seal.wrote_prod)
+        || (delta.wrote_tests && !seal.wrote_tests);
     if !changed {
         return;
     }
-    seal.read_tests |= read_tests;
-    seal.wrote_prod |= wrote_prod;
-    seal.wrote_tests |= wrote_tests;
+    seal.read_tests |= delta.read_tests;
+    seal.wrote_prod |= delta.wrote_prod;
+    seal.wrote_tests |= delta.wrote_tests;
     if let Some(parent) = seal_path.parent() {
         let _ = fs::create_dir_all(parent);
     }

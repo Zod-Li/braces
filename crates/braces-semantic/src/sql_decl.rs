@@ -73,34 +73,23 @@ pub fn scan_sql_mutated_targets(source: &str) -> Vec<String> {
 
 fn tokenize_sql_words(source: &str) -> Vec<String> {
     let mut words = Vec::new();
-    let mut cur = String::new();
-    let mut in_line_comment = false;
-    let bytes = source.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if in_line_comment {
-            if b == b'\n' {
-                in_line_comment = false;
-            }
-            i += 1;
-            continue;
-        }
-        if b == b'-' && bytes.get(i + 1) == Some(&b'-') {
-            flush_word(&mut cur, &mut words);
-            in_line_comment = true;
-            i += 2;
-            continue;
-        }
-        if b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'"' | b'`') {
-            cur.push(b as char);
-        } else {
-            flush_word(&mut cur, &mut words);
-        }
-        i += 1;
+    for line in source.lines() {
+        let code = line.split("--").next().unwrap_or(line);
+        collect_line_sql_words(code, &mut words);
     }
-    flush_word(&mut cur, &mut words);
     words
+}
+
+fn collect_line_sql_words(code: &str, words: &mut Vec<String>) {
+    let mut cur = String::new();
+    for ch in code.chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '"' | '`') {
+            cur.push(ch);
+        } else {
+            flush_word(&mut cur, words);
+        }
+    }
+    flush_word(&mut cur, words);
 }
 
 fn flush_word(cur: &mut String, words: &mut Vec<String>) {

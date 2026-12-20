@@ -25,24 +25,17 @@ pub enum ContractLang {
 impl ContractLang {
     /// Canonical lowercase language identifier.
     #[must_use]
-    pub const fn canonical_name(self) -> &'static str {
-        match self {
-            Self::Sql => "sql",
-            Self::ClickHouse => "clickhouse",
-            Self::Rust => "rust",
-            Self::Python => "python",
-            Self::Go => "go",
-            Self::Java => "java",
-            Self::Kotlin => "kotlin",
-            Self::TypeScript => "typescript",
-            Self::Tsx => "tsx",
-            Self::JavaScript => "javascript",
-        }
+    pub fn canonical_name(self) -> &'static str {
+        CONTRACT_LANG_ALIASES
+            .iter()
+            .find(|(_, lang)| *lang == self)
+            .and_then(|(aliases, _)| aliases.first().copied())
+            .unwrap_or("sql")
     }
 
     /// Alias for [`Self::canonical_name`].
     #[must_use]
-    pub const fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         self.canonical_name()
     }
 }

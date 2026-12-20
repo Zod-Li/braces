@@ -64,32 +64,30 @@ fn dispatch(cmd: Command) -> u8 {
             format,
             use_cache: !no_cache,
         }),
-        Command::Gate {
-            root,
-            path,
-            config,
-            toolchain,
-            ci,
-            emit_receipt,
-            format,
-            no_cache,
-        } => commands::gate_cmds::cmd_gate(&commands::gate_cmds::GateCliArgs {
-            repo_root: root.as_deref().unwrap_or(&path),
-            config_opt: config.as_deref(),
-            opts: commands::gate_cmds::GateRunOptions {
-                run_toolchain: toolchain,
-                use_cache: !no_cache,
-            },
-            ci_mode: ci,
-            emit_receipt,
-            format,
-        }),
         other => dispatch_analysis(other),
     }
 }
 
 fn dispatch_analysis(cmd: Command) -> u8 {
     match cmd {
+        Command::Gate {
+            root,
+            path,
+            config,
+            mode,
+            format,
+            no_cache,
+        } => commands::gate_cmds::cmd_gate(&commands::gate_cmds::GateCliArgs {
+            repo_root: root.as_deref().unwrap_or(&path),
+            config_opt: config.as_deref(),
+            opts: commands::gate_cmds::GateRunOptions {
+                run_toolchain: mode.toolchain,
+                use_cache: !no_cache,
+            },
+            ci_mode: mode.ci,
+            emit_receipt: mode.emit_receipt,
+            format,
+        }),
         Command::Dag { root, path, config, format, no_cache } => {
             commands::core_cmds::cmd_dag(root.as_deref(), &path, config.as_deref(), format, !no_cache)
         }

@@ -396,8 +396,28 @@ fn push_scoped_glob_pattern(base_dir: Option<&str>, raw_pat: &str, out: &mut Vec
     {
         let joined = format!("{}/{}", dir.trim_end_matches('/'), clean.trim_start_matches("./"));
         out.push(joined);
+        return;
+    }
+    // Fail-closed: an unscoped recursive glob pattern without a literal root prefix
+    // searches from repository root (`.`); push its literal search root so read-isolation
+    // checks overlap with any `deny_read` subtree.
+    let lit_root = glob_literal_dir_root(&clean);
+    out.push(lit_root);
+    out.push(clean);
+}
+
+fn glob_literal_dir_root(pattern: &str) -> String {
+    let trimmed = pattern.trim_start_matches("./");
+    let segs: Vec<&str> = trimmed
+        .split('/')
+        .take_while(|seg| !seg.is_empty() && !seg.contains(['*', '?', '[', '{']))
+        .collect();
+    if segs.is_empty() {
+        ".".to_string()
+    } else if pattern.starts_with('/') {
+        format!("/{}", segs.join("/"))
     } else {
-        out.push(clean);
+        segs.join("/")
     }
 }
 

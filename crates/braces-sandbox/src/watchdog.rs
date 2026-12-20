@@ -39,14 +39,12 @@ pub fn run_supervised(
     let out_handle = spawn_reader(child.stdout.take(), started, Arc::clone(&last_activity_ms));
     let err_handle = spawn_reader(child.stderr.take(), started, Arc::clone(&last_activity_ms));
 
-    let exit_code = wait_with_watchdogs(
-        &mut child,
-        pid,
+    let limits = WatchdogLimits {
         started,
-        &last_activity_ms,
-        idle_timeout,
-        wall_timeout,
-    )?;
+        idle_limit_ms: u64::try_from(idle_timeout.as_millis()).unwrap_or(u64::MAX),
+        wall_limit_ms: u64::try_from(wall_timeout.as_millis()).unwrap_or(u64::MAX),
+    };
+    let exit_code = wait_with_watchdogs(&mut child, pid, &last_activity_ms, limits)?;
 
     let stdout_bytes = out_handle.map_or_else(Vec::new, |h| h.join().unwrap_or_default());
     let stderr_bytes = err_handle.map_or_else(Vec::new, |h| h.join().unwrap_or_default());
@@ -97,24 +95,27 @@ fn append_bounded(ring: &mut Vec<u8>, slice: &[u8]) {
     }
 }
 
+#[derive(Clone, Copy)]
+struct WatchdogLimits {
+    started: Instant,
+    idle_limit_ms: u64,
+    wall_limit_ms: u64,
+}
+
 fn wait_with_watchdogs(
     child: &mut Child,
     pid: u32,
-    started: Instant,
     last_activity_ms: &AtomicU64,
-    idle_timeout: Duration,
-    wall_timeout: Duration,
+    limits: WatchdogLimits,
 ) -> Result<i32, SandboxError> {
-    let idle_limit_ms = u64::try_from(idle_timeout.as_millis()).unwrap_or(u64::MAX);
-    let wall_limit_ms = u64::try_from(wall_timeout.as_millis()).unwrap_or(u64::MAX);
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(status.code().unwrap_or(-1));
         }
-        let now_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let now_ms = u64::try_from(limits.started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let last_ms = last_activity_ms.load(Ordering::Relaxed);
         let idle_ms = now_ms.saturating_sub(last_ms);
-        if wall_limit_ms > 0 && now_ms >= wall_limit_ms {
+        if limits.wall_limit_ms > 0 && now_ms >= limits.wall_limit_ms {
             let snapshot = capture_pgid_snapshot(pid);
             terminate_process_group(pid, child);
             return Err(SandboxError::Timeout {
@@ -123,7 +124,7 @@ fn wait_with_watchdogs(
                 snapshot,
             });
         }
-        if idle_limit_ms > 0 && idle_ms >= idle_limit_ms {
+        if limits.idle_limit_ms > 0 && idle_ms >= limits.idle_limit_ms {
             let snapshot = capture_pgid_snapshot(pid);
             terminate_process_group(pid, child);
             return Err(SandboxError::Timeout {

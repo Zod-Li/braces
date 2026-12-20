@@ -62,6 +62,8 @@ fn make_finding(
         fingerprint: StableFingerprint::compute(tool, rule_id, symbol_qualname, ast_hash),
         suppression_reason: suppression_reason.map(str::to_owned),
         description: None,
+        proof_class: None,
+        shape_metric: None,
     }
 }
 

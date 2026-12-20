@@ -73,6 +73,7 @@ fn dead_code_graph_catches_dead_private_fn_exempts_serde_default_and_checks_lib_
         entrypoints: vec!["src/main.rs".to_owned()],
         enforce_entrypoint_reachability: true,
         library_roots: Vec::new(),
+        ..DagConfig::default()
     };
 
     let lib_src = r#"use serde::Deserialize;
@@ -201,6 +202,7 @@ fn receiver_type_aware_method_liveness_kills_uncalled_same_name_method_on_other_
         entrypoints: vec!["src/main.rs".to_owned()],
         enforce_entrypoint_reachability: true,
         library_roots: Vec::new(),
+        ..DagConfig::default()
     };
 
     let lib_src = r"pub struct Worker;
@@ -304,6 +306,7 @@ fn tsconfig_paths_alias_resolves_cross_layer_and_private_seam_bypass() -> TestRe
         entrypoints: Vec::new(),
         enforce_entrypoint_reachability: false,
         library_roots: Vec::new(),
+        ..DagConfig::default()
     };
 
     let registry = WorkspacePackageRegistry::discover(&tmp.path, &[], &cfg);
@@ -378,6 +381,7 @@ fn tsconfig_paths_alias_resolves_cross_layer_and_private_seam_bypass() -> TestRe
         entrypoints: Vec::new(),
         enforce_entrypoint_reachability: false,
         library_roots: Vec::new(),
+        ..DagConfig::default()
     };
     let scoped_src = "import { db } from \"@acme/billing/internal/db\";\nexport const leak = db;\n";
     let scoped_facts = extract_facts(

@@ -54,6 +54,17 @@ fn infer_compound_expr_type(
         | "comparison_expression"
         | "conjunction_expression"
         | "disjunction_expression" => Some(str_vec(lang_bool_candidates(lang))),
+        other => infer_ctor_or_call_expr(other, node, lang, fn_returns),
+    }
+}
+
+fn infer_ctor_or_call_expr(
+    kind: &str,
+    node: &Node<'_, StrDoc<BracesLang>>,
+    lang: BracesLang,
+    fn_returns: &BTreeMap<String, String>,
+) -> Option<Vec<String>> {
+    match kind {
         "type_cast_expression" | "as_expression" | "cast_expression" => infer_cast_type(node),
         "object_creation_expression" | "new_expression" => infer_new_expr_type(node),
         "struct_expression" | "composite_literal" => infer_struct_literal_type(node),
@@ -71,24 +82,34 @@ fn infer_fallback_or_bool(
         .field("operator")
         .map(|n| n.text().trim().to_string())
         .unwrap_or_default();
-    if matches!(op.as_str(), "or" | "??" | "||") {
-        let mut union = Vec::new();
-        for field in ["left", "right"] {
-            if let Some(child) = node.field(field)
-                && let Some(tys) = infer_expr_type(&child, lang, fn_returns)
-            {
-                for ty in tys {
-                    if !union.contains(&ty) {
-                        union.push(ty);
-                    }
-                }
+    if !matches!(op.as_str(), "or" | "??" | "||") {
+        return str_vec(lang_bool_candidates(lang));
+    }
+    let union = collect_fallback_branch_types(node, lang, fn_returns);
+    if union.is_empty() {
+        str_vec(lang_bool_candidates(lang))
+    } else {
+        union
+    }
+}
+
+fn collect_fallback_branch_types(
+    node: &Node<'_, StrDoc<BracesLang>>,
+    lang: BracesLang,
+    fn_returns: &BTreeMap<String, String>,
+) -> Vec<String> {
+    let mut union = Vec::new();
+    for field in ["left", "right"] {
+        let Some(child) = node.field(field) else {
+            continue;
+        };
+        for ty in infer_expr_type(&child, lang, fn_returns).unwrap_or_default() {
+            if !union.contains(&ty) {
+                union.push(ty);
             }
         }
-        if !union.is_empty() {
-            return union;
-        }
     }
-    str_vec(lang_bool_candidates(lang))
+    union
 }
 
 fn infer_await_type(

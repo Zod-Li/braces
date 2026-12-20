@@ -7,7 +7,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::RatchetError;
 
-pub const BASELINE_SCHEMA_V2: &str = "braces-ratchet-v2";
 pub const BASELINE_SCHEMA_V3: &str = "braces-ratchet-v3";
 
 /// Allowed multiplicity for a single stable semantic fingerprint.

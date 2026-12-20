@@ -86,6 +86,7 @@ fn two_layer_cfg(low: &str, high: &str) -> DagConfig {
         entrypoints: Vec::new(),
         enforce_entrypoint_reachability: false,
         library_roots: Vec::new(),
+        ..DagConfig::default()
     }
 }
 
@@ -117,6 +118,7 @@ fn rust_nested_use_inline_qualified_call_and_cargo_toml_edges_enforce_dag() -> T
         entrypoints: Vec::new(),
         enforce_entrypoint_reachability: false,
         library_roots: Vec::new(),
+        ..DagConfig::default()
     };
 
     let low = extract_facts(
@@ -301,6 +303,7 @@ fn scoped_dead_symbol_reachability_checks_all_kinds_local_shadow_and_barrel_reex
         ],
         enforce_entrypoint_reachability: true,
         library_roots: Vec::new(),
+        ..DagConfig::default()
     };
 
     let defs = extract_facts(
@@ -361,6 +364,47 @@ pub fn exported_live_fn() {}
     Ok(())
 }
 
+fn sample_polyglot_contracts_cfg() -> ContractsConfig {
+    ContractsConfig {
+        bindings: vec![
+            ContractBindingSpec {
+                name: "Trade".to_owned(),
+                invariants: vec![
+                    ContractInvariantKind::LosslessNumericPrecision,
+                    ContractInvariantKind::CompleteFields,
+                    ContractInvariantKind::UnixNanosOnly,
+                    ContractInvariantKind::PreservedRefinements,
+                ],
+                sources: vec![
+                    ContractSourceSpec { lang: ContractLang::Sql, path: "db/trade.sql".to_owned(), symbol: "trades".to_owned() },
+                    ContractSourceSpec { lang: ContractLang::Rust, path: "rust/trade.rs".to_owned(), symbol: "Trade".to_owned() },
+                ],
+                field_aliases: BTreeMap::from([("exec_at_ms".to_owned(), "exec_at_ns".to_owned())]),
+            },
+            ContractBindingSpec {
+                name: "Quote".to_owned(),
+                invariants: vec![
+                    ContractInvariantKind::LosslessNumericPrecision,
+                    ContractInvariantKind::PreservedRefinements,
+                ],
+                sources: vec![
+                    ContractSourceSpec { lang: ContractLang::Rust, path: "rust/quote.rs".to_owned(), symbol: "Quote".to_owned() },
+                    ContractSourceSpec { lang: ContractLang::Sql, path: "db/quote.sql".to_owned(), symbol: "quote".to_owned() },
+                ],
+                field_aliases: BTreeMap::new(),
+            },
+            ContractBindingSpec {
+                name: "Broken".to_owned(),
+                invariants: vec![ContractInvariantKind::CompleteFields],
+                sources: vec![
+                    ContractSourceSpec { lang: ContractLang::Sql, path: "db/broken.sql".to_owned(), symbol: "broken".to_owned() },
+                ],
+                field_aliases: BTreeMap::new(),
+            },
+        ],
+    }
+}
+
 #[test]
 fn polyglot_contracts_enforce_type_mismatch_extra_field_precision_refinements_and_sql_errors() {
     let dag = DagConfig::default();
@@ -412,39 +456,19 @@ fn polyglot_contracts_enforce_type_mismatch_extra_field_precision_refinements_an
         "CREATE TABLE broken (id BIGINT NOT NULL, INVALID SYNTAX ((( ;\n",
         &dag,
     );
+    let sql_unbound_broken = extract_facts(
+        "db/unbound_broken.sql",
+        BracesLang::Sql,
+        "CREATE TABLE unbound (id BIGINT NOT NULL, INVALID SYNTAX ((( ;\n",
+        &dag,
+    );
 
-    let cfg = ContractsConfig {
-        bindings: vec![
-            ContractBindingSpec {
-                name: "Trade".to_owned(),
-                invariants: vec![
-                    ContractInvariantKind::LosslessNumericPrecision,
-                    ContractInvariantKind::CompleteFields,
-                    ContractInvariantKind::UnixNanosOnly,
-                    ContractInvariantKind::PreservedRefinements,
-                ],
-                sources: vec![
-                    ContractSourceSpec { lang: ContractLang::Sql, path: "db/trade.sql".to_owned(), symbol: "trades".to_owned() },
-                    ContractSourceSpec { lang: ContractLang::Rust, path: "rust/trade.rs".to_owned(), symbol: "Trade".to_owned() },
-                ],
-                field_aliases: BTreeMap::from([("exec_at_ms".to_owned(), "exec_at_ns".to_owned())]),
-            },
-            ContractBindingSpec {
-                name: "Quote".to_owned(),
-                invariants: vec![
-                    ContractInvariantKind::LosslessNumericPrecision,
-                    ContractInvariantKind::PreservedRefinements,
-                ],
-                sources: vec![
-                    ContractSourceSpec { lang: ContractLang::Rust, path: "rust/quote.rs".to_owned(), symbol: "Quote".to_owned() },
-                    ContractSourceSpec { lang: ContractLang::Sql, path: "db/quote.sql".to_owned(), symbol: "quote".to_owned() },
-                ],
-                field_aliases: BTreeMap::new(),
-            },
-        ],
-    };
+    let cfg = sample_polyglot_contracts_cfg();
 
-    let report = verify_contract_bindings(&[sql_ok, rust_drift, rust_anchor, sql_peer, sql_broken], &cfg);
+    let report = verify_contract_bindings(
+        &[sql_ok, rust_drift, rust_anchor, sql_peer, sql_broken, sql_unbound_broken],
+        &cfg,
+    );
     let rule_ids: Vec<&str> = report.findings.iter().map(|f| f.rule_id.as_str()).collect();
     for expected in [
         "contract-type-mismatch",
@@ -460,6 +484,20 @@ fn polyglot_contracts_enforce_type_mismatch_extra_field_precision_refinements_an
             report.findings
         );
     }
+    // Scoped SQL parse errors (Phase 4): only bound `db/broken.sql` emits `contract-sql-parse-error`,
+    // never unbound `db/unbound_broken.sql`.
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "contract-sql-parse-error" && f.file_path == "db/broken.sql")
+    );
+    assert!(
+        !report
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "contract-sql-parse-error" && f.file_path == "db/unbound_broken.sql")
+    );
     // Symmetric precision loss on Quote (Float anchor -> Decimal peer).
     assert!(
         report
