@@ -246,5 +246,7 @@ fn make_tc_finding(
         fingerprint: fp,
         suppression_reason: None,
         description: None,
+        proof_class: None,
+        shape_metric: None,
     }
 }

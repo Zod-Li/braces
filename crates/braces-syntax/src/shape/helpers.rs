@@ -154,7 +154,26 @@ pub(super) fn make_shape_finding(
     rule_meta: ShapeRuleMeta<'_>,
     message: String,
 ) -> DiagnosticFinding {
-    let ast_hash = normalized_subtree_blake3(node);
+    make_shape_finding_with_metric(rel_path, node, qualname, rule_meta, message, Some(1))
+}
+
+pub(super) fn make_shape_finding_with_metric(
+    rel_path: &str,
+    node: &Node<'_, StrDoc<BracesLang>>,
+    qualname: &str,
+    rule_meta: ShapeRuleMeta<'_>,
+    message: String,
+    shape_metric: Option<u32>,
+) -> DiagnosticFinding {
+    // Type-level shape findings anchor on logical `(rule_id, qualname)` + monotonic `shape_metric`
+    // rather than hashing the entire class body (which caused false regressions on private method edits).
+    let ast_hash = if is_type_ceiling_shape_rule(rule_meta.rule_id) {
+        blake3::hash(format!("shape-type:{}:{qualname}", rule_meta.rule_id).as_bytes())
+            .to_hex()
+            .to_string()
+    } else {
+        normalized_subtree_blake3(node)
+    };
     let fingerprint =
         StableFingerprint::compute("braces-shape", rule_meta.rule_id, qualname, &ast_hash);
     let start = node.start_pos();
@@ -175,5 +194,19 @@ pub(super) fn make_shape_finding(
         fingerprint,
         suppression_reason: None,
         description: None,
+        proof_class: Some(braces_ir::ProofClass::SemanticSound),
+        shape_metric,
     }
+}
+
+fn is_type_ceiling_shape_rule(rule_id: &str) -> bool {
+    matches!(
+        rule_id,
+        "shape-boolean-state-explosion"
+            | "shape-nullable-product-explosion"
+            | "shape-sparse-tag-payload"
+            | "shape-leaky-mutable-state"
+            | "shape-parallel-option-result"
+            | "shape-stringly-typed-discriminant"
+    )
 }

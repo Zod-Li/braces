@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use braces_ir::{
-    DiagnosticFinding, FileSemanticFacts, FindingCategory, Severity, SourceSpan,
+    DiagnosticFinding, FileSemanticFacts, FindingCategory, ProofClass, Severity, SourceSpan,
     StableFingerprint, SymbolDef, SymbolKind,
 };
 
@@ -119,6 +119,8 @@ pub(super) fn make_dead_symbol_finding(sym: &SymbolDef) -> DiagnosticFinding {
         fingerprint: fp,
         suppression_reason: None,
         description: None,
+        proof_class: Some(ProofClass::OpenWorldHeuristic),
+        shape_metric: None,
     }
 }
 
@@ -151,6 +153,8 @@ pub(super) fn make_dead_private_symbol_finding(sym: &SymbolDef) -> DiagnosticFin
         fingerprint: fp,
         suppression_reason: None,
         description: None,
+        proof_class: Some(ProofClass::SemanticSound),
+        shape_metric: None,
     }
 }
 
@@ -183,6 +187,8 @@ pub(super) fn make_dead_deprecated_finding(sym: &SymbolDef) -> DiagnosticFinding
         fingerprint: fp,
         suppression_reason: None,
         description: None,
+        proof_class: Some(ProofClass::SemanticSound),
+        shape_metric: None,
     }
 }
 
@@ -220,5 +226,7 @@ pub(super) fn make_legacy_usage_finding(
         fingerprint: fp,
         suppression_reason: None,
         description: None,
+        proof_class: Some(ProofClass::SemanticSound),
+        shape_metric: None,
     }
 }

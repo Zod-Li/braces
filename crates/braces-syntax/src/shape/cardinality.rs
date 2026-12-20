@@ -9,7 +9,8 @@ use super::ShapeCtx;
 use super::extract::TypeFieldMeta;
 use super::helpers::{
     ShapeRuleMeta, has_partial_default_marker, is_bool_type, is_nullable_type,
-    is_public_type_record, make_shape_finding, matches_configured_field,
+    is_public_type_record, make_shape_finding, make_shape_finding_with_metric,
+    matches_configured_field,
 };
 use super::newtype::resolve_field_base_type;
 
@@ -43,7 +44,7 @@ pub(super) fn check_boolean_explosion(
         let msg = format!(
             "type `{type_name}` has {bool_count} boolean fields (threshold >= {threshold}, max allowed {max_allowed}); replace boolean state combinations with an explicit sum type / enum"
         );
-        out.push(make_shape_finding(
+        out.push(make_shape_finding_with_metric(
             ctx.rel_path,
             node,
             type_name,
@@ -52,6 +53,7 @@ pub(super) fn check_boolean_explosion(
                 severity: Severity::Warning,
             },
             msg,
+            Some(bool_count),
         ));
     }
 }
@@ -115,7 +117,7 @@ pub(super) fn check_nullable_product_explosion(
             "exported type `{type_name}` has {nullable_count}/{} nullable fields (threshold >= {threshold}, max allowed {max_allowed}); sparse Option bags create 2^{nullable_count} combinations — model mutually-exclusive modes as an algebraic enum",
             fields.len(),
         );
-        out.push(make_shape_finding(
+        out.push(make_shape_finding_with_metric(
             ctx.rel_path,
             node,
             type_name,
@@ -124,6 +126,7 @@ pub(super) fn check_nullable_product_explosion(
                 severity: Severity::Warning,
             },
             msg,
+            Some(nullable_u32),
         ));
     }
 }
@@ -152,7 +155,7 @@ pub(super) fn check_sparse_tag_payload(
             "type `{type_name}` pairs discriminant `{}` with {nullable_count} nullable fields; replace sparse tag+Option product with an algebraic enum / tagged union carrying variant payloads",
             tag.name
         );
-        out.push(make_shape_finding(
+        out.push(make_shape_finding_with_metric(
             ctx.rel_path,
             node,
             type_name,
@@ -161,6 +164,7 @@ pub(super) fn check_sparse_tag_payload(
                 severity: Severity::Warning,
             },
             msg,
+            Some(u32::try_from(nullable_count).unwrap_or(u32::MAX)),
         ));
     }
 }

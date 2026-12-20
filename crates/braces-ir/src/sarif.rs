@@ -231,6 +231,8 @@ fn sarif_result_to_finding(run_tool: &str, result: SarifResult) -> Result<Diagno
         fingerprint: fp,
         suppression_reason: result.properties.get("suppressionReason").cloned(),
         description: result.properties.get("description").cloned(),
+        proof_class: None,
+        shape_metric: None,
     })
 }
 

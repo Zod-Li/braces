@@ -108,6 +108,35 @@ impl SlotCache {
         self.get_slots(SIG_SLOTS_TABLE, queries)
     }
 
+    /// Reads stored signature summaries for specific paths regardless of cache key.
+    #[must_use]
+    pub fn get_any_sig_slots(&self, paths: &[String]) -> BTreeMap<String, FileSigSummary> {
+        let mut out = BTreeMap::new();
+        if paths.is_empty() {
+            return out;
+        }
+        let Ok(guard) = self.ro.lock() else {
+            return out;
+        };
+        let Some(ro) = guard.as_ref() else {
+            return out;
+        };
+        let Ok(read_txn) = ro.begin_read() else {
+            return out;
+        };
+        let Ok(table) = read_txn.open_table(SIG_SLOTS_TABLE) else {
+            return out;
+        };
+        for rel in paths {
+            if let Ok(Some(val)) = table.get(rel.as_str())
+                && let Some(summary) = decode_any_slot::<FileSigSummary>(val.value())
+            {
+                out.insert(rel.clone(), summary);
+            }
+        }
+        out
+    }
+
     /// Reads all stored signature summaries regardless of key (for reverse-dependency indexing).
     #[must_use]
     pub fn list_all_sig_slots(&self) -> BTreeMap<String, FileSigSummary> {

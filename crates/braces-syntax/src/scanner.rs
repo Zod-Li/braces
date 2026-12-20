@@ -217,6 +217,8 @@ pub fn check_prompt_budgets(
                 fingerprint: fp,
                 suppression_reason: None,
                 description: None,
+                proof_class: None,
+                shape_metric: None,
             });
         }
     }

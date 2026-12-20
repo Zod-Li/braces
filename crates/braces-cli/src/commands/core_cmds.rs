@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use braces_ir::{BracesManifest, ScanReport, generate_manifest_json_schema, to_sarif_json};
-use braces_ratchet::{RatchetVerdict, evaluate_ratchet};
+use braces_ratchet::{RatchetVerdict, evaluate_ratchet_with_waivers};
 use braces_semantic::{
     DagReport, analyze_architecture_dag_with_extra_edges, verify_contract_bindings,
 };
@@ -17,6 +17,7 @@ use crate::pipeline::{
     PipelineOutput, merge_external_sarif, run_full_pipeline, run_full_pipeline_default_suite,
     run_full_pipeline_with_registry,
 };
+use crate::slice_eval::{evaluate_slice_files, load_tracked_waivers};
 use crate::toolchain::{ToolchainCacheCtx, run_toolchain_gates_cached};
 use crate::workspace_root::{matches_rel_filters, resolve_workspace};
 
@@ -37,6 +38,7 @@ pub struct CheckCliArgs<'a> {
     pub sarif_opt: Option<&'a Path>,
     pub import_sarif: &'a [PathBuf],
     pub run_toolchain: bool,
+    pub slice_mode: bool,
     pub format: OutputFormat,
     pub use_cache: bool,
 }
@@ -122,6 +124,9 @@ pub fn cmd_check(args: &CheckCliArgs<'_>) -> u8 {
     else {
         return EXIT_ERROR;
     };
+    if args.slice_mode && !ws.rel_filters.is_empty() {
+        return run_slice_check(&ws, args.format);
+    }
     let Ok(suite) = load_and_verify_rules(&ws.root, &ws.manifest) else {
         return EXIT_GATE_VIOLATION;
     };
@@ -130,6 +135,7 @@ pub fn cmd_check(args: &CheckCliArgs<'_>) -> u8 {
     else {
         return EXIT_ERROR;
     };
+    let waivers = load_tracked_waivers(&ws.base_dir);
     let Ok(mut out) =
         run_full_pipeline_with_registry(&ws.root, &ws.manifest, args.use_cache, &suite)
             .map_err(|m| eprintln!("[braces] scan failed: {m}"))
@@ -142,7 +148,7 @@ pub fn cmd_check(args: &CheckCliArgs<'_>) -> u8 {
     if let Err(code) = maybe_write_sarif(&out.report, args.sarif_opt) {
         return code;
     }
-    match evaluate_ratchet(&baseline, &out.report, &ws.manifest.ratchet) {
+    match evaluate_ratchet_with_waivers(&baseline, &out.report, &ws.manifest.ratchet, &waivers) {
         Ok(mut verdict) => {
             if !ws.rel_filters.is_empty() {
                 verdict
@@ -159,6 +165,32 @@ pub fn cmd_check(args: &CheckCliArgs<'_>) -> u8 {
         }
         Err(err) => {
             eprintln!("[braces] ratchet evaluation failed: {err}");
+            EXIT_ERROR
+        }
+    }
+}
+
+fn run_slice_check(ws: &crate::workspace_root::ResolvedWorkspace, format: OutputFormat) -> u8 {
+    match evaluate_slice_files(&ws.root, &ws.manifest, &ws.base_dir, &ws.rel_filters, true) {
+        Ok(res) => {
+            if format == OutputFormat::Text {
+                eprintln!(
+                    "[braces slice] files={} induced={} early_cutoff={} duration={}ms",
+                    res.eval_files.len(),
+                    res.induced_files.len(),
+                    res.early_cutoff_hit,
+                    res.duration_ms
+                );
+            }
+            print_verdict(&res.verdict, format);
+            if res.verdict.passed {
+                EXIT_OK
+            } else {
+                EXIT_GATE_VIOLATION
+            }
+        }
+        Err(msg) => {
+            eprintln!("[braces] slice check failed: {msg}");
             EXIT_ERROR
         }
     }

@@ -53,6 +53,57 @@ pub struct SourceSpan {
     pub end_col: u32,
 }
 
+/// Compile-time proof/soundness tier governing deterministic blocking vs advisory semantics.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum ProofClass {
+    #[default]
+    SyntacticExact,
+    SemanticSound,
+    OpenWorldHeuristic,
+}
+
+/// Returns the deterministic proof tier for a diagnostic category and rule ID.
+#[must_use]
+pub fn default_proof_class(category: FindingCategory, rule_id: &str) -> ProofClass {
+    match category {
+        FindingCategory::RuleViolation
+        | FindingCategory::EscapeHatch
+        | FindingCategory::EntropyOutlier
+        | FindingCategory::PromptBudget
+        | FindingCategory::ToolchainGate => ProofClass::SyntacticExact,
+        FindingCategory::ArchitectureDag
+        | FindingCategory::ContractDrift
+        | FindingCategory::FormalViolation
+        | FindingCategory::ShapeViolation
+        | FindingCategory::PluginFinding => ProofClass::SemanticSound,
+        FindingCategory::DeadSymbol => {
+            if rule_id == "dead-private-symbol" {
+                ProofClass::SemanticSound
+            } else {
+                ProofClass::OpenWorldHeuristic
+            }
+        }
+    }
+}
+
+/// Git-tracked, L1-protected waiver entry referencing an exact semantic fingerprint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WaiverEntry {
+    pub fingerprint_id: String,
+    pub rule_id: String,
+    pub file_path: String,
+    pub owner: String,
+    pub reason: String,
+}
+
+/// Git-tracked waivers ledger (`config/braces_waivers.toml`), strictly immutable to agents.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct WaiversFile {
+    pub waivers: Vec<WaiverEntry>,
+}
+
 /// Single diagnostic finding normalized into `braces-ir`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DiagnosticFinding {
@@ -68,6 +119,10 @@ pub struct DiagnosticFinding {
     pub suppression_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof_class: Option<ProofClass>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape_metric: Option<u32>,
 }
 
 /// Structural entropy metrics for a single production function or method.

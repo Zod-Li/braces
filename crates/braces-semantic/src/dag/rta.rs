@@ -46,7 +46,14 @@ impl<'a> RtaState<'a> {
         if matches!(sym.kind, SymbolKind::Type | SymbolKind::TraitOrInterface) {
             let pkg = graph.sym_norm_pkgs[id].as_str();
             if self.live_types.insert((pkg, sym.name.as_str())) {
-                for mid in graph.implicit_runtime_method_ids(pkg, &sym.name) { self.mark_live(mid, graph); }
+                for mid in graph.implicit_runtime_method_ids(pkg, &sym.name) {
+                    self.mark_live(mid, graph);
+                }
+                if sym.is_in_seam || sym.kind == SymbolKind::TraitOrInterface {
+                    for mid in graph.public_method_ids(pkg, &sym.name) {
+                        self.mark_live(mid, graph);
+                    }
+                }
             }
             self.live_type_names.insert(sym.name.as_str());
         }

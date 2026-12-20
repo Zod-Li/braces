@@ -3,7 +3,7 @@ use std::path::Path;
 
 use braces_attest::verify_stage3_integrity;
 use braces_ir::{BracesManifest, ContractBindingSpec, FindingCategory};
-use braces_ratchet::{RatchetViolation, evaluate_ratchet};
+use braces_ratchet::{RatchetViolation, evaluate_ratchet_with_waivers};
 use braces_syntax::{load_rule_suite, sort_report, verify_rule_suite};
 use serde_json::{Value, json};
 
@@ -12,8 +12,9 @@ use crate::commands::{
     EXIT_ERROR, EXIT_GATE_VIOLATION, EXIT_INDETERMINATE, EXIT_OK, load_manifest_ok,
     load_or_empty_baseline, resolve_baseline_path,
 };
-use crate::pipeline::{run_full_pipeline, run_full_pipeline_with_registry};
+use crate::pipeline::run_full_pipeline_with_registry;
 use crate::provenance::BinaryProvenance;
+use crate::slice_eval::{evaluate_slice_files, load_tracked_waivers};
 use crate::toolchain::{ToolchainCacheCtx, run_toolchain_gates_cached};
 
 const MAX_DISPLAYED_FAILURES: usize = 12;
@@ -130,7 +131,8 @@ pub fn evaluate_workspace_gate(
         sort_report(&mut out.report);
     }
 
-    let verdict = evaluate_ratchet(&baseline, &out.report, &manifest.ratchet)
+    let waivers = load_tracked_waivers(base_dir);
+    let verdict = evaluate_ratchet_with_waivers(&baseline, &out.report, &manifest.ratchet, &waivers)
         .map_err(|e| format!("ratchet evaluation: {e}"))?;
     for v in &verdict.violations {
         failures.push(format!(
@@ -150,21 +152,24 @@ pub fn evaluate_workspace_gate(
     })
 }
 
-/// Evaluates newly introduced ratchet violations scoped to a recently edited path,
-/// exempting `DeadSymbol` (bottom-up authoring) and penetrating bidirectional `ContractDrift` anchor bindings.
+/// Evaluates newly introduced ratchet violations scoped to a recently edited path
+/// using Tier-2 `SliceLocal` (`< 50ms`) instead of running a full-workspace RTA scan.
 pub fn evaluate_edited_file_violations(
     repo_root: &Path,
     manifest: &BracesManifest,
     base_dir: &Path,
     edited_rel: &str,
 ) -> Result<Vec<String>, String> {
-    let baseline_path = resolve_baseline_path(base_dir, manifest);
-    let baseline = load_or_empty_baseline(&baseline_path)?;
-    let (scan_rep, _) = run_full_pipeline(repo_root, manifest, true)?;
-    let verdict = evaluate_ratchet(&baseline, &scan_rep, &manifest.ratchet)
-        .map_err(|e| format!("ratchet evaluation: {e}"))?;
     let edited_norm = normalize_rel_path(edited_rel);
-    let hits = verdict
+    let res = evaluate_slice_files(
+        repo_root,
+        manifest,
+        base_dir,
+        std::slice::from_ref(&edited_norm),
+        false,
+    )?;
+    let hits = res
+        .verdict
         .violations
         .into_iter()
         .filter(|v| matches_edited_violation(v, &edited_norm, &manifest.contracts.bindings))

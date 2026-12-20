@@ -218,7 +218,7 @@ fn compute_stage2_unit_key(
     slice_hash: &str,
 ) -> String {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"braces:unit:v41\0");
+    hasher.update(b"braces:unit:v42\0");
     for part in [
         base_cfg_hash,
         manifest_digest,
@@ -418,9 +418,10 @@ fn append_cross_file_findings(
     report: &mut ScanReport,
 ) -> Result<(Option<DagReport>, Option<ContractReport>), String> {
     let dag_report = if manifest.architecture.dag.is_enabled() {
+        let effective_dag = merge_stage2_contract_lock_seeds(repo_root, &manifest.architecture.dag);
         let rep = analyze_architecture_dag_with_extra_edges(
             facts,
-            &manifest.architecture.dag,
+            &effective_dag,
             pkg_registry.manifest_edges(),
         )
         .map_err(|e| format!("dag check: {e}"))?;
@@ -439,4 +440,24 @@ fn append_cross_file_findings(
     let prompt_findings = check_prompt_budgets(repo_root, manifest).map_err(|e| e.to_string())?;
     report.findings.extend(prompt_findings);
     Ok((dag_report, contract_report))
+}
+
+fn merge_stage2_contract_lock_seeds(repo_root: &Path, dag_cfg: &DagConfig) -> DagConfig {
+    let lock_path = repo_root.join(".git/braces/contracts.lock.json");
+    let Ok(raw) = fs::read_to_string(lock_path) else {
+        return dag_cfg.clone();
+    };
+    let Ok(lock) = serde_json::from_str::<braces_attest::ContractLockFile>(&raw) else {
+        return dag_cfg.clone();
+    };
+    if lock.contracts.is_empty() {
+        return dag_cfg.clone();
+    }
+    let mut merged = dag_cfg.clone();
+    for rel in lock.contracts.keys() {
+        if !merged.public_roots.contains(rel) {
+            merged.public_roots.push(rel.clone());
+        }
+    }
+    merged
 }

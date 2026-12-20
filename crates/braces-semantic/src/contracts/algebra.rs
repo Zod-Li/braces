@@ -421,6 +421,8 @@ pub(crate) fn append_sql_parse_error_findings(
                 fingerprint: fp,
                 suppression_reason: None,
                 description: None,
+                proof_class: None,
+                shape_metric: None,
             });
         }
     }
@@ -480,5 +482,7 @@ pub(crate) fn make_contract_finding(
         fingerprint: fp,
         suppression_reason: None,
         description: None,
+        proof_class: None,
+        shape_metric: None,
     }
 }

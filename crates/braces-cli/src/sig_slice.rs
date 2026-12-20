@@ -12,7 +12,7 @@ use rayon::prelude::*;
 
 use crate::sig_sym_deps::{SymbolPkgIndex, fold_condensation_hashes, hash_kv};
 
-const SIG_CACHE_SALT: &str = "braces:sig:v37";
+const SIG_CACHE_SALT: &str = "braces:sig:v38";
 
 /// Pre-read repository source file with canonical package identity and Stage-1 cache key.
 pub struct RawSource {
@@ -202,14 +202,39 @@ fn extract_file_sig_summary(
     );
     let direct_imported_pkgs =
         collect_direct_imported_pkgs(&src.pkg_id, &extracted.edges, pkg_registry);
+    let mut referenced_external_idents: BTreeSet<String> = extracted
+        .bindings
+        .iter()
+        .map(|b| b.exported_name.clone())
+        .filter(|n| !n.is_empty() && n != "*")
+        .collect();
+    for edge in &extracted.edges {
+        if let Some(last) = edge.target_segments.last()
+            && !last.is_empty()
+            && last != "*"
+        {
+            referenced_external_idents.insert(last.clone());
+        }
+    }
+    let mut seam_exports: BTreeSet<String> = extracted.reexports.into_iter().collect();
+    let declared_types = env.exported_declared_types();
+    let exported_fn_returns = env.exported_fn_returns_for_path(&src.rel_path);
+    for t in &declared_types {
+        seam_exports.insert(t.clone());
+    }
+    for f in exported_fn_returns.keys() {
+        seam_exports.insert(f.clone());
+    }
     let summary = FileSigSummary {
         file_path: src.rel_path.clone(),
         package: src.pkg_id.clone(),
-        declared_types: env.exported_declared_types(),
-        exported_fn_returns: env.exported_fn_returns_for_path(&src.rel_path),
+        declared_types,
+        exported_fn_returns,
         exported_type_fields: env.exported_type_fields(),
         newtypes: env.exported_newtypes(),
         direct_imported_pkgs,
+        referenced_external_idents: referenced_external_idents.into_iter().collect(),
+        seam_exports: seam_exports.into_iter().collect(),
     };
     (src.rel_path.clone(), src.sig_key.clone(), summary)
 }

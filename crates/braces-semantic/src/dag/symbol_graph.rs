@@ -38,6 +38,8 @@ pub(super) struct SymbolGraph<'a> {
     pub wildcard_bindings: HashMap<&'a str, Vec<&'a ImportSymbolBinding>>,
     pub trait_impls: Vec<(&'a FileSemanticFacts, &'a ScopedCallerRefs)>,
     pub repo_traits: HashSet<&'a str>,
+    pub trait_required_methods: HashMap<&'a str, HashSet<&'a str>>,
+    pub type_defined_methods: HashMap<(String, &'a str), HashSet<&'a str>>,
     pub all_declared_types: HashSet<&'a str>,
     pub supertypes_of: HashMap<&'a str, Vec<&'a str>>,
     pub subtypes_of: HashMap<&'a str, Vec<&'a str>>,
@@ -65,6 +67,8 @@ impl<'a> SymbolGraph<'a> {
             wildcard_bindings: HashMap::new(),
             trait_impls: Vec::new(),
             repo_traits: HashSet::new(),
+            trait_required_methods: HashMap::new(),
+            type_defined_methods: HashMap::new(),
             all_declared_types: HashSet::new(),
             supertypes_of: HashMap::new(),
             subtypes_of: HashMap::new(),
@@ -74,7 +78,45 @@ impl<'a> SymbolGraph<'a> {
         for &f in facts {
             graph.index_file(f);
         }
+        graph.index_structural_method_sets();
         graph
+    }
+
+    fn index_structural_method_sets(&mut self) {
+        for (id, sym) in self.symbols.iter().enumerate() {
+            if sym.kind != SymbolKind::Method || !sym.is_public {
+                continue;
+            }
+            let Some(owner) = sym.owner_type.as_deref() else {
+                continue;
+            };
+            if self.repo_traits.contains(owner) {
+                self.trait_required_methods
+                    .entry(owner)
+                    .or_default()
+                    .insert(sym.name.as_str());
+            } else {
+                let pkg = self.sym_norm_pkgs[id].clone();
+                self.type_defined_methods
+                    .entry((pkg, owner))
+                    .or_default()
+                    .insert(sym.name.as_str());
+            }
+        }
+    }
+
+    pub(super) fn public_method_ids(&self, pkg: &str, owner: &str) -> Vec<SymId> {
+        let mut out = Vec::new();
+        for (id, sym) in self.symbols.iter().enumerate() {
+            if sym.is_public
+                && matches!(sym.kind, SymbolKind::Method | SymbolKind::Function)
+                && sym.owner_type.as_deref() == Some(owner)
+                && self.sym_norm_pkgs[id] == pkg
+            {
+                out.push(id);
+            }
+        }
+        out
     }
 
     fn index_file(&mut self, f: &'a FileSemanticFacts) {

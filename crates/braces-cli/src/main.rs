@@ -5,6 +5,7 @@ mod pipeline;
 mod provenance;
 mod sig_slice;
 mod sig_sym_deps;
+mod slice_eval;
 mod toolchain;
 mod workspace_root;
 
@@ -49,6 +50,7 @@ fn dispatch(cmd: Command) -> u8 {
             sarif,
             import_sarif,
             toolchain,
+            slice,
             format,
             no_cache,
         } => commands::core_cmds::cmd_check(&commands::core_cmds::CheckCliArgs {
@@ -58,6 +60,7 @@ fn dispatch(cmd: Command) -> u8 {
             sarif_opt: sarif.as_deref(),
             import_sarif: &import_sarif,
             run_toolchain: toolchain,
+            slice_mode: slice,
             format,
             use_cache: !no_cache,
         }),

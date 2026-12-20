@@ -457,5 +457,7 @@ pub(super) fn build_escape_finding(
         fingerprint,
         suppression_reason: spec.reason.clone(),
         description: None,
+        proof_class: None,
+        shape_metric: None,
     }
 }

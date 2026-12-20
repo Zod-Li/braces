@@ -78,7 +78,13 @@ impl<'a> SymbolGraph<'a> {
     ) -> Vec<SymId> {
         let mut out = Vec::new();
         if self.repo_traits.contains(base_owner) {
-            self.collect_structural_trait_targets(base_pkg, method_name, live_types, &mut out);
+            self.collect_structural_trait_targets(
+                base_pkg,
+                base_owner,
+                method_name,
+                live_types,
+                &mut out,
+            );
         }
         if self.subtypes_of.contains_key(base_owner) {
             self.collect_subclass_targets(base_pkg, base_owner, method_name, live_types, &mut out);
@@ -89,22 +95,34 @@ impl<'a> SymbolGraph<'a> {
     fn collect_structural_trait_targets(
         &self,
         base_pkg: &str,
+        base_owner: &str,
         method_name: &str,
         live_types: &HashSet<(&str, &str)>,
         out: &mut Vec<SymId>,
     ) {
+        if let Some(decl_ids) = self.by_owner_and_member.get(&(base_owner, method_name)) {
+            out.extend(decl_ids.iter().copied());
+        }
         let Some(cands) = self.by_method_name.get(method_name) else {
             return;
         };
+        let required = self.trait_required_methods.get(base_owner);
         for &cand_id in cands {
             let cand_pkg = self.sym_norm_pkgs[cand_id].as_str();
             let linked = pkg_can_reach(base_pkg, cand_pkg, self.pkg_reach)
                 || pkg_can_reach(cand_pkg, base_pkg, self.pkg_reach);
-            let live_owner = self.symbols[cand_id]
-                .owner_type
-                .as_deref()
-                .is_some_and(|o| live_types.contains(&(cand_pkg, o)));
-            if linked && live_owner {
+            let Some(owner) = self.symbols[cand_id].owner_type.as_deref() else {
+                continue;
+            };
+            let live_owner = live_types.contains(&(cand_pkg, owner));
+            let satisfies_shape = required.is_none_or(|req| {
+                req.is_empty()
+                    || self
+                        .type_defined_methods
+                        .get(&(cand_pkg.to_string(), owner))
+                        .is_some_and(|defined| req.is_subset(defined))
+            });
+            if linked && live_owner && satisfies_shape {
                 out.push(cand_id);
             }
         }

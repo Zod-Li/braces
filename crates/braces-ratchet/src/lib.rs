@@ -4,9 +4,11 @@ pub mod baseline;
 pub mod error;
 pub mod evaluator;
 
-pub use baseline::{BASELINE_SCHEMA_V2, FingerprintAllowance, FunctionCeiling, RatchetBaseline};
+pub use baseline::{
+    BASELINE_SCHEMA_V2, BASELINE_SCHEMA_V3, FingerprintAllowance, FunctionCeiling, RatchetBaseline,
+};
 pub use error::RatchetError;
 pub use evaluator::{
     RatchetVerdict, RatchetViolation, TightenSummary, ViolationKind, evaluate_ratchet,
-    init_baseline, tighten_baseline,
+    evaluate_ratchet_with_waivers, init_baseline, tighten_baseline,
 };

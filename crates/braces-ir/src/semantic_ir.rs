@@ -133,6 +133,10 @@ pub struct FileSigSummary {
     pub newtypes: BTreeMap<String, NewtypeFacts>,
     #[serde(default)]
     pub direct_imported_pkgs: Vec<String>,
+    #[serde(default)]
+    pub referenced_external_idents: Vec<String>,
+    #[serde(default)]
+    pub seam_exports: Vec<String>,
 }
 
 /// Cached per-file semantic facts stored alongside diagnostics in `redb`.

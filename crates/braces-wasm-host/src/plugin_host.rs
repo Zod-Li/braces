@@ -165,6 +165,8 @@ fn decode_packed_findings(
             fingerprint: fp,
             suppression_reason: None,
             description: None,
+            proof_class: None,
+            shape_metric: None,
         });
     }
     Ok(())

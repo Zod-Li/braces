@@ -119,6 +119,8 @@ pub enum Command {
         import_sarif: Vec<PathBuf>,
         #[arg(long)]
         toolchain: bool,
+        #[arg(long)]
+        slice: bool,
         #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
         format: OutputFormat,
         #[arg(long)]

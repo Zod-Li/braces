@@ -419,6 +419,8 @@ fn node_match_to_finding(
         fingerprint,
         suppression_reason: None,
         description: description.map(ToString::to_string),
+        proof_class: None,
+        shape_metric: None,
     }
 }
 

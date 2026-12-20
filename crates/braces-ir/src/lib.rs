@@ -23,7 +23,8 @@ pub use contract_ir::{
 };
 pub use diagnostic::{
     DiagnosticFinding, EscapeHatchKind, FileEntropyReport, FindingCategory, FunctionEntropyMetric,
-    ScanReport, Severity, SourceSpan, TestAssertionFileCount,
+    ProofClass, ScanReport, Severity, SourceSpan, TestAssertionFileCount, WaiverEntry, WaiversFile,
+    default_proof_class,
 };
 pub use error::IrError;
 pub use fingerprint::StableFingerprint;

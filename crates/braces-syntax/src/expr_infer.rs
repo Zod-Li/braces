@@ -49,8 +49,8 @@ fn infer_compound_expr_type(
         | "additive_expression"
         | "multiplicative_expression" => infer_binary_expr_type(node, lang, fn_returns),
         "await_expression" | "await" => infer_await_type(node, lang, fn_returns),
+        "boolean_operator" => Some(infer_fallback_or_bool(node, lang, fn_returns)),
         "comparison_operator"
-        | "boolean_operator"
         | "comparison_expression"
         | "conjunction_expression"
         | "disjunction_expression" => Some(str_vec(lang_bool_candidates(lang))),
@@ -60,6 +60,35 @@ fn infer_compound_expr_type(
         "call_expression" | "call" | "method_invocation" => infer_call_type(node, lang, fn_returns),
         _ => None,
     }
+}
+
+fn infer_fallback_or_bool(
+    node: &Node<'_, StrDoc<BracesLang>>,
+    lang: BracesLang,
+    fn_returns: &BTreeMap<String, String>,
+) -> Vec<String> {
+    let op = node
+        .field("operator")
+        .map(|n| n.text().trim().to_string())
+        .unwrap_or_default();
+    if matches!(op.as_str(), "or" | "??" | "||") {
+        let mut union = Vec::new();
+        for field in ["left", "right"] {
+            if let Some(child) = node.field(field)
+                && let Some(tys) = infer_expr_type(&child, lang, fn_returns)
+            {
+                for ty in tys {
+                    if !union.contains(&ty) {
+                        union.push(ty);
+                    }
+                }
+            }
+        }
+        if !union.is_empty() {
+            return union;
+        }
+    }
+    str_vec(lang_bool_candidates(lang))
 }
 
 fn infer_await_type(

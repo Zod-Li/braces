@@ -1,7 +1,7 @@
 mod reloc;
 mod tighten;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use braces_ir::{
     DiagnosticFinding, EntropyLimits, FindingCategory, FunctionEntropyMetric, RatchetConfig,
@@ -73,9 +73,20 @@ pub fn evaluate_ratchet(
     report: &ScanReport,
     cfg: &RatchetConfig,
 ) -> Result<RatchetVerdict, RatchetError> {
+    let empty_waivers = BTreeSet::new();
+    evaluate_ratchet_with_waivers(baseline, report, cfg, &empty_waivers)
+}
+
+/// Evaluates `report` monotonically against `baseline`, `cfg`, and L1-protected tracked `waived_fps`.
+pub fn evaluate_ratchet_with_waivers(
+    baseline: &RatchetBaseline,
+    report: &ScanReport,
+    cfg: &RatchetConfig,
+    waived_fps: &BTreeSet<String>,
+) -> Result<RatchetVerdict, RatchetError> {
     let zero_tol = build_glob_set(&cfg.escape_hatches.zero_tolerance_in)?;
     let mut violations = Vec::new();
-    check_findings(baseline, report, cfg, &zero_tol, &mut violations);
+    check_findings(baseline, report, cfg, &zero_tol, waived_fps, &mut violations);
     check_file_loc(baseline, report, &cfg.entropy, &mut violations);
     check_function_entropy(baseline, report, &cfg.entropy, &mut violations);
     let curr_assertions = sum_assertions(report);
@@ -94,41 +105,165 @@ fn check_findings(
     report: &ScanReport,
     cfg: &RatchetConfig,
     zero_tol: &GlobSet,
+    waived_fps: &BTreeSet<String>,
     violations: &mut Vec<RatchetViolation>,
 ) {
-    let mut counts: BTreeMap<&str, u32> = BTreeMap::new();
+    let use_scoped = !baseline.scoped_fingerprints.is_empty();
+    let relocated_scoped = if use_scoped {
+        compute_scoped_relocations(baseline, &report.findings)
+    } else {
+        BTreeMap::new()
+    };
+    let mut counts: BTreeMap<String, u32> = BTreeMap::new();
     for f in &report.findings {
-        let count_ref = counts.entry(f.fingerprint.exact_id.as_str()).or_insert(0);
+        let key = quota_key(use_scoped, f);
+        let count_ref = counts.entry(key).or_insert(0);
         *count_ref = count_ref.saturating_add(1);
     }
 
-    let mut seen_for_fp: BTreeMap<&str, u32> = BTreeMap::new();
+    let mut seen_for_key: BTreeMap<String, u32> = BTreeMap::new();
     for f in &report.findings {
-        if zero_tol.is_match(&f.file_path) {
-            violations.push(RatchetViolation {
-                kind: ViolationKind::ZeroToleranceFinding,
-                rule_id: f.rule_id.clone(),
-                file_path: f.file_path.clone(),
-                line: f.span.start_line,
-                message: format!("zero-tolerance path matched `{}`: {}", f.rule_id, f.message),
-                description: f.description.clone(),
-                category: f.category,
-            });
+        let fp_id = f.fingerprint.exact_id.as_str();
+        if waived_fps.contains(fp_id) {
             continue;
         }
-        let fp_id = f.fingerprint.exact_id.as_str();
-        let allowed = baseline.allowed_count(fp_id);
-        let seen = seen_for_fp.entry(fp_id).or_insert(0);
+        if zero_tol.is_match(&f.file_path) {
+            violations.push(make_zero_tol_violation(f));
+            continue;
+        }
+        if let Some(handled) = check_type_shape_ceiling(baseline, f, violations)
+            && handled
+        {
+            continue;
+        }
+        let key = quota_key(use_scoped, f);
+        let allowed = if use_scoped {
+            baseline
+                .scoped_allowed_count(&f.file_path, fp_id)
+                .or_else(|| relocated_scoped.get(&key).copied())
+                .unwrap_or(0)
+        } else {
+            baseline.allowed_count(fp_id)
+        };
+        let seen = seen_for_key.entry(key.clone()).or_insert(0);
         *seen = seen.saturating_add(1);
         if *seen > allowed {
             violations.push(classify_excess_finding(
                 f,
                 cfg,
-                *counts.get(fp_id).unwrap_or(&0),
+                *counts.get(&key).unwrap_or(&0),
                 allowed,
             ));
         }
     }
+}
+
+fn quota_key(use_scoped: bool, f: &DiagnosticFinding) -> String {
+    if use_scoped {
+        format!("{}::{}", f.file_path, f.fingerprint.exact_id)
+    } else {
+        f.fingerprint.exact_id.clone()
+    }
+}
+
+fn make_zero_tol_violation(f: &DiagnosticFinding) -> RatchetViolation {
+    RatchetViolation {
+        kind: ViolationKind::ZeroToleranceFinding,
+        rule_id: f.rule_id.clone(),
+        file_path: f.file_path.clone(),
+        line: f.span.start_line,
+        message: format!("zero-tolerance path matched `{}`: {}", f.rule_id, f.message),
+        description: f.description.clone(),
+        category: f.category,
+    }
+}
+
+fn check_type_shape_ceiling(
+    baseline: &RatchetBaseline,
+    f: &DiagnosticFinding,
+    violations: &mut Vec<RatchetViolation>,
+) -> Option<bool> {
+    if f.category != FindingCategory::ShapeViolation {
+        return None;
+    }
+    if baseline.type_shape_ceilings.is_empty() {
+        // Seamless v2 baseline bridge: match grandfathered legacy type-level shape allowances
+        // by `(rule_id, symbol_qualname, file_path)` so upgrading v1->v2 causes zero false regressions.
+        let legacy_grandfathered = baseline.fingerprints.values().any(|entry| {
+            entry.allowed_count > 0
+                && entry.rule_id == f.rule_id
+                && entry.symbol_qualname == f.fingerprint.symbol_qualname
+                && (entry.sample_files.is_empty()
+                    || entry.sample_files.iter().any(|sf| sf == &f.file_path))
+        });
+        return legacy_grandfathered.then_some(true);
+    }
+    let metric = f.shape_metric?;
+    let ceiling = baseline.type_shape_ceiling(
+        &f.file_path,
+        &f.fingerprint.symbol_qualname,
+        &f.rule_id,
+    );
+    match ceiling {
+        Some(max_allowed) if metric <= max_allowed => Some(true),
+        Some(max_allowed) => {
+            violations.push(RatchetViolation {
+                kind: ViolationKind::FingerprintRegression,
+                rule_id: f.rule_id.clone(),
+                file_path: f.file_path.clone(),
+                line: f.span.start_line,
+                message: format!(
+                    "type shape `{}` regressed on `{}` (metric {metric} > ceiling {max_allowed}): {}",
+                    f.fingerprint.symbol_qualname, f.rule_id, f.message
+                ),
+                description: f.description.clone(),
+                category: f.category,
+            });
+            Some(true)
+        }
+        None => None,
+    }
+}
+
+/// Strict 1-to-1 relocation bijection for `scoped_fingerprints` when a file is renamed/moved.
+fn compute_scoped_relocations(
+    baseline: &RatchetBaseline,
+    findings: &[DiagnosticFinding],
+) -> BTreeMap<String, u32> {
+    let mut present_scoped: BTreeSet<String> = BTreeSet::new();
+    let mut unmatched_curr: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    for f in findings {
+        let key = format!("{}::{}", f.file_path, f.fingerprint.exact_id);
+        present_scoped.insert(key.clone());
+        if !baseline.scoped_fingerprints.contains_key(&key) {
+            unmatched_curr
+                .entry(f.fingerprint.exact_id.as_str())
+                .or_default()
+                .push(key);
+        }
+    }
+    let mut missing_base: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
+    for (scoped_key, &cnt) in &baseline.scoped_fingerprints {
+        if !present_scoped.contains(scoped_key)
+            && let Some((_, exact_id)) = scoped_key.rsplit_once("::")
+        {
+            missing_base.entry(exact_id).or_default().push(cnt);
+        }
+    }
+    let mut out = BTreeMap::new();
+    for (exact_id, base_counts) in missing_base {
+        if base_counts.len() == 1
+            && let Some(curr_keys) = unmatched_curr.get(exact_id)
+        {
+            let uniq: BTreeSet<&String> = curr_keys.iter().collect();
+            if uniq.len() == 1
+                && let Some(&target_key) = uniq.iter().next()
+            {
+                out.insert(target_key.clone(), base_counts[0]);
+            }
+        }
+    }
+    out
 }
 
 fn classify_excess_finding(

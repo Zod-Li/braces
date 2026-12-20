@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::RatchetError;
 
 pub const BASELINE_SCHEMA_V2: &str = "braces-ratchet-v2";
+pub const BASELINE_SCHEMA_V3: &str = "braces-ratchet-v3";
 
 /// Allowed multiplicity for a single stable semantic fingerprint.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +45,12 @@ pub struct RatchetBaseline {
     pub schema_version: String,
     #[serde(default)]
     pub fingerprints: BTreeMap<String, FingerprintAllowance>,
+    /// Partition-homomorphic per-file fingerprint quotas keyed by `"{file_path}::{exact_id}"`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub scoped_fingerprints: BTreeMap<String, u32>,
+    /// Monotonic numeric ceilings for type-level shape rules keyed by `"{file_path}::{qualname}::{rule_id}"`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub type_shape_ceilings: BTreeMap<String, u32>,
     #[serde(default)]
     pub file_loc_ceilings: BTreeMap<String, u32>,
     #[serde(default)]
@@ -59,8 +66,10 @@ pub struct RatchetBaseline {
 impl Default for RatchetBaseline {
     fn default() -> Self {
         Self {
-            schema_version: BASELINE_SCHEMA_V2.to_string(),
+            schema_version: BASELINE_SCHEMA_V3.to_string(),
             fingerprints: BTreeMap::new(),
+            scoped_fingerprints: BTreeMap::new(),
+            type_shape_ceilings: BTreeMap::new(),
             file_loc_ceilings: BTreeMap::new(),
             function_entropy_ceilings: BTreeMap::new(),
             shallow_module_allowances: BTreeSet::new(),
@@ -107,5 +116,19 @@ impl RatchetBaseline {
         self.fingerprints
             .get(exact_id)
             .map_or(0, |entry| entry.allowed_count)
+    }
+
+    /// Returns the partition-homomorphic per-file quota for `(file_path, exact_id)`.
+    #[must_use]
+    pub fn scoped_allowed_count(&self, file_path: &str, exact_id: &str) -> Option<u32> {
+        let key = format!("{file_path}::{exact_id}");
+        self.scoped_fingerprints.get(&key).copied()
+    }
+
+    /// Returns the monotonic numeric ceiling for a type-level shape finding, if baselined.
+    #[must_use]
+    pub fn type_shape_ceiling(&self, file_path: &str, qualname: &str, rule_id: &str) -> Option<u32> {
+        let key = format!("{file_path}::{qualname}::{rule_id}");
+        self.type_shape_ceilings.get(&key).copied()
     }
 }

@@ -1,8 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use braces_ir::{DiagnosticFinding, EntropyLimits, FunctionEntropyMetric, RatchetConfig, ScanReport};
+use braces_ir::{
+    DiagnosticFinding, EntropyLimits, FindingCategory, FunctionEntropyMetric, RatchetConfig,
+    ScanReport,
+};
 
-use crate::baseline::{BASELINE_SCHEMA_V2, FingerprintAllowance, FunctionCeiling};
+use crate::baseline::{BASELINE_SCHEMA_V3, FingerprintAllowance, FunctionCeiling};
 use crate::evaluator::{TightenSummary, evaluate_ratchet, sum_assertions};
 use crate::{RatchetBaseline, RatchetError};
 
@@ -10,6 +13,8 @@ use crate::{RatchetBaseline, RatchetError};
 #[must_use]
 pub fn init_baseline(report: &ScanReport, limits: &EntropyLimits) -> RatchetBaseline {
     let fingerprints = build_fingerprint_map(&report.findings);
+    let scoped_fingerprints = build_scoped_fingerprint_map(&report.findings);
+    let type_shape_ceilings = build_type_shape_ceilings(&report.findings);
     let mut file_loc_ceilings = BTreeMap::new();
     let mut function_entropy_ceilings = BTreeMap::new();
     let mut shallow_module_allowances = BTreeSet::new();
@@ -35,8 +40,10 @@ pub fn init_baseline(report: &ScanReport, limits: &EntropyLimits) -> RatchetBase
     }
 
     RatchetBaseline {
-        schema_version: BASELINE_SCHEMA_V2.to_string(),
+        schema_version: BASELINE_SCHEMA_V3.to_string(),
         fingerprints,
+        scoped_fingerprints,
+        type_shape_ceilings,
         file_loc_ceilings,
         function_entropy_ceilings,
         shallow_module_allowances,
@@ -60,6 +67,8 @@ pub fn tighten_baseline(
 
     let curr_fps = build_fingerprint_map(&report.findings);
     let (next_fps, allowances_reduced) = tighten_fingerprints(old, &curr_fps);
+    let next_scoped = tighten_scoped_fingerprints(old, &build_scoped_fingerprint_map(&report.findings));
+    let next_shapes = tighten_type_shape_ceilings(old, &build_type_shape_ceilings(&report.findings));
     let next_file_loc = tighten_file_loc(old, report, &cfg.entropy);
     let next_funcs = tighten_functions(old, report, &cfg.entropy);
     let next_shallow_mods: BTreeSet<String> = report
@@ -77,8 +86,10 @@ pub fn tighten_baseline(
     let next_total_assertions = old.total_test_assertions.max(curr_assertions);
 
     let next = RatchetBaseline {
-        schema_version: BASELINE_SCHEMA_V2.to_string(),
+        schema_version: BASELINE_SCHEMA_V3.to_string(),
         fingerprints: next_fps,
+        scoped_fingerprints: next_scoped,
+        type_shape_ceilings: next_shapes,
         file_loc_ceilings: next_file_loc,
         function_entropy_ceilings: next_funcs,
         shallow_module_allowances: next_shallow_mods,
@@ -124,6 +135,68 @@ fn build_fingerprint_map(findings: &[DiagnosticFinding]) -> BTreeMap<String, Fin
         }
     }
     map
+}
+
+fn build_scoped_fingerprint_map(findings: &[DiagnosticFinding]) -> BTreeMap<String, u32> {
+    let mut map = BTreeMap::new();
+    for f in findings {
+        let key = format!("{}::{}", f.file_path, f.fingerprint.exact_id);
+        let cnt = map.entry(key).or_insert(0u32);
+        *cnt = cnt.saturating_add(1);
+    }
+    map
+}
+
+fn build_type_shape_ceilings(findings: &[DiagnosticFinding]) -> BTreeMap<String, u32> {
+    let mut map = BTreeMap::new();
+    for f in findings {
+        if f.category == FindingCategory::ShapeViolation
+            && let Some(metric) = f.shape_metric
+        {
+            let key = format!(
+                "{}::{}::{}",
+                f.file_path, f.fingerprint.symbol_qualname, f.rule_id
+            );
+            let slot = map.entry(key).or_insert(0u32);
+            *slot = (*slot).max(metric);
+        }
+    }
+    map
+}
+
+fn tighten_scoped_fingerprints(
+    old: &RatchetBaseline,
+    curr: &BTreeMap<String, u32>,
+) -> BTreeMap<String, u32> {
+    if old.scoped_fingerprints.is_empty() {
+        return curr.clone();
+    }
+    let mut next = BTreeMap::new();
+    for (k, &old_cnt) in &old.scoped_fingerprints {
+        if let Some(&curr_cnt) = curr.get(k) {
+            let min_c = old_cnt.min(curr_cnt);
+            if min_c > 0 {
+                next.insert(k.clone(), min_c);
+            }
+        }
+    }
+    next
+}
+
+fn tighten_type_shape_ceilings(
+    old: &RatchetBaseline,
+    curr: &BTreeMap<String, u32>,
+) -> BTreeMap<String, u32> {
+    if old.type_shape_ceilings.is_empty() {
+        return curr.clone();
+    }
+    let mut next = BTreeMap::new();
+    for (k, &old_max) in &old.type_shape_ceilings {
+        if let Some(&curr_max) = curr.get(k) {
+            next.insert(k.clone(), old_max.min(curr_max));
+        }
+    }
+    next
 }
 
 fn tighten_fingerprints(
