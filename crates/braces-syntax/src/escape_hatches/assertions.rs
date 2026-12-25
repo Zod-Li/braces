@@ -72,16 +72,25 @@ fn is_in_test_dir(lower: &str) -> bool {
         .any(|dir| lower.starts_with(dir) || lower.contains(&format!("/{dir}")))
 }
 
-/// Counts effective (non-tautological) test assertion constructs inside a parsed test file.
+/// Counts effective (non-tautological) test assertion constructs inside a parsed test file,
+/// excluding assertions located inside disabled/skipped test subtrees.
 #[must_use]
 pub fn count_test_assertions(lang: BracesLang, root: &AstGrep<StrDoc<BracesLang>>) -> u32 {
     let mut count = 0u32;
-    for node in root.root().dfs() {
-        if is_assertion_node(&node, lang) && !is_tautological_assertion(&node, lang) {
-            count = count.saturating_add(1);
-        }
-    }
+    walk_count_assertions(&root.root(), lang, &mut count);
     count
+}
+
+fn walk_count_assertions(node: &Node<'_, StrDoc<BracesLang>>, lang: BracesLang, count: &mut u32) {
+    if super::test_escapes::is_disabled_test_subtree(node, lang) {
+        return;
+    }
+    if is_assertion_node(node, lang) && !is_tautological_assertion(node, lang) {
+        *count = count.saturating_add(1);
+    }
+    for child in node.children() {
+        walk_count_assertions(&child, lang, count);
+    }
 }
 
 fn is_tautological_assertion(node: &Node<'_, StrDoc<BracesLang>>, lang: BracesLang) -> bool {

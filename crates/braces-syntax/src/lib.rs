@@ -53,8 +53,8 @@ pub use kotlin_ast::{
 };
 pub use lang::BracesLang;
 pub use normalize::{
-    alpha_normalized_subtree_blake3, enclosing_symbol_qualname, normalized_subtree_blake3,
-    structural_subtree_blake3,
+    AlphaBindingCache, alpha_normalized_subtree_blake3, enclosing_symbol_qualname,
+    normalized_subtree_blake3, normalized_subtree_blake3_cached, structural_subtree_blake3,
 };
 pub use pkg_registry::{
     WorkspacePackageRegistry, resolve_package, resolve_package_with_hint,

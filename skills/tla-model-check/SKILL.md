@@ -1,20 +1,29 @@
 ---
 name: tla-model-check
-description: Project unified invariants/*.toml specs into TLA+ models, PBT properties, and runtime monitors, and verify JSONL execution traces against TLC refinement.
+description: Verify native TLA+ specifications, positive/negative model tests, action coverage anti-vacuity, and JSONL execution trace refinement via TLC.
 ---
 <!-- Managed by braces -->
 
-# TLA+ Single-Source Invariants & Trace Refinement
+# Native TLA+ / TLC Formal Verification & Trace Refinement
 
-1. **Project unified `invariants/*.toml` specs into TLA+ `.tla/.cfg`, PBT, and Rust/Python/Java monitors**:
+1. **Organize native TLA+ specs under `specs/`** (`[formal].spec_dirs = ["specs"]`):
+   - `specs/<Spec>.tla` — native TLA+ module (full sets, mappings, quantifiers, `EXTENDS`, `INSTANCE`)
+   - `specs/<Spec>.cfg` — bounded smoke model (`CHECK_DEADLOCK`, `INIT`, `NEXT`, `INVARIANTS`)
+   - `specs/<Spec>.deep.cfg` — optional deeper CI state-space bounds
+   - `specs/tests/*.cfg` — positive/negative model tests with pragmas:
+     - `\* @braces.spec: <Spec>`
+     - `\* @braces.test: expect="violation" target="<InvariantName>"`
+     - `\* @braces.allow_unreachable_actions: <Act1>, <Act2>`
+   - `specs/traces/*.jsonl` — real system execution traces verified against `<Spec>.tla`
+
+2. **Inspect discovered specs and transitive module closure**:
    ```bash
-   braces formal project --spec invariants/order_reservation.toml --out-dir formal/generated
+   braces formal inspect
    ```
 
-2. **Verify system execution traces against TLA+ / TLC refinement**:
+3. **Run exhaustive model checking, anti-vacuity (`-coverage 1`), negative tests, and trace refinement**:
    ```bash
-   braces formal verify-traces \
-     --spec invariants/order_reservation.toml \
-     --traces traces/valid_order_trace.jsonl \
-     --tlc-jar /path/to/tla2tools.jar
+   BRACES_TLC_JAR=/path/to/tla2tools.jar braces formal check --profile smoke
+   BRACES_TLC_JAR=/path/to/tla2tools.jar braces formal test
+   BRACES_TLC_JAR=/path/to/tla2tools.jar braces formal verify-traces --spec OrderReservation --traces specs/traces/valid_order_trace.jsonl
    ```

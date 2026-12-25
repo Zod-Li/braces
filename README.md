@@ -1,4 +1,4 @@
-# braces (`v1.0.0`)
+# braces (`v1.1.0`)
 
 > Deterministic, language-agnostic quality ratchet & agent governance engine (`MIT`).
 
@@ -10,9 +10,9 @@
 - **`redb` + `bracesd` Incremental Cache & Polyglot Contracts**: Millisecond cached scans, unidirectional layer DAG firewall (`braces dag`), entrypoint reachability, and cross-language SQL/Rust/Python/Go/Java/TS contract isomorphism (`braces contracts`).
 - **Event-Driven Zero-Trust Agent Runtime & 5-Agent Protocol**: OS kernel Seatbelt / Landlock / Merkle Witness (`braces sandbox run`), turnkey 1-command onboarding (`braces onboard`), native 5-agent hook/MCP/skill/Git-hook compiler (`braces sync-agents`), fail-closed `PreTool`/`PostTool`/`Stop` lifecycle hooks with bounded retry circuit breaker (`braces hook`), unified single-pass gate (`braces gate`), and stdio MCP JSON-RPC 2.0 (`braces mcp serve`).
 - **4D Blast-Radius Governance & In-Toto v1.0**: Agent-context-isolated L1 approval (`braces guard accept`), Stage-2 contract locks, and SHA-256 diff-bound attestations (`braces attest`).
-- **Diff-Scoped Mutation & Metamorphic Oracles**: `< 10s` AST mutation gate on changed hunks (`braces mutate`) and Hypothesis/`proptest`/jqwik/`rapid`/`fast-check` oracle scaffolding.
-- **Single-Source Invariants & TLC Trace Refinement**: Unified `invariants/*.toml` projection to TLA+ `.tla`/`.cfg`, `proptest`, and Rust/Python/Java monitors + JSONL conformance (`braces formal verify-traces --tlc-jar ...`).
-- **Counterexample Self-Immunity & Safe WASM Plugins**: `braces learn` rule synthesis + corpus backtest, fuel-metered `wasmi` plugins (`braces plugin`), CI templates (`braces init-ci`), and UTC freeze guards (`braces check-release-window`).
+- **Unix-Protocol Diff-Scoped External Mutation & Blind-TDD Projection**: Orchestrates real external runners (`cargo-mutants`, `Stryker`, `PITest`, `mutmut`, `braces-jsonl`) strictly on changed production AST hunks (`braces mutate diff`), with 0ms non-mutable diff short-circuit, `SlotCache` pass caching, and role-locked `BlindTdd` public-symbol projection (`braces_mutate_diff`).
+- **Native `TLA+ / TLC` Model Checking & Trace Refinement**: Convention-discovered `specs/**/*.tla` + `.cfg` + `tests/*.cfg` + `traces/*.jsonl` (`braces formal inspect|check|test|verify-traces`), transitive `EXTENDS`/`INSTANCE` `BLAKE3` caching, `-coverage 1` zero-count action anti-vacuity, negative violation tests, and `POSTCONDITION BracesTraceAccepted` JSONL trace refinement.
+- **Counterexample Self-Immunity & Safe WASM Plugins**: `braces learn` rule synthesis + corpus backtest, fuel-metered `wasmi` plugins (`braces plugin`), and hermetic CI templates (`braces init-ci`).
 
 ## Installation
 ```bash
@@ -56,6 +56,6 @@ braces gate
   ```
 
 ## Reference Examples
-- [examples/rust-order-gate](examples/rust-order-gate): Rust order-reservation gate + single-source TLA+/proptest invariants (`invariants/order_reservation.toml`).
+- [examples/rust-order-gate](examples/rust-order-gate): Rust order-reservation gate + native TLA+ model, negative test, and JSONL trace refinement (`specs/OrderReservation.tla`).
 - [examples/java-spring-fintech](examples/java-spring-fintech): Java deterministic `Clock` injection & `BigDecimal` precision guardrails.
 - [examples/polyglot-service](examples/polyglot-service): Cross-language SQL / Rust / Python / Go / TypeScript algebraic contract isomorphism.

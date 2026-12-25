@@ -506,9 +506,15 @@ fn cli_mcp_serve_handles_braces_gate_tool() -> TestResult {
         .pointer("/result/tools")
         .and_then(serde_json::Value::as_array)
         .ok_or("missing tools list")?;
-    assert_eq!(tools.len(), 6);
+    assert_eq!(tools.len(), 8);
     assert!(tools.iter().any(|t| {
         t.get("name").and_then(serde_json::Value::as_str) == Some("braces_gate")
+    }));
+    assert!(tools.iter().any(|t| {
+        t.get("name").and_then(serde_json::Value::as_str) == Some("braces_mutate_diff")
+    }));
+    assert!(tools.iter().any(|t| {
+        t.get("name").and_then(serde_json::Value::as_str) == Some("braces_formal_test")
     }));
 
     let call_resp: serde_json::Value = serde_json::from_str(lines[2])?;

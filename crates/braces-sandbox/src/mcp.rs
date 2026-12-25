@@ -29,6 +29,28 @@ pub fn builtin_mcp_tools() -> Vec<McpToolDescriptor> {
         tool_desc("braces_verify_contracts", "Verify polyglot algebraic contract bindings"),
         tool_desc("braces_dag", "Verify cross-language layer DAG, seams, and reachability"),
         tool_desc("braces_ratchet_stats", "Inspect current monotonic fingerprint baseline stats"),
+        McpToolDescriptor {
+            name: "braces_mutate_diff".to_string(),
+            description: "Run diff-scoped external mutation gate with role-locked Blind-TDD projection".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Repository root path" },
+                    "base": { "type": "string", "description": "Optional git base ref for diff scoping" }
+                }
+            }),
+        },
+        McpToolDescriptor {
+            name: "braces_formal_test".to_string(),
+            description: "Run native TLA+ / TLC model checking, negative tests, and JSONL trace refinement".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Repository root path" },
+                    "spec": { "type": "string", "description": "Optional TLA+ module name filter" }
+                }
+            }),
+        },
     ]
 }
 

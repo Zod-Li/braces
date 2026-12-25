@@ -10,8 +10,9 @@ workspace = true
 [dependencies]
 ast-grep-core.workspace = true
 blake3.workspace = true
+braces-db = { path = "../braces-db" }
 braces-ir = { path = "../braces-ir" }
-braces-semantic = { path = "../braces-semantic" }
+braces-sandbox = { path = "../braces-sandbox" }
 braces-syntax = { path = "../braces-syntax" }
 serde.workspace = true
 serde_json.workspace = true

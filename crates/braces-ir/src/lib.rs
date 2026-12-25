@@ -5,7 +5,6 @@ pub mod diagnostic;
 pub mod error;
 pub mod fingerprint;
 pub mod ignore_matcher;
-pub mod invariant_ir;
 pub mod manifest;
 pub mod manifest_ext;
 pub mod manifest_types;
@@ -29,10 +28,6 @@ pub use diagnostic::{
 pub use error::IrError;
 pub use fingerprint::StableFingerprint;
 pub use ignore_matcher::IgnoreMatcher;
-pub use invariant_ir::{
-    InvariantRuleSpec, InvariantSuiteFile, InvariantVarType, StateMachineSpec, StateVarSpec,
-    TransitionSpec,
-};
 pub use manifest::{
     AgentKind, ArchitectureConfig, AttestationFormat, BracesManifest, CallableShapeGuards,
     ContractBindingSpec, ContractInvariantKind, ContractLang, ContractSourceSpec, ContractsConfig,
@@ -46,8 +41,8 @@ pub use workspace_model::{
     is_tool_cache_path, is_workspace_meta_path, normalize_workspace_rel,
 };
 pub use manifest_ext::{
-    AttestationConfig, FormalConfig, FreezeWindowSpec, MutationConfig, NetworkPolicy,
-    PluginsConfig, RoleSandboxPolicy, SandboxConfig, SandboxMode, SandboxRole,
+    AttestationConfig, FormalConfig, FormalProfile, MutationConfig, MutationReportFormat,
+    NetworkPolicy, PluginsConfig, RoleSandboxPolicy, SandboxConfig, SandboxMode, SandboxRole,
 };
 pub use sarif::{from_sarif_json, to_sarif_json};
 pub use semantic_ir::{

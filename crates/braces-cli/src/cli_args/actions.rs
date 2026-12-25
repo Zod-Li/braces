@@ -1,7 +1,6 @@
 use std::path::PathBuf;
 
-use braces_ir::SandboxRole;
-use braces_mutate::OracleKind;
+use braces_ir::{FormalProfile, MutationReportFormat, SandboxRole};
 use braces_sandbox::HookPhase;
 use braces_wasm_host::CiProvider;
 use clap::{Subcommand, ValueEnum};
@@ -51,18 +50,22 @@ impl From<HookPhaseArg> for HookPhase {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum OracleKindArg {
-    NoLookaheadPrefix,
-    EventIdempotency,
-    CodecRoundtrip,
+pub enum MutationFormatArg {
+    Auto,
+    CargoMutants,
+    StrykerJson,
+    PitestXml,
+    BracesJsonl,
 }
 
-impl From<OracleKindArg> for OracleKind {
-    fn from(value: OracleKindArg) -> Self {
+impl From<MutationFormatArg> for MutationReportFormat {
+    fn from(value: MutationFormatArg) -> Self {
         match value {
-            OracleKindArg::NoLookaheadPrefix => Self::NoLookaheadPrefix,
-            OracleKindArg::EventIdempotency => Self::EventIdempotency,
-            OracleKindArg::CodecRoundtrip => Self::CodecRoundtrip,
+            MutationFormatArg::Auto => Self::Auto,
+            MutationFormatArg::CargoMutants => Self::CargoMutants,
+            MutationFormatArg::StrykerJson => Self::StrykerJson,
+            MutationFormatArg::PitestXml => Self::PitestXml,
+            MutationFormatArg::BracesJsonl => Self::BracesJsonl,
         }
     }
 }
@@ -193,43 +196,66 @@ pub enum MutateAction {
         diff_file: Option<PathBuf>,
         #[arg(long, default_value = "", hide_default_value = true)]
         base: String,
-    },
-    Files {
-        #[arg(long, required = true)]
-        files: Vec<String>,
-    },
-    ScaffoldOracle {
-        #[arg(long, value_enum)]
-        kind: OracleKindArg,
         #[arg(long)]
-        lang: String,
-        #[arg(long)]
-        subject: String,
+        no_cache: bool,
     },
     ImportReport {
         #[arg(long)]
         report: PathBuf,
+        #[arg(long, value_enum, default_value_t = MutationFormatArg::Auto)]
+        format: MutationFormatArg,
+        #[arg(long)]
+        min_kill_ratio: Option<f64>,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum FormalProfileArg {
+    Smoke,
+    Deep,
+}
+
+impl From<FormalProfileArg> for FormalProfile {
+    fn from(value: FormalProfileArg) -> Self {
+        match value {
+            FormalProfileArg::Smoke => Self::Smoke,
+            FormalProfileArg::Deep => Self::Deep,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum FormalAction {
-    Project {
+    Inspect {
         #[arg(long)]
-        spec: PathBuf,
+        spec: Option<String>,
+    },
+    Check {
         #[arg(long)]
-        out_dir: Option<PathBuf>,
+        spec: Option<String>,
+        #[arg(long, value_enum)]
+        profile: Option<FormalProfileArg>,
         #[arg(long)]
-        preview: bool,
+        tlc_jar: Option<PathBuf>,
+        #[arg(long)]
+        no_cache: bool,
+    },
+    Test {
+        #[arg(long)]
+        spec: Option<String>,
+        #[arg(long)]
+        tlc_jar: Option<PathBuf>,
+        #[arg(long)]
+        no_cache: bool,
     },
     VerifyTraces {
         #[arg(long)]
-        spec: PathBuf,
+        spec: Option<String>,
         #[arg(long)]
-        machine: Option<String>,
-        #[arg(long)]
-        traces: PathBuf,
+        traces: Option<PathBuf>,
         #[arg(long)]
         tlc_jar: Option<PathBuf>,
+        #[arg(long)]
+        no_cache: bool,
     },
 }

@@ -230,7 +230,7 @@ dependencies = [
 
 [[package]]
 name = "braces-attest"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "blake3",
  "braces-ir",
@@ -244,7 +244,7 @@ dependencies = [
 
 [[package]]
 name = "braces-cli"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "ast-grep-core",
  "blake3",
@@ -270,7 +270,7 @@ dependencies = [
 
 [[package]]
 name = "braces-db"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "blake3",
  "braces-ir",
@@ -284,20 +284,22 @@ dependencies = [
 
 [[package]]
 name = "braces-formal"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
+ "blake3",
+ "braces-db",
  "braces-ir",
+ "braces-sandbox",
  "proptest",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror",
- "toml",
 ]
 
 [[package]]
 name = "braces-ir"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "blake3",
  "globset",
@@ -311,7 +313,7 @@ dependencies = [
 
 [[package]]
 name = "braces-learn"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "ast-grep-config",
  "ast-grep-core",
@@ -326,12 +328,13 @@ dependencies = [
 
 [[package]]
 name = "braces-mutate"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "ast-grep-core",
  "blake3",
+ "braces-db",
  "braces-ir",
- "braces-semantic",
+ "braces-sandbox",
  "braces-syntax",
  "serde",
  "serde_json",
@@ -341,7 +344,7 @@ dependencies = [
 
 [[package]]
 name = "braces-ratchet"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "braces-ir",
  "globset",
@@ -353,7 +356,7 @@ dependencies = [
 
 [[package]]
 name = "braces-sandbox"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "ast-grep-core",
  "blake3",
@@ -370,7 +373,7 @@ dependencies = [
 
 [[package]]
 name = "braces-semantic"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "ast-grep-core",
  "blake3",
@@ -388,7 +391,7 @@ dependencies = [
 
 [[package]]
 name = "braces-syntax"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "ast-grep-config",
  "ast-grep-core",
@@ -412,7 +415,7 @@ dependencies = [
 
 [[package]]
 name = "braces-wasm-host"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "blake3",
  "braces-ir",

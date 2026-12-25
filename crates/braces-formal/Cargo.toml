@@ -8,12 +8,14 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+blake3.workspace = true
+braces-db = { path = "../braces-db" }
 braces-ir = { path = "../braces-ir" }
+braces-sandbox = { path = "../braces-sandbox" }
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
-toml.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

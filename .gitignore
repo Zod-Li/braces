@@ -3,3 +3,7 @@
 *.sarif
 .DS_Store
 .scratch/
+__pycache__/
+*.pyc
+.idea/
+*.iml

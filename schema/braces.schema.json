@@ -14,6 +14,8 @@
           "entrypoints": [],
           "layers": [],
           "library_roots": [],
+          "packages": [],
+          "public_roots": [],
           "public_seam_names": [
             "contracts",
             "ports",
@@ -46,7 +48,9 @@
         "format": "in-toto-v1",
         "l1_paths": [
           "braces.toml",
-          "config/braces_fingerprints.json"
+          "config/braces_fingerprints.json",
+          "config/allowed_signers",
+          "config/braces_waivers.toml"
         ],
         "store_dir": ".git/braces/attestations",
         "zen_domain_threshold": 3,
@@ -70,11 +74,14 @@
     "formal": {
       "$ref": "#/$defs/FormalConfig",
       "default": {
-        "invariant_files": [
-          "invariants/*.toml"
+        "default_profile": "smoke",
+        "idle_timeout_secs": 60,
+        "library_dirs": [],
+        "require_action_coverage": true,
+        "spec_dirs": [
+          "specs"
         ],
-        "output_dir": "formal/generated",
-        "tlc_jar": null
+        "timeout_secs": 120
       }
     },
     "languages": {
@@ -87,17 +94,18 @@
     "mutation": {
       "$ref": "#/$defs/MutationConfig",
       "default": {
-        "max_mutants": 25,
-        "min_kill_ratio": 0.8,
-        "test_command": null,
-        "timeout_secs": 10
+        "command": [],
+        "idle_timeout_secs": 60,
+        "min_kill_ratio": 0.85,
+        "report_format": "auto",
+        "report_path": "",
+        "timeout_secs": 120
       }
     },
     "plugins": {
       "$ref": "#/$defs/PluginsConfig",
       "default": {
         "fuel_limit": 10000000,
-        "release_freeze_windows": [],
         "wasm_paths": []
       }
     },
@@ -114,6 +122,10 @@
           ".codex/**",
           "target/**",
           "node_modules/**",
+          "dist/**",
+          ".venv/**",
+          "vendor/**",
+          "**/*.min.js",
           ".scratch/**",
           "build/**",
           "__pycache__/**"
@@ -211,7 +223,12 @@
     "sandbox": {
       "$ref": "#/$defs/SandboxConfig",
       "default": {
+        "autonomous": false,
         "control_plane_paths": [
+          "braces.toml",
+          "config/braces_fingerprints.json",
+          "config/allowed_signers",
+          "config/braces_waivers.toml",
           ".git/hooks/**",
           ".githooks/**",
           ".claude/settings.json",
@@ -223,9 +240,12 @@
           ".cursor/mcp.json",
           ".codex/config.toml",
           "opencode.json",
-          ".git/braces/**"
+          ".git/braces/**",
+          ".braces/tools/**",
+          "tools/**/*.jar"
         ],
         "default_hook_role": null,
+        "idle_timeout_secs": 30,
         "max_stop_retries": 3,
         "mode": "kernel-enforced",
         "roles": {
@@ -233,43 +253,101 @@
             "allow_network": true,
             "allow_read": [],
             "deny_read": [
+              "tests/**",
               "**/tests/**",
-              "crates/*/tests/**"
+              "**/*_test.go",
+              "**/test_*.py"
             ],
             "deny_write": [
+              "braces.toml",
               "config/braces_fingerprints.json"
-            ]
+            ],
+            "network": "full"
           },
           "blind-tdd": {
-            "allow_network": true,
+            "allow_network": false,
             "allow_read": [
+              "tests/**",
+              "**/tests/**",
+              "**/*_test.go",
+              "**/test_*.py",
+              "**/*_test.py",
+              "**/*_tests.rs",
+              "**/*.test.ts",
+              "**/*.spec.ts",
+              "**/conftest.py",
+              "**/contracts/**",
               "**/contracts.*",
+              "**/ports/**",
               "**/ports.*",
               "**/lib.rs",
               "**/mod.rs",
+              "**/__init__.py",
+              "**/index.ts",
               "**/manifest*.rs",
               "docs/**",
               "schema/**"
             ],
             "deny_read": [
-              "crates/*/src/**"
+              "**/*.rs",
+              "**/*.py",
+              "**/*.pyi",
+              "**/*.go",
+              "**/*.ts",
+              "**/*.tsx",
+              "**/*.js",
+              "**/*.jsx",
+              "**/*.mjs",
+              "**/*.cjs",
+              "**/*.mts",
+              "**/*.cts",
+              "**/*.java",
+              "**/*.kt"
             ],
             "deny_write": [
               "crates/*/src/**",
+              "packages/*/src/**",
+              "apps/*/src/**",
+              "src/**",
+              "**/src/main/**",
+              "internal/**",
+              "**/internal/**",
+              "pkg/**",
+              "**/pkg/**",
+              "cmd/**",
+              "**/cmd/**",
+              "**/contracts/**",
+              "**/contracts.*",
+              "**/ports/**",
+              "**/ports.*",
               "braces.toml",
-              "config/braces_fingerprints.json"
-            ]
+              "config/braces_fingerprints.json",
+              "**/*.tla",
+              "**/*.cfg",
+              "**/mutants.toml",
+              "**/.cargo/mutants.toml",
+              "**/stryker.config.*",
+              "**/stryker.conf.*",
+              "**/mutmut_config.py",
+              ".braces/tools/**",
+              "tools/**/*.jar"
+            ],
+            "network": "loopback-only"
           },
           "contract": {
-            "allow_network": true,
+            "allow_network": false,
             "allow_read": [],
             "deny_read": [
+              "tests/**",
               "**/tests/**",
-              "crates/*/tests/**"
+              "**/*_test.go",
+              "**/test_*.py"
             ],
             "deny_write": [
+              "braces.toml",
               "config/braces_fingerprints.json"
-            ]
+            ],
+            "network": "loopback-only"
           },
           "verifier": {
             "allow_network": true,
@@ -278,25 +356,106 @@
             "deny_write": [
               "braces.toml",
               "config/braces_fingerprints.json"
-            ]
+            ],
+            "network": "full"
           },
           "worker": {
-            "allow_network": true,
+            "allow_network": false,
             "allow_read": [],
             "deny_read": [
               "tests/**",
               "**/tests/**",
+              "__tests__/**",
+              "**/__tests__/**",
+              "**/src/test/**",
               "crates/*/tests/**",
-              "docs/golden_holdout/**"
+              "**/*_test.go",
+              "**/test_*.py",
+              "**/*_test.py",
+              "**/*_tests.rs",
+              "**/*_test.rs",
+              "**/*.test.*",
+              "**/*.spec.*",
+              "**/*Test.java",
+              "**/*Tests.java",
+              "**/*IT.java",
+              "**/*Test.kt",
+              "**/*Tests.kt",
+              "**/conftest.py",
+              "docs/golden_holdout/**",
+              "**/*.snap",
+              "**/__snapshots__/**",
+              "**/golden/**"
             ],
             "deny_write": [
               "braces.toml",
               "config/braces_fingerprints.json",
               "**/contracts.*",
-              "**/ports.*"
-            ]
+              "**/contracts/**",
+              "**/ports.*",
+              "**/ports/**",
+              "**/*.tla",
+              "**/*.cfg",
+              "**/mutants.toml",
+              "**/.cargo/mutants.toml",
+              "**/stryker.config.*",
+              "**/stryker.conf.*",
+              "**/mutmut_config.py",
+              ".braces/tools/**",
+              "tools/**/*.jar",
+              "tests/**",
+              "**/tests/**",
+              "__tests__/**",
+              "**/__tests__/**",
+              "**/src/test/**",
+              "crates/*/tests/**",
+              "**/*_test.go",
+              "**/test_*.py",
+              "**/*_test.py",
+              "**/*_tests.rs",
+              "**/*_test.rs",
+              "**/*.test.*",
+              "**/*.spec.*",
+              "**/*Test.java",
+              "**/*Tests.java",
+              "**/*IT.java",
+              "**/*Test.kt",
+              "**/*Tests.kt",
+              "**/conftest.py",
+              "docs/golden_holdout/**",
+              "**/*.snap",
+              "**/__snapshots__/**",
+              "**/golden/**"
+            ],
+            "network": "loopback-only"
           }
-        }
+        },
+        "secrets": [
+          ".env",
+          ".env.*",
+          "**/.env",
+          "**/.env.*",
+          "**/*.pem",
+          "**/*.key",
+          "**/*.p12",
+          "**/*.pfx"
+        ],
+        "test_runners": {
+          "cargo-test": [
+            "cargo",
+            "test"
+          ],
+          "go-test": [
+            "go",
+            "test"
+          ],
+          "pytest": [
+            "pytest",
+            "--tb=short",
+            "--no-header"
+          ]
+        },
+        "wall_timeout_secs": 120
       }
     },
     "schema_version": {
@@ -338,6 +497,8 @@
             "entrypoints": [],
             "layers": [],
             "library_roots": [],
+            "packages": [],
+            "public_roots": [],
             "public_seam_names": [
               "contracts",
               "ports",
@@ -383,7 +544,9 @@
           "type": "array",
           "default": [
             "braces.toml",
-            "config/braces_fingerprints.json"
+            "config/braces_fingerprints.json",
+            "config/allowed_signers",
+            "config/braces_waivers.toml"
           ],
           "items": {
             "type": "string"
@@ -464,6 +627,7 @@
       "type": "string",
       "enum": [
         "sql",
+        "clickhouse",
         "rust",
         "python",
         "go",
@@ -567,6 +731,20 @@
           }
         },
         "library_roots": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "packages": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/PackageSurfaceSpec"
+          }
+        },
+        "public_roots": {
           "type": "array",
           "default": [],
           "items": {
@@ -744,59 +922,53 @@
       ]
     },
     "FormalConfig": {
-      "description": "Unified formal specification and trace conformance settings (`[formal]`).",
+      "description": "Native `TLA+ / TLC` model checking and trace refinement settings (`[formal]`).",
       "type": "object",
       "properties": {
-        "invariant_files": {
+        "default_profile": {
+          "$ref": "#/$defs/FormalProfile",
+          "default": "smoke"
+        },
+        "idle_timeout_secs": {
+          "type": "integer",
+          "format": "uint64",
+          "default": 60,
+          "minimum": 0
+        },
+        "library_dirs": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "require_action_coverage": {
+          "type": "boolean",
+          "default": true
+        },
+        "spec_dirs": {
           "type": "array",
           "default": [
-            "invariants/*.toml"
+            "specs"
           ],
           "items": {
             "type": "string"
           }
         },
-        "output_dir": {
-          "type": "string",
-          "default": "formal/generated"
-        },
-        "tlc_jar": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "default": null
+        "timeout_secs": {
+          "type": "integer",
+          "format": "uint64",
+          "default": 120,
+          "minimum": 0
         }
       }
     },
-    "FreezeWindowSpec": {
-      "description": "UTC release freeze window rule evaluated by `braces check-release-window`.",
-      "type": "object",
-      "properties": {
-        "end_hour_utc": {
-          "type": "integer",
-          "format": "uint8",
-          "maximum": 255,
-          "minimum": 0
-        },
-        "name": {
-          "type": "string"
-        },
-        "reason": {
-          "type": "string",
-          "default": ""
-        },
-        "start_hour_utc": {
-          "type": "integer",
-          "format": "uint8",
-          "maximum": 255,
-          "minimum": 0
-        }
-      },
-      "required": [
-        "name",
-        "start_hour_utc",
-        "end_hour_utc"
+    "FormalProfile": {
+      "description": "Model checking depth profile for native `TLA+ / TLC` execution (`[formal].default_profile`).",
+      "type": "string",
+      "enum": [
+        "smoke",
+        "deep"
       ]
     },
     "LanguagePackConfig": {
@@ -849,40 +1021,84 @@
       ]
     },
     "MutationConfig": {
-      "description": "Diff-scoped inner-loop mutation gate configuration (`[mutation]`).",
+      "description": "Diff-scoped Unix-protocol external mutation gate configuration (`[mutation]`).",
       "type": "object",
       "properties": {
-        "max_mutants": {
+        "command": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "idle_timeout_secs": {
           "type": "integer",
-          "format": "uint",
-          "default": 25,
+          "format": "uint64",
+          "default": 60,
           "minimum": 0
         },
         "min_kill_ratio": {
           "type": "number",
           "format": "double",
-          "default": 0.8
+          "default": 0.85
         },
-        "test_command": {
-          "type": [
-            "array",
-            "null"
-          ],
-          "default": null,
-          "items": {
-            "type": "string"
-          }
+        "report_format": {
+          "$ref": "#/$defs/MutationReportFormat",
+          "default": "auto"
+        },
+        "report_path": {
+          "type": "string",
+          "default": ""
         },
         "timeout_secs": {
           "type": "integer",
           "format": "uint64",
-          "default": 10,
+          "default": 120,
           "minimum": 0
         }
       }
     },
+    "MutationReportFormat": {
+      "description": "External mutation-testing report wire format configured under `[mutation].report_format`.",
+      "type": "string",
+      "enum": [
+        "auto",
+        "cargo-mutants",
+        "stryker-json",
+        "pitest-xml",
+        "braces-jsonl"
+      ]
+    },
+    "NetworkPolicy": {
+      "description": "3-state network access boundary inside OS kernel sandboxes.",
+      "type": "string",
+      "enum": [
+        "full",
+        "loopback-only",
+        "none"
+      ]
+    },
+    "PackageSurfaceSpec": {
+      "description": "Optional explicit package public-surface declaration (`[[architecture.dag.packages]]`).",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "public": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "name"
+      ]
+    },
     "PluginsConfig": {
-      "description": "Safe-Rust WASM plugin host and release window settings (`[plugins]`).",
+      "description": "Safe-Rust WASM plugin host settings (`[plugins]`).",
       "type": "object",
       "properties": {
         "fuel_limit": {
@@ -890,13 +1106,6 @@
           "format": "uint64",
           "default": 10000000,
           "minimum": 0
-        },
-        "release_freeze_windows": {
-          "type": "array",
-          "default": [],
-          "items": {
-            "$ref": "#/$defs/FreezeWindowSpec"
-          }
         },
         "wasm_paths": {
           "type": "array",
@@ -939,6 +1148,10 @@
             ".codex/**",
             "target/**",
             "node_modules/**",
+            "dist/**",
+            ".venv/**",
+            "vendor/**",
+            "**/*.min.js",
             ".scratch/**",
             "build/**",
             "__pycache__/**"
@@ -1123,6 +1336,17 @@
           "items": {
             "type": "string"
           }
+        },
+        "network": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NetworkPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       }
     },
@@ -1165,9 +1389,17 @@
       "description": "OS kernel / worktree cognitive isolation settings (`[sandbox]`).",
       "type": "object",
       "properties": {
+        "autonomous": {
+          "type": "boolean",
+          "default": false
+        },
         "control_plane_paths": {
           "type": "array",
           "default": [
+            "braces.toml",
+            "config/braces_fingerprints.json",
+            "config/allowed_signers",
+            "config/braces_waivers.toml",
             ".git/hooks/**",
             ".githooks/**",
             ".claude/settings.json",
@@ -1179,7 +1411,9 @@
             ".cursor/mcp.json",
             ".codex/config.toml",
             "opencode.json",
-            ".git/braces/**"
+            ".git/braces/**",
+            ".braces/tools/**",
+            "tools/**/*.jar"
           ],
           "items": {
             "type": "string"
@@ -1195,6 +1429,12 @@
             }
           ],
           "default": null
+        },
+        "idle_timeout_secs": {
+          "type": "integer",
+          "format": "uint64",
+          "default": 30,
+          "minimum": 0
         },
         "max_stop_retries": {
           "type": "integer",
@@ -1231,43 +1471,101 @@
               "allow_network": true,
               "allow_read": [],
               "deny_read": [
+                "tests/**",
                 "**/tests/**",
-                "crates/*/tests/**"
+                "**/*_test.go",
+                "**/test_*.py"
               ],
               "deny_write": [
+                "braces.toml",
                 "config/braces_fingerprints.json"
-              ]
+              ],
+              "network": "full"
             },
             "blind-tdd": {
-              "allow_network": true,
+              "allow_network": false,
               "allow_read": [
+                "tests/**",
+                "**/tests/**",
+                "**/*_test.go",
+                "**/test_*.py",
+                "**/*_test.py",
+                "**/*_tests.rs",
+                "**/*.test.ts",
+                "**/*.spec.ts",
+                "**/conftest.py",
+                "**/contracts/**",
                 "**/contracts.*",
+                "**/ports/**",
                 "**/ports.*",
                 "**/lib.rs",
                 "**/mod.rs",
+                "**/__init__.py",
+                "**/index.ts",
                 "**/manifest*.rs",
                 "docs/**",
                 "schema/**"
               ],
               "deny_read": [
-                "crates/*/src/**"
+                "**/*.rs",
+                "**/*.py",
+                "**/*.pyi",
+                "**/*.go",
+                "**/*.ts",
+                "**/*.tsx",
+                "**/*.js",
+                "**/*.jsx",
+                "**/*.mjs",
+                "**/*.cjs",
+                "**/*.mts",
+                "**/*.cts",
+                "**/*.java",
+                "**/*.kt"
               ],
               "deny_write": [
                 "crates/*/src/**",
+                "packages/*/src/**",
+                "apps/*/src/**",
+                "src/**",
+                "**/src/main/**",
+                "internal/**",
+                "**/internal/**",
+                "pkg/**",
+                "**/pkg/**",
+                "cmd/**",
+                "**/cmd/**",
+                "**/contracts/**",
+                "**/contracts.*",
+                "**/ports/**",
+                "**/ports.*",
                 "braces.toml",
-                "config/braces_fingerprints.json"
-              ]
+                "config/braces_fingerprints.json",
+                "**/*.tla",
+                "**/*.cfg",
+                "**/mutants.toml",
+                "**/.cargo/mutants.toml",
+                "**/stryker.config.*",
+                "**/stryker.conf.*",
+                "**/mutmut_config.py",
+                ".braces/tools/**",
+                "tools/**/*.jar"
+              ],
+              "network": "loopback-only"
             },
             "contract": {
-              "allow_network": true,
+              "allow_network": false,
               "allow_read": [],
               "deny_read": [
+                "tests/**",
                 "**/tests/**",
-                "crates/*/tests/**"
+                "**/*_test.go",
+                "**/test_*.py"
               ],
               "deny_write": [
+                "braces.toml",
                 "config/braces_fingerprints.json"
-              ]
+              ],
+              "network": "loopback-only"
             },
             "verifier": {
               "allow_network": true,
@@ -1276,25 +1574,126 @@
               "deny_write": [
                 "braces.toml",
                 "config/braces_fingerprints.json"
-              ]
+              ],
+              "network": "full"
             },
             "worker": {
-              "allow_network": true,
+              "allow_network": false,
               "allow_read": [],
               "deny_read": [
                 "tests/**",
                 "**/tests/**",
+                "__tests__/**",
+                "**/__tests__/**",
+                "**/src/test/**",
                 "crates/*/tests/**",
-                "docs/golden_holdout/**"
+                "**/*_test.go",
+                "**/test_*.py",
+                "**/*_test.py",
+                "**/*_tests.rs",
+                "**/*_test.rs",
+                "**/*.test.*",
+                "**/*.spec.*",
+                "**/*Test.java",
+                "**/*Tests.java",
+                "**/*IT.java",
+                "**/*Test.kt",
+                "**/*Tests.kt",
+                "**/conftest.py",
+                "docs/golden_holdout/**",
+                "**/*.snap",
+                "**/__snapshots__/**",
+                "**/golden/**"
               ],
               "deny_write": [
                 "braces.toml",
                 "config/braces_fingerprints.json",
                 "**/contracts.*",
-                "**/ports.*"
-              ]
+                "**/contracts/**",
+                "**/ports.*",
+                "**/ports/**",
+                "**/*.tla",
+                "**/*.cfg",
+                "**/mutants.toml",
+                "**/.cargo/mutants.toml",
+                "**/stryker.config.*",
+                "**/stryker.conf.*",
+                "**/mutmut_config.py",
+                ".braces/tools/**",
+                "tools/**/*.jar",
+                "tests/**",
+                "**/tests/**",
+                "__tests__/**",
+                "**/__tests__/**",
+                "**/src/test/**",
+                "crates/*/tests/**",
+                "**/*_test.go",
+                "**/test_*.py",
+                "**/*_test.py",
+                "**/*_tests.rs",
+                "**/*_test.rs",
+                "**/*.test.*",
+                "**/*.spec.*",
+                "**/*Test.java",
+                "**/*Tests.java",
+                "**/*IT.java",
+                "**/*Test.kt",
+                "**/*Tests.kt",
+                "**/conftest.py",
+                "docs/golden_holdout/**",
+                "**/*.snap",
+                "**/__snapshots__/**",
+                "**/golden/**"
+              ],
+              "network": "loopback-only"
             }
           }
+        },
+        "secrets": {
+          "type": "array",
+          "default": [
+            ".env",
+            ".env.*",
+            "**/.env",
+            "**/.env.*",
+            "**/*.pem",
+            "**/*.key",
+            "**/*.p12",
+            "**/*.pfx"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "test_runners": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "default": {
+            "cargo-test": [
+              "cargo",
+              "test"
+            ],
+            "go-test": [
+              "go",
+              "test"
+            ],
+            "pytest": [
+              "pytest",
+              "--tb=short",
+              "--no-header"
+            ]
+          }
+        },
+        "wall_timeout_secs": {
+          "type": "integer",
+          "format": "uint64",
+          "default": 120,
+          "minimum": 0
         }
       }
     },

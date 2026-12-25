@@ -1,16 +1,18 @@
-//! Diff-scoped inner-loop AST mutation engine, impacted test slicer, external normalizer, and metamorphic oracles.
+//! Unix-protocol diff-scoped external mutation gate, multi-format report ingestor,
+//! and role-locked Blind-TDD public-symbol projection.
 
-mod cmd_route;
-pub mod diff_parser;
+pub mod diff_scope;
 pub mod error;
-pub mod external;
-pub mod mutator;
-pub mod oracles;
-pub mod runner;
+pub mod exec;
+pub mod ingest;
+pub mod projection;
 
-pub use diff_parser::{DiffFileHunk, collect_git_diff_hunks, parse_unified_diff};
+pub use diff_scope::{
+    DiffFileHunk, LineRange, ScopedDiffBundle, build_production_diff_bundle, parse_unified_diff,
+};
 pub use error::MutateError;
-pub use external::normalize_external_mutation_report;
-pub use mutator::{AstMutant, MutantKind, synthesize_diff_mutants};
-pub use oracles::{OracleKind, scaffold_metamorphic_oracle};
-pub use runner::{MutantOutcome, MutantStatus, MutationReport, run_mutation_campaign, select_impacted_tests};
+pub use exec::{MutationExecCtx, run_external_mutation_gate};
+pub use ingest::{
+    IngestOptions, MutantOutcome, MutantStatus, MutationReport, ingest_mutation_report,
+};
+pub use projection::{BlindMutationSummary, PublicSymbolGap, project_blind_tdd_summary};

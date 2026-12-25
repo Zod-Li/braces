@@ -43,7 +43,13 @@ fn infer_compound_expr_type(
         "parenthesized_expression" | "unary_expression" | "negative_expression" => node
             .children()
             .find(is_non_comment_named)
-            .and_then(|c| infer_expr_type(&c, lang, fn_returns)),
+            .and_then(|c| infer_expr_type(&c, lang, fn_returns))
+            .map(|tys| unbox_java_numeric_types(lang, tys)),
+        "update_expression" => node
+            .children()
+            .find(is_non_comment_named)
+            .and_then(|c| infer_expr_type(&c, lang, fn_returns))
+            .map(|tys| unbox_java_numeric_types(lang, tys)),
         "binary_expression"
         | "binary_operator"
         | "additive_expression"
@@ -162,7 +168,7 @@ pub(crate) fn lang_float_candidates(lang: BracesLang) -> &'static [&'static str]
         BracesLang::TypeScript | BracesLang::Tsx | BracesLang::JavaScript => &["number"],
         BracesLang::Python => &["float"],
         BracesLang::Go => &["float64", "float32"],
-        BracesLang::Java => &["double", "float", "Double", "Float"],
+        BracesLang::Java => &["double", "float"],
         BracesLang::Kotlin => &["Double", "Float"],
         _ => FLOAT_CANDIDATES,
     }
@@ -174,7 +180,7 @@ pub(crate) fn lang_int_candidates(lang: BracesLang) -> &'static [&'static str] {
         BracesLang::TypeScript | BracesLang::Tsx | BracesLang::JavaScript => &["number"],
         BracesLang::Python => &["int"],
         BracesLang::Go => &["int", "int64", "int32"],
-        BracesLang::Java => &["int", "long", "Integer", "Long"],
+        BracesLang::Java => &["int", "long"],
         BracesLang::Kotlin => &["Int", "Long"],
         _ => INT_CANDIDATES,
     }
@@ -195,11 +201,53 @@ pub(crate) fn lang_str_candidates(lang: BracesLang) -> &'static [&'static str] {
 pub(crate) fn lang_bool_candidates(lang: BracesLang) -> &'static [&'static str] {
     match lang {
         BracesLang::Rust | BracesLang::Python | BracesLang::Go => &["bool"],
-        BracesLang::TypeScript | BracesLang::Tsx | BracesLang::JavaScript => &["boolean"],
-        BracesLang::Java => &["boolean", "Boolean"],
+        BracesLang::TypeScript | BracesLang::Tsx | BracesLang::JavaScript | BracesLang::Java => {
+            &["boolean"]
+        }
         BracesLang::Kotlin => &["Boolean"],
         _ => BOOL_CANDIDATES,
     }
+}
+
+/// Maps Java boxed numeric wrapper types to their JLS unboxed primitive equivalents.
+pub(crate) fn unbox_java_numeric_types(lang: BracesLang, types: Vec<String>) -> Vec<String> {
+    if lang != BracesLang::Java {
+        return types;
+    }
+    let mut out = Vec::with_capacity(types.len());
+    for ty in types {
+        let mapped = map_java_boxed_numeric(ty.trim()).map_or(ty, ToString::to_string);
+        if !out.contains(&mapped) {
+            out.push(mapped);
+        }
+    }
+    out
+}
+
+fn map_java_boxed_numeric(ty: &str) -> Option<&'static str> {
+    match ty {
+        "Integer" | "java.lang.Integer" | "Short" | "java.lang.Short" | "Byte"
+        | "java.lang.Byte" | "Character" | "java.lang.Character" => Some("int"),
+        "Long" | "java.lang.Long" => Some("long"),
+        "Double" | "java.lang.Double" => Some("double"),
+        "Float" | "java.lang.Float" => Some("float"),
+        _ => None,
+    }
+}
+
+pub(crate) fn is_java_string_concat(
+    lang: BracesLang,
+    op: Option<&str>,
+    lhs: Option<&[String]>,
+    rhs: Option<&[String]>,
+) -> bool {
+    if lang != BracesLang::Java || op != Some("+") {
+        return false;
+    }
+    let has_str = |list: Option<&[String]>| {
+        list.is_some_and(|v| v.iter().any(|t| matches!(t.trim(), "String" | "java.lang.String")))
+    };
+    has_str(lhs) || has_str(rhs)
 }
 
 fn numeric_or_suffix(lit: &str, fallback: &[&str]) -> Vec<String> {
@@ -215,19 +263,23 @@ fn infer_binary_expr_type(
     lang: BracesLang,
     fn_returns: &BTreeMap<String, String>,
 ) -> Option<Vec<String>> {
-    if let Some(op) = node.field("operator")
-        && matches!(op.text().trim(), "==" | "!=" | "<" | "<=" | ">" | ">=" | "&&" | "||")
+    let op_str = node.field("operator").map(|o| o.text().trim().to_string());
+    if let Some(op) = op_str.as_deref()
+        && matches!(op, "==" | "!=" | "<" | "<=" | ">" | ">=" | "&&" | "||")
     {
         return Some(str_vec(lang_bool_candidates(lang)));
     }
     let (lhs_node, rhs_node) = extract_binary_operands(node);
     let lhs = lhs_node.and_then(|l| infer_expr_type(&l, lang, fn_returns));
     let rhs = rhs_node.and_then(|r| infer_expr_type(&r, lang, fn_returns));
+    if is_java_string_concat(lang, op_str.as_deref(), lhs.as_deref(), rhs.as_deref()) {
+        return Some(vec!["String".to_string()]);
+    }
     match (lhs, rhs) {
         (Some(l), Some(r)) if is_float_candidates(&l) || is_float_candidates(&r) => {
             Some(str_vec(lang_float_candidates(lang)))
         }
-        (Some(l), _) | (None, Some(l)) => Some(l),
+        (Some(l), _) | (None, Some(l)) => Some(unbox_java_numeric_types(lang, l)),
         (None, None) => None,
     }
 }

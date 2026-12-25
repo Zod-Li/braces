@@ -1,0 +1,1103 @@
+# braces 常态化多语言开源基准语料清单（10 种内置规则语言 × 12 仓 = 120 仓，每语言 4 拓扑象限 × 3 仓）
+# 所有仓库均锁定完整 40 位 Git Commit SHA，确保跨版本回归与 Primer Diff 100% 可复现。
+# 使用 `./scripts/corpus-primer.sh validate` 校验清单完整性。
+
+[meta]
+schema_version = "1.1"
+pinned_date = "2026-12-25"
+languages = 10
+repos_per_language = 12
+canary_per_language = 2
+replay_per_language = 3
+archetypes_per_language = 3
+default_replay_depth = 30
+
+# ==================== RUST (12) ====================
+[[repos]]
+lang = "rust"
+repo = "BurntSushi/ripgrep"
+commit = "496a9db8afade4e21334133af92fabff15f7cf4e"
+tier = "canary"
+archetype = "large-monorepo"
+ratchet_replay = true
+tags = ["cli", "workspace"]
+
+[[repos]]
+lang = "rust"
+repo = "tokio-rs/axum"
+commit = "6627d33b94464b7393b243dc6ed6d928e4a2e4e7"
+tier = "canary"
+archetype = "framework-service"
+ratchet_replay = true
+tags = ["web", "workspace", "macros"]
+
+[[repos]]
+lang = "rust"
+repo = "serde-rs/serde"
+commit = "8efca92505350244fc238dedb719d9d28b00bb21"
+tier = "full"
+archetype = "core-lib"
+ratchet_replay = false
+tags = ["core-lib", "proc-macro"]
+
+[[repos]]
+lang = "rust"
+repo = "rust-lang/cargo"
+commit = "75508e48b607ef099c71f8d8dd618afd1841688a"
+tier = "full"
+archetype = "large-monorepo"
+ratchet_replay = false
+tags = ["large-scale", "workspace"]
+
+[[repos]]
+lang = "rust"
+repo = "clap-rs/clap"
+commit = "275db34ea9ac56b0f07bba784ab77a535bb492cc"
+tier = "full"
+archetype = "polyglot-boundary"
+ratchet_replay = false
+tags = ["cli", "workspace"]
+
+[[repos]]
+lang = "rust"
+repo = "tokio-rs/tokio"
+commit = "1aa0232aa3d476e65c2de473a59912fdce2a6b83"
+tier = "full"
+archetype = "large-monorepo"
+ratchet_replay = false
+tags = ["async-runtime", "large-scale"]
+
+[[repos]]
+lang = "rust"
+repo = "dtolnay/anyhow"
+commit = "cc48547d550d5af399e0eab1a09e4f302ed86f5e"
+tier = "full"
+archetype = "core-lib"
+ratchet_replay = false
+tags = ["small-lib"]
+
+[[repos]]
+lang = "rust"
+repo = "rayon-rs/rayon"
+commit = "599425d4a4c64714632817f48496dbc53f656a90"
+tier = "full"
+archetype = "framework-service"
+ratchet_replay = false
+tags = ["concurrency", "workspace"]
+
+[[repos]]
+lang = "rust"
+repo = "sharkdp/bat"
+commit = "61398f0338a76f4d0295ef0abe0b326b514322a9"
+tier = "full"
+archetype = "polyglot-boundary"
+ratchet_replay = false
+tags = ["cli"]
+
+[[repos]]
+lang = "rust"
+repo = "hyperium/hyper"
+commit = "c8161f4358fd8f09949785c93d57fca852491bdf"
+tier = "full"
+archetype = "framework-service"
+ratchet_replay = false
+tags = ["http", "core-lib"]
+
+[[repos]]
+lang = "rust"
+repo = "sharkdp/fd"
+commit = "d5e53849ce96ee1dd8a9a8daa50942bc820d7811"
+tier = "full"
+archetype = "core-lib"
+ratchet_replay = false
+tags = ["cli", "filesystem"]
+
+[[repos]]
+lang = "rust"
+repo = "tokio-rs/tracing"
+commit = "17d0fa510b78aa9c2a896aa7acd7e3210be71884"
+tier = "full"
+archetype = "polyglot-boundary"
+ratchet_replay = true
+tags = ["workspace", "macros", "telemetry"]
+
+# ==================== PYTHON (12) ====================
+[[repos]]
+lang = "python"
+repo = "fastapi/fastapi"
+commit = "1144dfe85ab9b97d902588e1da50099c620b9a8a"
+tier = "canary"
+archetype = "framework-service"
+ratchet_replay = true
+tags = ["web", "typing-heavy"]
+
+[[repos]]
+lang = "python"
+repo = "pallets/flask"
+commit = "49943b5a94413a530761350f04e896f76e8d620e"
+tier = "canary"
+archetype = "framework-service"
+ratchet_replay = true
+tags = ["web", "src-layout"]
+
+[[repos]]
+lang = "python"
+repo = "psf/requests"
+commit = "76dfda3dbbe33933fa68700320ad889a3b97aa6a"
+tier = "full"
+archetype = "polyglot-boundary"
+ratchet_replay = false
+tags = ["http", "legacy-debt"]
+
+[[repos]]
+lang = "python"
+repo = "django/django"
+commit = "bb4be85f88aa6535bcebf2cf2f7ea5661d8b45b5"
+tier = "full"
+archetype = "large-monorepo"
+ratchet_replay = false
+tags = ["large-scale", "web"]
+
+[[repos]]
+lang = "python"
+repo = "pydantic/pydantic"
+commit = "836193d58ead4c01554beb88d287f39b289841b8"
+tier = "full"
+archetype = "polyglot-boundary"
+ratchet_replay = false
+tags = ["typing-heavy", "polyglot"]
+
+[[repos]]
+lang = "python"
+repo = "pytest-dev/pytest"
+commit = "a7c379643b67faedab706756dc5d6ad7dc4315fc"
+tier = "full"
+archetype = "polyglot-boundary"
+ratchet_replay = false
+tags = ["testing-framework", "large-scale"]
+
+[[repos]]
+lang = "python"
+repo = "encode/httpx"
+commit = "e347fb5e93b91f7cf63a575f595f33db8d90fe20"
+tier = "full"
+archetype = "core-lib"
+ratchet_replay = false
+tags = ["http", "async"]
+
+[[repos]]
+lang = "python"
+repo = "sqlalchemy/sqlalchemy"
+commit = "ee6b3f96209770b7f491e0d87604255829d666c9"
+tier = "full"
+archetype = "large-monorepo"
+ratchet_replay = false
+tags = ["orm", "large-scale"]
+
+[[repos]]
+lang = "python"
+repo = "Textualize/rich"
+commit = "7d1483398facc2a90e7dd247cf5a355980fb2d97"
+tier = "full"
+archetype = "core-lib"
+ratchet_replay = false
+tags = ["tui", "typing-heavy"]
+
+[[repos]]
+lang = "python"
+repo = "pallets/click"
+commit = "656c391b60c93f2cb052967f7e9c66a8d678900d"
+tier = "full"
+archetype = "core-lib"
+ratchet_replay = false
+tags = ["cli", "src-layout"]
+
+[[repos]]
+lang = "python"
+repo = "celery/celery"
+commit = "e24fb61da5c4f12feb76c4480422cbde993db64d"
+tier = "full"
+archetype = "large-monorepo"
+ratchet_replay = false
+tags = ["distributed", "legacy-debt"]
+
+[[repos]]
+lang = "python"
+repo = "tornadoweb/tornado"
+commit = "e58d19ff023d2454598251feac2c3162c1770c74"
+tier = "full"
+archetype = "framework-service"
+ratchet_replay = true
+tags = ["async", "networking"]
+
+# ==================== GO (12) ====================
+[[repos]]
+lang = "go"
+repo = "gin-gonic/gin"
+commit = "69f6a439527f6109b7a345d66406228e3934c545"
+tier = "canary"
+archetype = "framework-service"
+ratchet_replay = true
+tags = ["web"]
+
+[[repos]]
+lang = "go"
+repo = "spf13/cobra"
+commit = "7e347144575b042e329f09a3d14110197f6d293a"
+tier = "canary"
+archetype = "core-lib"
+ratchet_replay = false
+tags = ["cli", "core-lib"]
+
+[[repos]]
+lang = "go"
+repo = "cli/cli"
+commit = "0c8853fe5d5b5ec65e967daaf026b1f8ea130771"
+tier = "full"
+archetype = "polyglot-boundary"
+ratchet_replay = true
+tags = ["cli", "large-scale", "polyglot"]
+
+[[repos]]
+lang = "go"
+repo = "kubernetes/client-go"
+commit = "cd977426cd2cf215e1437a2976dbba3e62e8ed29"
+tier = "full"
+archetype = "large-monorepo"
+ratchet_replay = false
+tags = ["large-scale", "generated-code"]
+
+[[repos]]
+lang = "go"
+repo = "gofiber/fiber"
+commit = "7af275fb055d313c5a93df376c1cc71c7ca0602b"
+tier = "full"
+archetype = "framework-service"
+ratchet_replay = false
+tags = ["web"]
+
+[[repos]]
+lang = "go"
+repo = "go-chi/chi"
+commit = "7a71d40988a63728d8a700c0667325ed29fd3933"
+tier = "full"
+archetype = "framework-service"
+ratchet_replay = false
+tags = ["web", "small-lib"]
+
+[[repos]]
+lang = "go"
+repo = "labstack/echo"
+commit = "207d69645f7c30977d507021d4cf68d604fdaca1"
+tier = "full"
+archetype = "large-monorepo"
+ratchet_replay = false
+tags = ["web"]
+
+[[repos]]
+lang = "go"
+repo = "junegunn/fzf"
+commit = "9438a918fbdefe05b1ead1fcfe598d906c3011f1"
+tier = "full"
+archetype = "polyglot-boundary"
+ratchet_replay = false
+tags = ["cli", "polyglot"]
+
+[[repos]]
+lang = "go"
+repo = "caddyserver/caddy"
+commit = "5d7ae8cad6598afddddab8fe68dcae058d67b0d6"
+tier = "full"
+archetype = "large-monorepo"
+ratchet_replay = false
+tags = ["server", "multi-pkg"]
+
+[[repos]]
+lang = "go"
+repo = "prometheus/client_golang"
+commit = "07a649b587de471c21cbd692ed2a9164a445ff9f"
+tier = "full"
+archetype = "core-lib"
+ratchet_replay = false
+tags = ["metrics", "core-lib"]
+
+[[repos]]
+lang = "go"
+repo = "uber-go/zap"
+commit = "4892335e05f14bce8a98a69a577fcf3844a42623"
+tier = "full"
+archetype = "core-lib"
+ratchet_replay = true
+tags = ["logging", "zero-alloc"]
+
+[[repos]]
+lang = "go"
+repo = "stretchr/testify"
+commit = "87a7b9d57689f6579db2da795ab8deeab29cb724"
+tier = "full"
+archetype = "polyglot-boundary"
+ratchet_replay = false
+tags = ["testing-framework", "reflection"]
+
+# ==================== JAVA (12) ====================
+[[repos]]
+lang = "java"
+repo = "google/gson"
+commit = "e44a74aa314719656369f5f6773fe0d358f8a8cd"
+tier = "canary"
+archetype = "core-lib"
+ratchet_replay = true
+tags = ["maven", "core-lib"]
+
+[[repos]]
+lang = "java"
+repo = "spring-projects/spring-petclinic"
+commit = "3be767b4d6ebde5e331302c546d31a3e6884737c"
+tier = "canary"
+archetype = "polyglot-boundary"
+ratchet_replay = false
+tags = ["spring-boot", "polyglot-sql"]
+
+[[repos]]
+lang = "java"
+repo = "apache/commons-lang"
+commit = "9f8fbc028f3d2b85c851fd1f194331cbe2eb0bd2"
+tier = "full"
+archetype = "large-monorepo"
+ratchet_replay = true
+tags = ["maven", "large-scale"]
+
+[[repos]]
+lang = "java"
+repo = "junit-team/junit5"
+commit = "d33f47993d543c6e7c40e1e87fcc49a5e34d2fe2"
+tier = "full"
+archetype = "polyglot-boundary"
+ratchet_replay = false
+tags = ["gradle", "large-scale", "polyglot-kotlin"]
+
+[[repos]]
+lang = "java"
+repo = "FasterXML/jackson-core"
+commit = "f83c5225bbcf5ed2f5861addd62850b0a9803658"
+tier = "full"
+archetype = "core-lib"
+ratchet_replay = false
+tags = ["maven", "parser"]
+
+[[repos]]
+lang = "java"
+repo = "netty/netty"
+commit = "24a9ae1200c9adbd54de930ed32a9f76582a9f83"
+tier = "full"
+archetype = "large-monorepo"
+ratchet_replay = false
+tags = ["maven", "large-scale", "networking"]
+
+[[repos]]
+lang = "java"
+repo = "mockito/mockito"
+commit = "9549ac3d532af6a6f4d577887a4e976783ccb209"
+tier = "full"
+archetype = "large-monorepo"
+ratchet_replay = false
+tags = ["gradle", "testing-framework"]
+
+[[repos]]
+lang = "java"
+repo = "brettwooldridge/HikariCP"
+commit = "a4d93f4f85517f90e632b795486d7102e933d7ff"
+tier = "full"
+archetype = "core-lib"
+ratchet_replay = false
+tags = ["maven", "concurrency"]
+
+[[repos]]
+lang = "java"
+repo = "google/guice"
+commit = "c818bde03b14b803871777a3b176db3ac2c6184e"
+tier = "full"
+archetype = "framework-service"
+ratchet_replay = false
+tags = ["maven", "di"]
+
+[[repos]]
+lang = "java"
+repo = "resilience4j/resilience4j"
+commit = "2671d78c7b9852f9947199a932b26e050c0c6d65"
+tier = "full"
+archetype = "framework-service"
+ratchet_replay = false
+tags = ["gradle", "multi-module"]
+
+[[repos]]
+lang = "java"
+repo = "square/retrofit"
+commit = "15c73375c1bd118fcb8ddab24b77c95585b13269"
+tier = "full"
+archetype = "framework-service"
+ratchet_replay = true
+tags = ["gradle", "http-client", "polyglot-kotlin"]
+
+[[repos]]
+lang = "java"
+repo = "mybatis/mybatis-3"
+commit = "b5f9844693e53d45f1add2e4be961acbca0d8458"
+tier = "full"
+archetype = "polyglot-boundary"
+ratchet_replay = false
+tags = ["maven", "sql-mapper"]
+
+# ==================== KOTLIN (12) ====================
+[[repos]]
+lang = "kotlin"
+repo = "square/okhttp"
+commit = "5001a3c143d908de6fe1053b165e8156d2daaedf"
+tier = "canary"
+archetype = "polyglot-boundary"
+ratchet_replay = true
+tags = ["gradle", "polyglot-java"]
+
+[[repos]]
+lang = "kotlin"
+repo = "square/okio"
+commit = "0ad572ba4029cafea4c29c9749337ee68e8c5ed6"
+tier = "canary"
+archetype = "core-lib"
+ratchet_replay = false
+tags = ["gradle", "multiplatform"]
+
+[[repos]]
+lang = "kotlin"
+repo = "InsertKoinIO/koin"
+commit = "992804d6198c38d23115a558eb062ec73b66a948"
+tier = "full"
+archetype = "framework-service"
+ratchet_replay = true
+tags = ["gradle", "di"]
+
+[[repos]]
+lang = "kotlin"
+repo = "Kotlin/kotlinx.serialization"
+commit = "99172ab9ff063e16466226bbeb9a5d00703bbf41"
+tier = "full"
+archetype = "polyglot-boundary"
+ratchet_replay = false
+tags = ["gradle", "compiler-plugin"]
+
+[[repos]]
+lang = "kotlin"
+repo = "Kotlin/kotlinx.coroutines"
+commit = "c4b492a719ab8e944c183cb7f00d8ba494fc2715"
+tier = "full"
+archetype = "large-monorepo"
+ratchet_replay = false
+tags = ["gradle", "large-scale", "concurrency"]
+
+[[repos]]
+lang = "kotlin"
+repo = "square/moshi"
+commit = "fda59acd68a0fc884c16f659fcaa899d67d3e7ec"
+tier = "full"
+archetype = "polyglot-boundary"
+ratchet_replay = false
+tags = ["gradle", "polyglot-java"]
+
+[[repos]]
+lang = "kotlin"
+repo = "detekt/detekt"
+commit = "d8ea649f0970a2b0b2ecdfd5e95d17a700220550"
+tier = "full"
+archetype = "large-monorepo"
+ratchet_replay = false
+tags = ["gradle", "static-analysis"]
+
+[[repos]]
+lang = "kotlin"
+repo = "arrow-kt/arrow"
+commit = "cf5933928bb97d027ab07de00a27a81db58e53d0"
+tier = "full"
+archetype = "core-lib"
+ratchet_replay = false
+tags = ["gradle", "functional"]
+
+[[repos]]
+lang = "kotlin"
+repo = "JetBrains/Exposed"
+commit = "6e282810f94495f863b75f51dc0dcd9d56a32573"
+tier = "full"
+archetype = "framework-service"
+ratchet_replay = false
+tags = ["gradle", "sql-orm"]
+
+[[repos]]
+lang = "kotlin"
+repo = "kotest/kotest"
+commit = "155014dd6af047411c640ba249be946a2fdc14f6"
+tier = "full"
+archetype = "large-monorepo"
+ratchet_replay = false
+tags = ["gradle", "testing-framework"]
+
+[[repos]]
+lang = "kotlin"
+repo = "ktorio/ktor"
+commit = "fbe0e560cc27500d1bdd9211d02eb25cec065655"
+tier = "full"
+archetype = "framework-service"
+ratchet_replay = true
+tags = ["gradle", "coroutines", "large-scale"]
+
+[[repos]]
+lang = "kotlin"
+repo = "cashapp/turbine"
+commit = "8771a1b4565f30b4cb29e6847f3957d0d5321220"
+tier = "full"
+archetype = "core-lib"
+ratchet_replay = false
+tags = ["gradle", "multiplatform", "coroutines"]
+
+# ==================== TYPESCRIPT (12) ====================
+[[repos]]
+lang = "typescript"
+repo = "colinhacks/zod"
+commit = "43ef1883df72bf73116cd49c5f9e5be057a6ced1"
+tier = "canary"
+archetype = "core-lib"
+ratchet_replay = true
+tags = ["monorepo", "type-level"]
+
+[[repos]]
+lang = "typescript"
+repo = "honojs/hono"
+commit = "4e045df87f25992af6ec0be559f1e372ca10a382"
+tier = "canary"
+archetype = "framework-service"
+ratchet_replay = true
+tags = ["web", "edge"]
+
+[[repos]]
+lang = "typescript"
+repo = "trpc/trpc"
+commit = "cc244082da130563811707d8d3bd0bbfef1c99dd"
+tier = "full"
+archetype = "large-monorepo"
+ratchet_replay = false
+tags = ["monorepo", "large-scale"]
+
+[[repos]]
+lang = "typescript"
+repo = "sveltejs/svelte"
+commit = "2185d00b751f361ddbd42311bad75888785100e1"
+tier = "full"
+archetype = "polyglot-boundary"
+ratchet_replay = false
+tags = ["compiler", "large-scale"]
+
+[[repos]]
+lang = "typescript"
+repo = "vitest-dev/vitest"
+commit = "6dcac14e55bd7143081a03f0d3fedf1c67d515e3"
+tier = "full"
+archetype = "large-monorepo"
+ratchet_replay = false
+tags = ["monorepo", "testing-framework"]
+
+[[repos]]
+lang = "typescript"
+repo = "vitejs/vite"
+commit = "532716776412666f8f05de6c87fd114fe9241bf0"
+tier = "full"
+archetype = "polyglot-boundary"
+ratchet_replay = false
+tags = ["monorepo", "bundler"]
+
+[[repos]]
+lang = "typescript"
+repo = "nestjs/nest"
+commit = "ae947f4d266fce1cc198a70fb145b73a69748d55"
+tier = "full"
+archetype = "framework-service"
+ratchet_replay = false
+tags = ["monorepo", "decorators"]
+
+[[repos]]
+lang = "typescript"
+repo = "drizzle-team/drizzle-orm"
+commit = "3bcb6a27ec1f4f1602aeeb0af2f5aec61010d72d"
+tier = "full"
+archetype = "polyglot-boundary"
+ratchet_replay = false
+tags = ["monorepo", "sql-orm"]
+
+[[repos]]
+lang = "typescript"
+repo = "TanStack/query"
+commit = "40991b1632e48d50b43c0016fdf4253bd78bc62e"
+tier = "full"
+archetype = "framework-service"
+ratchet_replay = false
+tags = ["monorepo", "state"]
+
+[[repos]]
+lang = "typescript"
+repo = "pmndrs/zustand"
+commit = "6fd8b3920fcfeab8d3b977db40e548ff66e5264b"
+tier = "full"
+archetype = "core-lib"
+ratchet_replay = false
+tags = ["small-lib", "state"]
+
+[[repos]]
+lang = "typescript"
+repo = "reduxjs/redux-toolkit"
+commit = "e688790c508d40c8c4699787034440dec5b9a149"
+tier = "full"
+archetype = "large-monorepo"
+ratchet_replay = true
+tags = ["monorepo", "type-level", "state"]
+
+[[repos]]
+lang = "typescript"
+repo = "fabian-hiller/valibot"
+commit = "80bf019bae6d60ddf3325678ea5278cfc3fe002c"
+tier = "full"
+archetype = "core-lib"
+ratchet_replay = false
+tags = ["monorepo", "schema", "tree-shakable"]
+
+# ==================== TSX (12) ====================
+[[repos]]
+lang = "tsx"
+repo = "radix-ui/primitives"
+commit = "559041d3257ccf33cfc6bf026b9c17c40528d33d"
+tier = "canary"
+archetype = "large-monorepo"
+ratchet_replay = true
+tags = ["monorepo", "ui-kit"]
+
+[[repos]]
+lang = "tsx"
+repo = "excalidraw/excalidraw"
+commit = "c2afe49b0c37eef1983e65fc6a4a15d873a1fd0c"
+tier = "canary"
+archetype = "polyglot-boundary"
+ratchet_replay = false
+tags = ["app", "large-scale"]
+
+[[repos]]
+lang = "tsx"
+repo = "shadcn-ui/ui"
+commit = "3f0c4acdb926c227e3d39f500802815f8de261c3"
+tier = "full"
+archetype = "polyglot-boundary"
+ratchet_replay = true
+tags = ["monorepo", "ui-kit"]
+
+[[repos]]
+lang = "tsx"
+repo = "mantinedev/mantine"
+commit = "25622f303f15f04abc2a9a26f1fcb9dcd6e622ec"
+tier = "full"
+archetype = "large-monorepo"
+ratchet_replay = false
+tags = ["monorepo", "large-scale"]
+
+[[repos]]
+lang = "tsx"
+repo = "chakra-ui/chakra-ui"
+commit = "da2c1080b6d69427045446517d6a9490983b7d91"
+tier = "full"
+archetype = "large-monorepo"
+ratchet_replay = false
+tags = ["monorepo", "ui-kit"]
+
+[[repos]]
+lang = "tsx"
+repo = "recharts/recharts"
+commit = "0924345df979f958efbcaaac0fb27aa1d7744cc6"
+tier = "full"
+archetype = "framework-service"
+ratchet_replay = false
+tags = ["charts", "ui-kit"]
+
+[[repos]]
+lang = "tsx"
+repo = "xyflow/xyflow"
+commit = "69efc8ec49fd8521326898377a568ece0870da7b"
+tier = "full"
+archetype = "polyglot-boundary"
+ratchet_replay = false
+tags = ["monorepo", "canvas"]
+
+[[repos]]
+lang = "tsx"
+repo = "floating-ui/floating-ui"
+commit = "799dfa3c01a50f6e777ea5bf543e5d9865f4cc9c"
+tier = "full"
+archetype = "core-lib"
+ratchet_replay = false
+tags = ["monorepo", "ui-kit"]
+
+[[repos]]
+lang = "tsx"
+repo = "ariakit/ariakit"
+commit = "0d3c5a2bb72d39b36c38848314182afc16517aba"
+tier = "full"
+archetype = "framework-service"
+ratchet_replay = false
+tags = ["monorepo", "a11y"]
+
+[[repos]]
+lang = "tsx"
+repo = "emilkowalski/sonner"
+commit = "0d32cb4cdab9bba16d373bd2b73450c1ae4a321b"
+tier = "full"
+archetype = "core-lib"
+ratchet_replay = false
+tags = ["small-lib", "ui-kit"]
+
+[[repos]]
+lang = "tsx"
+repo = "TanStack/router"
+commit = "1778843d4996a38dabaf19aea9e9f66be0029af7"
+tier = "full"
+archetype = "framework-service"
+ratchet_replay = true
+tags = ["monorepo", "type-level", "routing"]
+
+[[repos]]
+lang = "tsx"
+repo = "pmndrs/jotai"
+commit = "b09f71ed1a9cb05e89bd5e51e2b62ff354036f6f"
+tier = "full"
+archetype = "core-lib"
+ratchet_replay = false
+tags = ["state", "react"]
+
+# ==================== JAVASCRIPT (12) ====================
+[[repos]]
+lang = "javascript"
+repo = "expressjs/express"
+commit = "43fca52d28a422c8be48fd489cbd4f2d6152bab6"
+tier = "canary"
+archetype = "framework-service"
+ratchet_replay = true
+tags = ["web", "legacy-es5"]
+
+[[repos]]
+lang = "javascript"
+repo = "axios/axios"
+commit = "c044b62edc4eca49a19928a12cd480d706054e9f"
+tier = "canary"
+archetype = "polyglot-boundary"
+ratchet_replay = true
+tags = ["http", "dual-esm-cjs"]
+
+[[repos]]
+lang = "javascript"
+repo = "lodash/lodash"
+commit = "2b5e6f7399a7b48005140b5d5c6bc6c0e62919a8"
+tier = "full"
+archetype = "polyglot-boundary"
+ratchet_replay = false
+tags = ["utility", "large-single-file"]
+
+[[repos]]
+lang = "javascript"
+repo = "fastify/fastify"
+commit = "683453c4734ec0e15e11de66d1ce659a232a9776"
+tier = "full"
+archetype = "framework-service"
+ratchet_replay = false
+tags = ["web", "core-lib"]
+
+[[repos]]
+lang = "javascript"
+repo = "koajs/koa"
+commit = "87a110705c2e108d30cc87bb8e4468eb34904e45"
+tier = "full"
+archetype = "framework-service"
+ratchet_replay = false
+tags = ["web", "small-lib"]
+
+[[repos]]
+lang = "javascript"
+repo = "chalk/chalk"
+commit = "96a79b9fd859b1d0b9e2d2a6ea53803262f22a7f"
+tier = "full"
+archetype = "core-lib"
+ratchet_replay = false
+tags = ["small-lib", "esm"]
+
+[[repos]]
+lang = "javascript"
+repo = "tj/commander.js"
+commit = "6d7d1143f1a681dae2116f216cf255212a6208f8"
+tier = "full"
+archetype = "core-lib"
+ratchet_replay = false
+tags = ["cli", "core-lib"]
+
+[[repos]]
+lang = "javascript"
+repo = "iamkun/dayjs"
+commit = "5dbb6d880be9b4e86d34e5d8272776db3374f70b"
+tier = "full"
+archetype = "core-lib"
+ratchet_replay = false
+tags = ["date", "small-lib"]
+
+[[repos]]
+lang = "javascript"
+repo = "mochajs/mocha"
+commit = "2276e75ae24b99718bf0ef639442d705f05cbbb2"
+tier = "full"
+archetype = "large-monorepo"
+ratchet_replay = false
+tags = ["testing-framework"]
+
+[[repos]]
+lang = "javascript"
+repo = "moment/luxon"
+commit = "f427515a38f6a671f8de663e6bcc040ed81f114e"
+tier = "full"
+archetype = "large-monorepo"
+ratchet_replay = false
+tags = ["date", "core-lib"]
+
+[[repos]]
+lang = "javascript"
+repo = "webpack/webpack"
+commit = "4cd85cf4003024acbf475d9e9f158d937b0825f8"
+tier = "full"
+archetype = "large-monorepo"
+ratchet_replay = true
+tags = ["bundler", "large-scale", "ast"]
+
+[[repos]]
+lang = "javascript"
+repo = "sinonjs/sinon"
+commit = "cfee783680b3eff6f172283beb6582ae631ccf5c"
+tier = "full"
+archetype = "polyglot-boundary"
+ratchet_replay = false
+tags = ["testing-framework", "legacy-es5"]
+
+# ==================== BASH (12) ====================
+[[repos]]
+lang = "bash"
+repo = "nvm-sh/nvm"
+commit = "c8b5c2ece5bd683d94467b208a48e4462e4ba5b3"
+tier = "canary"
+archetype = "polyglot-boundary"
+ratchet_replay = true
+tags = ["posix-shell", "large-script"]
+
+[[repos]]
+lang = "bash"
+repo = "bats-core/bats-core"
+commit = "76427d91811320feb57b36edb6107ef6791af692"
+tier = "canary"
+archetype = "core-lib"
+ratchet_replay = true
+tags = ["testing-framework", "shell"]
+
+[[repos]]
+lang = "bash"
+repo = "ohmyzsh/ohmyzsh"
+commit = "85eb471f60886ff4344dc7ede65b247640ccb287"
+tier = "full"
+archetype = "large-monorepo"
+ratchet_replay = false
+tags = ["shell-plugins"]
+
+[[repos]]
+lang = "bash"
+repo = "acmesh-official/acme.sh"
+commit = "f5e0d74f8472e1088ee9c9b116da1e1ef609fe75"
+tier = "full"
+archetype = "polyglot-boundary"
+ratchet_replay = false
+tags = ["posix-shell", "crypto"]
+
+[[repos]]
+lang = "bash"
+repo = "Bash-it/bash-it"
+commit = "45c1e76bb259d74c30c0168bf29b8e8801b3e2b9"
+tier = "full"
+archetype = "large-monorepo"
+ratchet_replay = false
+tags = ["bash-plugins"]
+
+[[repos]]
+lang = "bash"
+repo = "pyenv/pyenv"
+commit = "d6a923f58d9485b3302df1a9dafa1364cca30d41"
+tier = "full"
+archetype = "framework-service"
+ratchet_replay = false
+tags = ["shell-cli"]
+
+[[repos]]
+lang = "bash"
+repo = "rbenv/rbenv"
+commit = "305403b95d9676f60218904ea7bdd33694ba366e"
+tier = "full"
+archetype = "framework-service"
+ratchet_replay = false
+tags = ["shell-cli"]
+
+[[repos]]
+lang = "bash"
+repo = "tmux-plugins/tpm"
+commit = "e261deb1b47614eed3400089ce7197dc68acc4eb"
+tier = "full"
+archetype = "core-lib"
+ratchet_replay = false
+tags = ["small-script"]
+
+[[repos]]
+lang = "bash"
+repo = "bpkg/bpkg"
+commit = "c7f5a467ec53e61d2344f5d1ab5766949c3bffdf"
+tier = "full"
+archetype = "framework-service"
+ratchet_replay = false
+tags = ["shell-pkg-mgr"]
+
+[[repos]]
+lang = "bash"
+repo = "dokku/dokku"
+commit = "b3a8c350c88fe35878919e2e9076095e09515de1"
+tier = "full"
+archetype = "large-monorepo"
+ratchet_replay = false
+tags = ["paas", "shell-plugins"]
+
+[[repos]]
+lang = "bash"
+repo = "arzzen/git-quick-stats"
+commit = "0f9481a507120ca2ef58c0559f78a007db2291a2"
+tier = "full"
+archetype = "core-lib"
+ratchet_replay = true
+tags = ["posix-shell", "git-tool"]
+
+[[repos]]
+lang = "bash"
+repo = "dylanaraps/neofetch"
+commit = "ccd5d9f52609bbdcd5d8fa78c4fdb0f12954125f"
+tier = "full"
+archetype = "polyglot-boundary"
+ratchet_replay = false
+tags = ["large-single-file", "posix-shell"]
+
+# ==================== SQL (12) ====================
+[[repos]]
+lang = "sql"
+repo = "pgvector/pgvector"
+commit = "097668d9b15d203d1eaa376e549d71487c866b72"
+tier = "canary"
+archetype = "core-lib"
+ratchet_replay = true
+tags = ["postgres-ext", "sql-tests"]
+
+[[repos]]
+lang = "sql"
+repo = "PostgREST/postgrest"
+commit = "2d7d5cb588a394e1b031cdc7b8e138ef12e2c71d"
+tier = "canary"
+archetype = "framework-service"
+ratchet_replay = true
+tags = ["postgres-api", "sql-fixtures"]
+
+[[repos]]
+lang = "sql"
+repo = "supabase/auth"
+commit = "513f51435e080d9c41b2844ff1ed007a2b198192"
+tier = "full"
+archetype = "polyglot-boundary"
+ratchet_replay = false
+tags = ["polyglot-go", "sql-migrations"]
+
+[[repos]]
+lang = "sql"
+repo = "timescale/timescaledb"
+commit = "dc8715d7935b10f9dd552bc48757a0d93b2113e6"
+tier = "full"
+archetype = "large-monorepo"
+ratchet_replay = false
+tags = ["postgres-ext", "large-scale"]
+
+[[repos]]
+lang = "sql"
+repo = "citusdata/citus"
+commit = "bcb8b96c033573d41bef56034bf23e31e80ef48f"
+tier = "full"
+archetype = "large-monorepo"
+ratchet_replay = false
+tags = ["postgres-ext", "large-scale"]
+
+[[repos]]
+lang = "sql"
+repo = "dbt-labs/dbt-utils"
+commit = "f8d1f7c4198562477573c7017bc7818923dd1dd9"
+tier = "full"
+archetype = "framework-service"
+ratchet_replay = false
+tags = ["dbt", "sql-macros"]
+
+[[repos]]
+lang = "sql"
+repo = "supabase/postgres-meta"
+commit = "2928c7aeb6668cabeb29e28894fa070f48291c25"
+tier = "full"
+archetype = "large-monorepo"
+ratchet_replay = false
+tags = ["polyglot-ts", "sql-queries"]
+
+[[repos]]
+lang = "sql"
+repo = "supabase/pg_graphql"
+commit = "29ce5f1c9ae72bff9bc7d8a9ffafa0139e089a95"
+tier = "full"
+archetype = "polyglot-boundary"
+ratchet_replay = false
+tags = ["postgres-ext", "polyglot-rust"]
+
+[[repos]]
+lang = "sql"
+repo = "pgpartman/pg_partman"
+commit = "e0a6c384a6c77846d2560f9251089339c9637814"
+tier = "full"
+archetype = "core-lib"
+ratchet_replay = false
+tags = ["postgres-ext", "pure-sql"]
+
+[[repos]]
+lang = "sql"
+repo = "citusdata/pg_cron"
+commit = "5cedfa472ccc83567aa23ec645925ed8489a7797"
+tier = "full"
+archetype = "framework-service"
+ratchet_replay = false
+tags = ["postgres-ext", "sql-tests"]
+
+[[repos]]
+lang = "sql"
+repo = "amacneil/dbmate"
+commit = "10b8a439e87b3e05d32d388a223817b28c90d3f5"
+tier = "full"
+archetype = "polyglot-boundary"
+ratchet_replay = true
+tags = ["polyglot-go", "multi-dialect-sql"]
+
+[[repos]]
+lang = "sql"
+repo = "pgmq/pgmq"
+commit = "85461cc64753f861f5b692bcedc63c0fdf6c5343"
+tier = "full"
+archetype = "core-lib"
+ratchet_replay = false
+tags = ["postgres-ext", "pure-sql"]

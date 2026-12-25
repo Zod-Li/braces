@@ -42,6 +42,9 @@ pub enum EscapeHatchKind {
     SignatureSniffing,
     ReflectionBypass,
     TestPollution,
+    TestFocusHijack,
+    DisabledTest,
+    MutationSkip,
 }
 
 /// 1-based inclusive source span inside a UTF-8 source file.

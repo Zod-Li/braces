@@ -38,20 +38,37 @@ pub(crate) fn collect_ts_binding(
     let ctx = PatBindCtx { env, span };
     if let Some(ty) = node.field("type") {
         let clean_ty = ty.text().trim().trim_start_matches(':').trim().to_string();
-        if collect_ts_type_pattern_bindings(ctx, &name_node, &clean_ty, out) {
-            return;
+        if !collect_ts_type_pattern_bindings(ctx, &name_node, &clean_ty, out) {
+            out.push(BindingEntry::new(peel_ts_rest_name(&name_node), clean_ty, span));
         }
-        let name = peel_ts_rest_name(&name_node);
-        out.push(BindingEntry::new(name, clean_ty, span));
         return;
     }
+    collect_ts_untyped_binding(ctx, node, &name_node, lang, out);
+}
+
+fn collect_ts_untyped_binding(
+    ctx: PatBindCtx<'_>,
+    node: &Node<'_, StrDoc<BracesLang>>,
+    name_node: &Node<'_, StrDoc<BracesLang>>,
+    lang: BracesLang,
+    out: &mut Vec<BindingEntry>,
+) {
     if let Some(val) = node.field("value") {
-        if collect_ts_destructure_bindings(ctx, &name_node, &val, lang, out) {
+        if collect_ts_destructure_bindings(ctx, name_node, &val, lang, out) {
             return;
         }
-        if let Some(first) = infer_rhs_first(env, &val, lang) {
-            out.push(BindingEntry::new(peel_ts_rest_name(&name_node), first, span));
+        if let Some(first) = infer_rhs_first(ctx.env, &val, lang) {
+            out.push(BindingEntry::new(peel_ts_rest_name(name_node), first, ctx.span));
+            return;
         }
+    }
+    if name_node.kind() == "identifier" {
+        let unk_span = if node.kind() == "variable_declarator" {
+            ctx.span
+        } else {
+            ActiveSpan::WHOLE_SCOPE
+        };
+        out.push(BindingEntry::unknown(peel_ts_rest_name(name_node), unk_span));
     }
 }
 
@@ -187,6 +204,8 @@ fn collect_kotlin_property_binding(
         && let Some(first) = infer_rhs_first(env, &rhs, BracesLang::Kotlin)
     {
         out.push(BindingEntry::new(name.text(), first, span));
+    } else {
+        out.push(BindingEntry::unknown(name.text(), span));
     }
 }
 

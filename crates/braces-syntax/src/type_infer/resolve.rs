@@ -4,8 +4,8 @@ use ast_grep_core::tree_sitter::StrDoc;
 use crate::BracesLang;
 use crate::ast_utils::is_non_comment_named;
 use crate::expr_infer::{
-    extract_binary_operands, is_float_candidates, lang_bool_candidates, lang_float_candidates,
-    str_vec,
+    extract_binary_operands, is_float_candidates, is_java_string_concat, lang_bool_candidates,
+    lang_float_candidates, str_vec, unbox_java_numeric_types,
 };
 
 use super::ScopedTypeEnv;
@@ -48,9 +48,8 @@ pub(super) fn resolve_compound_expr(
         "slice_expression" => resolve_go_slice_expr(env, node, lang, depth),
         "try_expression" | "await_expression" | "await" => resolve_try_or_await_expr(env, node, lang, depth),
         "dereference_expression" => resolve_deref_expr(env, node, lang, depth),
-        "unary_expression" | "negative_expression" | "prefix_expression" | "reference_expression" => {
-            resolve_unary_expr(env, node, lang, depth)
-        }
+        "unary_expression" | "negative_expression" | "prefix_expression" | "reference_expression"
+        | "update_expression" => resolve_unary_expr(env, node, lang, depth),
         "parenthesized_expression" | "value_argument" | "keyword_argument" => {
             let inner = unwrap_wrapped_expr(node)?;
             let tys = env.resolve_expr_types_bounded(&inner, lang, depth + 1);
@@ -296,7 +295,12 @@ fn resolve_unary_expr(
         return Some(str_vec(lang_bool_candidates(lang)));
     }
     let tys = env.resolve_expr_types_bounded(&first_operand_node(node)?, lang, depth + 1);
-    (!tys.is_empty()).then_some(tys)
+    let eff = if node.kind() == "update_expression" || trimmed.starts_with(['+', '-', '~']) {
+        unbox_java_numeric_types(lang, tys)
+    } else {
+        tys
+    };
+    (!eff.is_empty()).then_some(eff)
 }
 
 fn resolve_binary_expr(
@@ -305,19 +309,23 @@ fn resolve_binary_expr(
     lang: BracesLang,
     depth: u8,
 ) -> Option<Vec<String>> {
-    if let Some(op) = node.field("operator")
-        && matches!(op.text().trim(), "==" | "!=" | "<" | "<=" | ">" | ">=" | "&&" | "||" | "and" | "or")
+    let op_str = node.field("operator").map(|o| o.text().trim().to_string());
+    if let Some(op) = op_str.as_deref()
+        && matches!(op, "==" | "!=" | "<" | "<=" | ">" | ">=" | "&&" | "||" | "and" | "or")
     {
         return Some(str_vec(lang_bool_candidates(lang)));
     }
     let (lhs_node, rhs_node) = extract_binary_operands(node);
     let lhs = lhs_node.map(|l| env.resolve_expr_types_bounded(&l, lang, depth + 1)).filter(|v| !v.is_empty());
     let rhs = rhs_node.map(|r| env.resolve_expr_types_bounded(&r, lang, depth + 1)).filter(|v| !v.is_empty());
+    if is_java_string_concat(lang, op_str.as_deref(), lhs.as_deref(), rhs.as_deref()) {
+        return Some(vec!["String".to_string()]);
+    }
     match (lhs, rhs) {
         (Some(l), Some(r)) if is_float_candidates(&l) || is_float_candidates(&r) => {
             Some(str_vec(lang_float_candidates(lang)))
         }
-        (Some(l), _) | (None, Some(l)) => Some(l),
+        (Some(l), _) | (None, Some(l)) => Some(unbox_java_numeric_types(lang, l)),
         (None, None) => None,
     }
 }

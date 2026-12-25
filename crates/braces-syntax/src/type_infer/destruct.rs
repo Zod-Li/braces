@@ -78,8 +78,9 @@ fn bind_rust_ident(
     let ty = rhs_ty
         .map(ToString::to_string)
         .or_else(|| rhs_expr.and_then(|e| infer_rhs_first(ctx.env, e, BracesLang::Rust)));
-    if let Some(resolved) = ty {
-        out.push(BindingEntry::new(name, resolved, ctx.span));
+    match ty {
+        Some(resolved) => out.push(BindingEntry::new(name, resolved, ctx.span)),
+        None => out.push(BindingEntry::unknown(name, ctx.span)),
     }
 }
 

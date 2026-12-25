@@ -158,14 +158,6 @@ fn dispatch_verify_and_learn(cmd: Command) -> u8 {
         Command::InitCi { provider, out } => {
             commands::learn_plugin_cmds::cmd_init_ci(provider, out.as_deref())
         }
-        Command::CheckReleaseWindow { hour_utc, override_receipt, path, config } => {
-            commands::learn_plugin_cmds::cmd_release_window(
-                hour_utc,
-                override_receipt.as_deref(),
-                &path,
-                config.as_deref(),
-            )
-        }
         other => dispatch_packs(other),
     }
 }

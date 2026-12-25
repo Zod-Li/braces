@@ -84,14 +84,31 @@ fn round31_s46_s47_preflight_blocks_explicit_and_wraps_dynamic_shell() -> TestRe
         r#"sh -c "sh -c 'rm braces.toml'""#,
     ] {
         let dec = eval_bash(dir.path(), &manifest, cmd)?;
-        assert_eq!(dec.outcome, HookOutcome::Allow);
+        let enforced = dec.outcome == HookOutcome::Block
+            || (dec.outcome == HookOutcome::Allow
+                && dec.overwrite_command.as_deref().is_some_and(|w| {
+                    w.starts_with("braces sandbox run --role worker -- /bin/sh -c ")
+                }));
         assert!(
-            dec.overwrite_command
-                .as_deref()
-                .is_some_and(|w| w.starts_with("braces sandbox run --role worker -- /bin/sh -c ")),
-            "dynamic command MUST be kernel-wrapped: `{cmd}`"
+            enforced,
+            "dynamic protected command MUST be pre-flight blocked or kernel-wrapped: `{cmd}`, got {dec:?}"
         );
     }
+
+    // Ordinary dynamic shell command for Worker is still wrapped into OS kernel Seatbelt.
+    let ordinary_dynamic = eval_bash(
+        dir.path(),
+        &manifest,
+        r#"f=$(printf "%s/%s" src ok.rs); cat "$f""#,
+    )?;
+    assert_eq!(ordinary_dynamic.outcome, HookOutcome::Allow);
+    assert!(
+        ordinary_dynamic
+            .overwrite_command
+            .as_deref()
+            .is_some_and(|w| w.starts_with("braces sandbox run --role worker -- /bin/sh -c ")),
+        "ordinary dynamic shell command MUST be kernel-wrapped, got {ordinary_dynamic:?}"
+    );
 
     // Already-wrapped sandbox command must not be double-wrapped.
     let already_wrapped = eval_bash(

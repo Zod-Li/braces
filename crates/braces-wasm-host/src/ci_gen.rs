@@ -65,7 +65,6 @@ fn render_local_merge_queue() -> String {
         "#!/usr/bin/env bash",
         "set -euo pipefail",
         "braces gate --path . --toolchain",
-        "braces check-release-window --path .",
     ]
     .join("\n")
         + "\n"

@@ -263,13 +263,6 @@ layers = [
     { name = "L2_execution", rank = 2, packages = ["order-gate", "broker-adapter"] },
     { name = "L3_strategy_cli", rank = 3, packages = ["strategy-runner", "trading-daemon"] },
 ]
-
-# 交易时段 UTC 发布冻结窗口（配合 braces check-release-window 使用）
-[[plugins.release_freeze_windows]]
-name = "us-market-core-hours"
-start_hour_utc = 13
-end_hour_utc = 21
-reason = "Freeze production releases during US market core trading hours unless an L1 human override receipt is provided"
 ```
 
 ### 5.2 必配 Trading 领域规则（直接复制到 `lint/rules/` 与 `lint/rule-tests/`）
@@ -385,27 +378,32 @@ sources = [
 ]
 ```
 
-### 5.4 订单状态机单一信源不变量与回放 Trace 校验
+### 5.4 订单状态机原生 TLA+ 模型检测与回放 Trace 精化校验
 
-针对订单预留/成交/撤单状态机，使用一份 `invariants/*.toml` 同步生成 TLA+ 规约、Rust `proptest` 与运行时 Monitor，并用真实交易回放 JSONL Trace 检验是否违背不变量（完整示例见 [examples/rust-order-gate](../examples/rust-order-gate)）：
+针对订单预留/成交/撤单状态机，使用标准原生 `specs/*.tla` + `.cfg` + `specs/tests/*.cfg` 与 `specs/traces/*.jsonl`，由 `braces formal` 驱动真实 `TLC` 执行穷举模型检测、`-coverage 1` 零死动作反空洞检验与 JSONL 轨迹精化校验（完整示例见 [examples/rust-order-gate](../examples/rust-order-gate)）：
 
 ```bash
-# 从单份 invariants/*.toml 投影生成 .tla / .cfg / proptest / runtime monitor
-braces formal project --spec invariants/order_reservation.toml --out-dir formal/generated
+# 检查已发现的 TLA+ 规约与传递闭包哈希
+braces formal inspect
 
-# 校验交易回放 Trace 是否满足不变量（可选传 --tlc-jar 开启真实 TLC 模型检验）
-braces formal verify-traces --spec invariants/order_reservation.toml --traces traces/valid_order_trace.jsonl
+# 运行原生 TLA+ 模型检测、负向违背测试与回放 Trace 精化（通过 BRACES_TLC_JAR 或 --tlc-jar 指定 tla2tools.jar）
+BRACES_TLC_JAR=/path/to/tla2tools.jar braces formal test
+
+# 单独校验指定 JSONL 交易回放 Trace 是否满足规约状态转移与不变量
+BRACES_TLC_JAR=/path/to/tla2tools.jar braces formal verify-traces \
+  --spec OrderReservation \
+  --traces specs/traces/valid_order_trace.jsonl
 ```
 
-### 5.5 每日开发与发布门禁工作流
+### 5.5 每日开发与合并前门禁工作流
 
 ```bash
 braces test-rules                                    # 1. 规则自测全绿
 braces check                                         # 2. 质量棘轮 + 逃生舱 + 复杂度门禁
 braces dag                                           # 3. 架构分层防越权依赖
 braces contracts                                     # 4. 跨语言 Schema/精度/枚举同构校验
-braces mutate diff --base origin/main                # 5. 对本次变更 diff 做 AST 变异测试
-braces check-release-window --hour-utc "$(date -u +%H)" # 6. 交易时段冻结窗检查
+braces mutate diff --base origin/main                # 5. Diff 级外部变异测试门禁（cargo-mutants/Stryker/PITest）
+braces formal test                                   # 6. 原生 TLA+ / TLC 模型检测与迹精化
 ```
 
 ---

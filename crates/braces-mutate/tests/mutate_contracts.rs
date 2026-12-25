@@ -1,10 +1,43 @@
-use braces_ir::MutationConfig;
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+use braces_ir::{DaemonConfig, MutationConfig, MutationReportFormat};
 use braces_mutate::{
-    DiffFileHunk, MutantKind, OracleKind, normalize_external_mutation_report, parse_unified_diff,
-    run_mutation_campaign, scaffold_metamorphic_oracle, synthesize_diff_mutants,
+    DiffFileHunk, IngestOptions, LineRange, MutantStatus, MutateError, MutationExecCtx,
+    build_production_diff_bundle, ingest_mutation_report, parse_unified_diff,
+    run_external_mutation_gate,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+fn write_rel(root: &Path, rel: &str, content: &str) -> Result<(), std::io::Error> {
+    let full = root.join(rel);
+    if let Some(parent) = full.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(full, content)
+}
+
+fn run_git(root: &Path, args: &[&str]) -> TestResult {
+    let out = Command::new("git").args(args).current_dir(root).output()?;
+    if !out.status.success() {
+        return Err(format!(
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        )
+        .into());
+    }
+    Ok(())
+}
+
+fn init_git_repo(root: &Path) -> TestResult {
+    run_git(root, &["init"])?;
+    run_git(root, &["config", "user.email", "test@example.com"])?;
+    run_git(root, &["config", "user.name", "Braces Test"])?;
+    Ok(())
+}
 
 #[test]
 fn parse_unified_diff_extracts_exact_added_lines_across_files() -> TestResult {
@@ -44,142 +77,282 @@ index 3333333..4444444 100644
 }
 
 #[test]
-fn synthesize_diff_mutants_handles_rust_and_python() -> TestResult {
+fn build_diff_bundle_merges_tracked_and_untracked_and_filters_tests_and_ignores() -> TestResult {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
-    std::fs::create_dir_all(root.join("src"))?;
+    init_git_repo(root)?;
 
-    let rs_src = "pub fn valid_qty(q: i64, limit: i64) -> bool {\n    q > 0 && q <= limit\n}\n";
-    let py_src = "def in_bounds(a: int, b: int) -> bool:\n    return a >= 0 and b > 0\n";
-    std::fs::write(root.join("src/risk.rs"), rs_src)?;
-    std::fs::write(root.join("src/bounds.py"), py_src)?;
+    write_rel(
+        root,
+        "src/risk.rs",
+        "pub fn valid_qty(q: i64) -> bool {\n    q > 0\n}\n",
+    )?;
+    run_git(root, &["add", "."])?;
+    run_git(root, &["commit", "-m", "initial"])?;
 
-    let hunks = vec![
-        DiffFileHunk {
-            file_path: "src/risk.rs".to_owned(),
-            added_lines: vec![2],
-        },
-        DiffFileHunk {
-            file_path: "src/bounds.py".to_owned(),
-            added_lines: vec![2],
-        },
-    ];
-
-    let mutants = synthesize_diff_mutants(root, &hunks, 16)?;
-    assert_ne!(mutants.len(), 0);
-    assert!(mutants.iter().any(|m| m.file_path == "src/risk.rs"));
-    assert!(mutants.iter().any(|m| m.file_path == "src/bounds.py"));
-    assert!(mutants.iter().any(|m| matches!(
-        m.kind,
-        MutantKind::RelationalBoundary | MutantKind::LogicalFlip
-    )));
-    for m in &mutants {
-        assert_ne!(m.mutated_source, "");
-    }
-
-    Ok(())
-}
-
-#[test]
-fn mutation_campaign_kills_real_mutants_and_rejects_tautological_tests() -> TestResult {
-    let dir = tempfile::tempdir()?;
-    let root = dir.path();
-    std::fs::create_dir_all(root.join("src"))?;
-    std::fs::create_dir_all(root.join("tests"))?;
-
-    std::fs::write(
-        root.join("src/calc.py"),
+    // Modify tracked prod file + create untracked prod file + test file + ignored vendor file.
+    write_rel(
+        root,
+        "src/risk.rs",
+        "pub fn valid_qty(q: i64) -> bool {\n    q > 0 && q < 1000\n}\n",
+    )?;
+    write_rel(
+        root,
+        "src/new_engine.py",
         "def is_positive(x: int) -> bool:\n    return x > 0\n",
     )?;
-    std::fs::write(
-        root.join("tests/test_calc.py"),
-        "import sys\nsys.path.insert(0, '.')\nfrom src.calc import is_positive\n\nassert is_positive(1) is True\nassert is_positive(0) is False\nassert is_positive(-1) is False\n",
+    write_rel(
+        root,
+        "tests/test_new_engine.py",
+        "def test_ok():\n    assert True\n",
     )?;
+    write_rel(root, "vendor/gen.rs", "pub fn generated() -> i32 { 1 }\n")?;
 
-    let hunks = vec![DiffFileHunk {
-        file_path: "src/calc.py".to_owned(),
-        added_lines: vec![2],
-    }];
-    let mutants = synthesize_diff_mutants(root, &hunks, 8)?;
-    assert_ne!(mutants.len(), 0);
+    let ignores = vec!["vendor/**".to_owned()];
+    let bundle = build_production_diff_bundle(root, &ignores, None, None)?;
 
-    // 1. Real boundary assertions kill 100% of mutants.
-    let strong_cfg = MutationConfig {
-        timeout_secs: 10,
-        min_kill_ratio: 1.0,
-        max_mutants: 8,
-        test_command: Some(vec![
-            "python3".to_owned(),
-            "tests/test_calc.py".to_owned(),
-        ]),
-    };
-    let strong_report = run_mutation_campaign(root, &strong_cfg, &mutants, &[])?;
-    assert_eq!(strong_report.mutants_generated, mutants.len());
-    assert_eq!(strong_report.survived, 0);
-    assert!((strong_report.kill_ratio - 1.0).abs() < f64::EPSILON);
-    assert!(strong_report.passed);
+    assert!(bundle.has_any_mutable_ast);
+    assert_ne!(bundle.diff_blake3, "");
+    assert!(bundle.unified_diff.contains("src/risk.rs"));
+    assert!(bundle.unified_diff.contains("src/new_engine.py"));
+    assert_eq!(bundle.hunks.len(), 2, "hunks: {:?}", bundle.hunks);
 
-    // 2. Always-passing tautological test (`true`) lets mutants survive and fails gate.
-    let weak_cfg = MutationConfig {
-        timeout_secs: 10,
-        min_kill_ratio: 0.8,
-        max_mutants: 8,
-        test_command: Some(vec![
-            "python3".to_owned(),
-            "-c".to_owned(),
-            "assert True".to_owned(),
-        ]),
-    };
-    let weak_report = run_mutation_campaign(root, &weak_cfg, &mutants, &[])?;
-    assert!(weak_report.survived > 0);
-    assert!(!weak_report.passed);
+    let tracked = bundle
+        .hunks
+        .iter()
+        .find(|h| h.file_path == "src/risk.rs")
+        .ok_or("missing tracked src/risk.rs")?;
+    assert!(tracked.has_mutable_ast);
+    assert_ne!(tracked.stmt_ranges.len(), 0);
 
+    let untracked = bundle
+        .hunks
+        .iter()
+        .find(|h| h.file_path == "src/new_engine.py")
+        .ok_or("missing untracked src/new_engine.py")?;
+    assert!(untracked.has_mutable_ast);
+    assert_ne!(untracked.stmt_ranges.len(), 0);
+
+    assert!(!bundle.hunks.iter().any(|h| h.file_path.contains("tests/")));
+    assert!(!bundle.hunks.iter().any(|h| h.file_path.contains("vendor/")));
     Ok(())
 }
 
 #[test]
-fn external_mutation_report_normalization_and_metamorphic_oracles() -> TestResult {
-    let generic_json = r#"{
+fn comment_and_logging_only_diff_short_circuits_gate_without_command() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    init_git_repo(root)?;
+
+    write_rel(
+        root,
+        "src/risk.rs",
+        "pub fn valid_qty(q: i64) -> bool {\n    q > 0\n}\n",
+    )?;
+    run_git(root, &["add", "."])?;
+    run_git(root, &["commit", "-m", "initial"])?;
+
+    // Only comments, blank lines, and logging macro added.
+    write_rel(
+        root,
+        "src/risk.rs",
+        "// Documentation header comment\npub fn valid_qty(q: i64) -> bool {\n    tracing::info!(\"checking qty\");\n    q > 0\n}\n",
+    )?;
+
+    let bundle = build_production_diff_bundle(root, &[], None, None)?;
+    assert!(!bundle.has_any_mutable_ast);
+
+    // Even with an empty command, gate short-circuits cleanly with skipped_no_mutable_ast = true.
+    let cfg = MutationConfig::default();
+    let daemon = DaemonConfig::default();
+    let report = run_external_mutation_gate(&MutationExecCtx {
+        repo_root: root,
+        cfg: &cfg,
+        daemon: &daemon,
+        ignores: &[],
+        sources_merkle: "merkle-comment-only",
+        explicit_diff: None,
+        base_ref: None,
+        use_cache: false,
+    })?;
+    assert!(report.skipped_no_mutable_ast);
+    assert!(report.passed);
+    assert_eq!(report.total_viable, 0);
+    Ok(())
+}
+
+#[test]
+fn ingest_parses_cargo_mutants_and_stryker_with_baseline_nocoverage_and_unviable() -> TestResult {
+    let hunks = vec![DiffFileHunk {
+        file_path: "src/risk.rs".to_owned(),
+        added_lines: vec![10],
+        stmt_ranges: vec![LineRange { start: 8, end: 15 }],
+        deleted_anchors: Vec::new(),
+        has_mutable_ast: true,
+    }];
+
+    // 1. cargo-mutants: Baseline ignored, Unviable excluded from denominator, Timeout in denominator.
+    let cargo_raw = r#"{
   "outcomes": [
-    { "file": "src/risk.rs", "line": 10, "status": "Killed" },
-    { "file": "src/risk.rs", "line": 12, "status": "Killed" },
-    { "file": "src/risk.rs", "line": 15, "status": "Killed" },
-    { "file": "src/risk.rs", "line": 20, "status": "Survived" }
+    { "scenario": "Baseline", "summary": "Success" },
+    { "scenario": { "Mutant": { "file": "src/risk.rs", "line": 10, "name": "m1" } }, "summary": "CaughtMutant" },
+    { "scenario": { "Mutant": { "file": "src/risk.rs", "line": 12, "name": "m2" } }, "summary": "Timeout" },
+    { "scenario": { "Mutant": { "file": "src/risk.rs", "line": 13, "name": "m3" } }, "summary": "MissedMutant" },
+    { "scenario": { "Mutant": { "file": "src/risk.rs", "line": 14, "name": "m4" } }, "summary": "Unviable" },
+    { "scenario": { "Mutant": { "file": "src/risk.rs", "line": 99, "name": "out-of-hunk" } }, "summary": "MissedMutant" }
   ]
 }"#;
-    let g_report = normalize_external_mutation_report(generic_json, 0.70)?;
-    assert_eq!(g_report.killed, 3, "generic outcomes report: {g_report:?}");
-    assert_eq!(g_report.survived, 1);
-    assert!((g_report.kill_ratio - 0.75).abs() < 1e-6);
-    assert!(g_report.passed);
+    let cm = ingest_mutation_report(
+        cargo_raw,
+        &IngestOptions {
+            format: MutationReportFormat::CargoMutants,
+            min_kill_ratio: 0.60,
+            hunks: &hunks,
+            require_non_empty_on_mutable_diff: true,
+        },
+    )?;
+    assert_eq!(cm.killed, 1);
+    assert_eq!(cm.timed_out, 1);
+    assert_eq!(cm.survived, 1);
+    assert_eq!(cm.unviable, 1);
+    assert_eq!(cm.total_viable, 3);
+    assert!((cm.kill_ratio - (1.0 / 3.0)).abs() < 1e-6);
+    assert!(!cm.passed);
 
-    let fail_report = normalize_external_mutation_report(generic_json, 0.90)?;
-    assert!(!fail_report.passed);
+    let cm_low_threshold = ingest_mutation_report(
+        cargo_raw,
+        &IngestOptions {
+            format: MutationReportFormat::CargoMutants,
+            min_kill_ratio: 0.30,
+            hunks: &hunks,
+            require_non_empty_on_mutable_diff: true,
+        },
+    )?;
+    assert!(cm_low_threshold.passed);
 
-    // Real cargo-mutants (`summary: CaughtMutant/MissedMutant`) must also normalize cleanly.
-    let cargo_mutants_json = r#"{
-  "outcomes": [
-    { "scenario": { "Mutant": { "file": "src/risk.rs", "line": 10 } }, "summary": "CaughtMutant" },
-    { "scenario": { "Mutant": { "file": "src/risk.rs", "line": 20 } }, "summary": "MissedMutant" }
-  ]
-}"#;
-    let cm_report = normalize_external_mutation_report(cargo_mutants_json, 0.4)?;
-    assert_eq!(cm_report.killed, 1, "cargo-mutants report: {cm_report:?}");
-    assert_eq!(cm_report.survived, 1);
-
-    for kind in [
-        OracleKind::NoLookaheadPrefix,
-        OracleKind::EventIdempotency,
-        OracleKind::CodecRoundtrip,
-    ] {
-        for lang in ["python", "rust", "typescript"] {
-            let scaffold = scaffold_metamorphic_oracle(kind, lang, "OrderEngine")?;
-            assert!(
-                scaffold.contains("OrderEngine"),
-                "oracle {kind:?}/{lang} should reference subject"
-            );
-        }
+    // 2. stryker-json: NoCoverage counted in denominator and lowers kill ratio.
+    let ts_hunks = vec![DiffFileHunk {
+        file_path: "src/calc.ts".to_owned(),
+        added_lines: vec![5, 6],
+        stmt_ranges: Vec::new(),
+        deleted_anchors: Vec::new(),
+        has_mutable_ast: true,
+    }];
+    let stryker_raw = r#"{
+  "files": {
+    "src/calc.ts": {
+      "mutants": [
+        { "id": "s1", "mutatorName": "Arithmetic", "status": "Killed", "location": { "start": { "line": 5 } } },
+        { "id": "s2", "mutatorName": "Boolean", "status": "NoCoverage", "location": { "start": { "line": 6 } } },
+        { "id": "s3", "mutatorName": "Compile", "status": "CompileError", "location": { "start": { "line": 6 } } },
+        { "id": "s4", "mutatorName": "Outside", "status": "Survived", "location": { "start": { "line": 40 } } }
+      ]
     }
+  }
+}"#;
+    let stryker = ingest_mutation_report(
+        stryker_raw,
+        &IngestOptions {
+            format: MutationReportFormat::Auto,
+            min_kill_ratio: 0.80,
+            hunks: &ts_hunks,
+            require_non_empty_on_mutable_diff: true,
+        },
+    )?;
+    assert_eq!(stryker.killed, 1);
+    assert_eq!(stryker.no_coverage, 1);
+    assert_eq!(stryker.unviable, 1);
+    assert_eq!(stryker.total_viable, 2);
+    assert!((stryker.kill_ratio - 0.50).abs() < 1e-6);
+    assert!(!stryker.passed);
+    Ok(())
+}
 
+#[test]
+fn ingest_parses_pitest_xml_and_braces_jsonl_and_fails_closed_on_zero_mutants() -> TestResult {
+    // 1. PITest XML with Maven package-suffix path alignment.
+    let java_hunks = vec![DiffFileHunk {
+        file_path: "services/risk/src/main/java/com/acme/risk/RiskEngine.java".to_owned(),
+        added_lines: vec![22],
+        stmt_ranges: vec![LineRange { start: 20, end: 25 }],
+        deleted_anchors: Vec::new(),
+        has_mutable_ast: true,
+    }];
+    let pitest_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<mutations>
+  <mutation detected="true" status="KILLED">
+    <sourceFile>RiskEngine.java</sourceFile>
+    <mutatedClass>com.acme.risk.RiskEngine</mutatedClass>
+    <lineNumber>22</lineNumber>
+    <mutator>ConditionalsBoundaryMutator</mutator>
+  </mutation>
+  <mutation detected="false" status="NO_COVERAGE">
+    <sourceFile>RiskEngine.java</sourceFile>
+    <mutatedClass>com.acme.risk.RiskEngine</mutatedClass>
+    <lineNumber>23</lineNumber>
+    <mutator>NegateConditionalsMutator</mutator>
+  </mutation>
+</mutations>"#;
+    let pitest = ingest_mutation_report(
+        pitest_xml,
+        &IngestOptions {
+            format: MutationReportFormat::Auto,
+            min_kill_ratio: 0.50,
+            hunks: &java_hunks,
+            require_non_empty_on_mutable_diff: true,
+        },
+    )?;
+    assert_eq!(pitest.killed, 1);
+    assert_eq!(pitest.no_coverage, 1);
+    assert_eq!(pitest.total_viable, 2);
+    assert!(pitest.passed);
+
+    // 2. braces-jsonl format.
+    let jsonl = concat!(
+        r#"{"mutant_id":"j1","file_path":"src/risk.rs","line":10,"description":"flip >","status":"Killed"}"#,
+        "\n",
+        r#"{"mutant_id":"j2","file_path":"src/risk.rs","line":11,"description":"flip &&","status":"Survived"}"#,
+        "\n",
+    );
+    let rs_hunks = vec![DiffFileHunk {
+        file_path: "src/risk.rs".to_owned(),
+        added_lines: vec![10, 11],
+        stmt_ranges: vec![LineRange { start: 10, end: 12 }],
+        deleted_anchors: Vec::new(),
+        has_mutable_ast: true,
+    }];
+    let parsed_jsonl = ingest_mutation_report(
+        jsonl,
+        &IngestOptions {
+            format: MutationReportFormat::BracesJsonl,
+            min_kill_ratio: 0.85,
+            hunks: &rs_hunks,
+            require_non_empty_on_mutable_diff: true,
+        },
+    )?;
+    assert_eq!(parsed_jsonl.killed, 1);
+    assert_eq!(parsed_jsonl.survived, 1);
+    assert!(!parsed_jsonl.passed);
+    assert!(
+        parsed_jsonl
+            .outcomes
+            .iter()
+            .any(|o| o.status == MutantStatus::Survived)
+    );
+
+    // 3. Fail-closed ZeroMutantsOnMutableDiff when 0 viable mutants intersect mutable diff.
+    let empty_err = ingest_mutation_report(
+        r#"{"outcomes":[]}"#,
+        &IngestOptions {
+            format: MutationReportFormat::CargoMutants,
+            min_kill_ratio: 0.85,
+            hunks: &rs_hunks,
+            require_non_empty_on_mutable_diff: true,
+        },
+    );
+    assert!(
+        matches!(empty_err, Err(MutateError::ZeroMutantsOnMutableDiff)),
+        "expected ZeroMutantsOnMutableDiff, got: {empty_err:?}"
+    );
     Ok(())
 }

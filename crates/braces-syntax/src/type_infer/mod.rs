@@ -57,7 +57,7 @@ pub(crate) struct LexicalScope {
     pub is_py_class: bool,
     pub is_js_var_barrier: bool,
     pub outer_eval_range: Option<std::ops::Range<usize>>,
-    pub bindings: BTreeMap<String, Vec<(ActiveSpan, String)>>,
+    pub bindings: BTreeMap<String, Vec<(ActiveSpan, Option<String>)>>,
     pub declared_locals: BTreeMap<String, Vec<ActiveSpan>>,
 }
 
@@ -314,7 +314,7 @@ impl ScopedTypeEnv {
         let mut out = BTreeMap::new();
         for scope in &self.scopes {
             for (name, entries) in &scope.bindings {
-                if let Some((_, ty)) = entries.last() {
+                if let Some(ty) = entries.iter().rev().find_map(|(_, t)| t.as_ref()) {
                     out.entry(name.clone()).or_insert_with(|| ty.clone());
                 }
             }
@@ -422,10 +422,12 @@ impl ScopedTypeEnv {
         while let Some(idx) = cur {
             let scope = &self.scopes[idx];
             let visible = idx == start_scope || !scope.is_py_class;
-            if visible
-                && let Some(found) = lookup_scope_binding(scope, name, use_byte, idx == 0 && start_scope != 0)
-            {
-                return Some(found);
+            if visible {
+                match lookup_scope_binding(scope, name, use_byte, idx == 0 && start_scope != 0) {
+                    ScopeBindingHit::Typed(ty) => return Some(ty),
+                    ScopeBindingHit::ShadowedUnknown => return None,
+                    ScopeBindingHit::Absent => {}
+                }
             }
             cur = scope.parent;
         }
@@ -517,19 +519,34 @@ impl ScopedTypeEnv {
     }
 }
 
+enum ScopeBindingHit {
+    Typed(String),
+    ShadowedUnknown,
+    Absent,
+}
+
 fn lookup_scope_binding(
     scope: &LexicalScope,
     name: &str,
     use_byte: usize,
     allow_root_first: bool,
-) -> Option<String> {
-    let entries = scope.bindings.get(name)?;
-    if let Some((_, ty)) = entries.iter().rev().find(|(sp, _)| sp.contains(use_byte)) {
-        return Some(ty.clone());
+) -> ScopeBindingHit {
+    let Some(entries) = scope.bindings.get(name) else {
+        return ScopeBindingHit::Absent;
+    };
+    if let Some((_, opt_ty)) = entries.iter().rev().find(|(sp, _)| sp.contains(use_byte)) {
+        return match opt_ty {
+            Some(ty) => ScopeBindingHit::Typed(ty.clone()),
+            None => ScopeBindingHit::ShadowedUnknown,
+        };
     }
-    allow_root_first
-        .then(|| entries.first().map(|(_, ty)| ty.clone()))
-        .flatten()
+    if allow_root_first && let Some((_, opt_ty)) = entries.first() {
+        return match opt_ty {
+            Some(ty) => ScopeBindingHit::Typed(ty.clone()),
+            None => ScopeBindingHit::ShadowedUnknown,
+        };
+    }
+    ScopeBindingHit::Absent
 }
 
 fn apply_declared_locals(scope: &mut LexicalScope, names: Vec<DeclaredLocal>) {

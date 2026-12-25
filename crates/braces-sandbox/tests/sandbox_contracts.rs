@@ -279,8 +279,21 @@ fn hooks_evaluate_blocks_no_verify_and_cross_role_reads_and_asks_on_manifest() -
 #[test]
 fn mcp_stdio_handles_initialize_ping_tools_list_and_call() -> TestResult {
     let tools = builtin_mcp_tools();
-    assert_eq!(tools.len(), 6);
+    assert_eq!(tools.len(), 8);
     assert!(tools.iter().any(|tool| tool.name == "braces_gate"));
+    assert!(tools.iter().any(|tool| tool.name == "braces_formal_test"));
+    let mutate_tool = tools
+        .iter()
+        .find(|tool| tool.name == "braces_mutate_diff")
+        .ok_or("missing braces_mutate_diff tool descriptor")?;
+    assert!(
+        mutate_tool
+            .input_schema
+            .pointer("/properties/base")
+            .is_some(),
+        "braces_mutate_diff input_schema must declare `base` property: {}",
+        mutate_tool.input_schema
+    );
 
     let input = concat!(
         r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
@@ -315,7 +328,7 @@ fn mcp_stdio_handles_initialize_ping_tools_list_and_call() -> TestResult {
         .and_then(|res| res.get("tools"))
         .and_then(serde_json::Value::as_array)
         .ok_or("missing result.tools in tools/list response")?;
-    assert_eq!(listed.len(), 6);
+    assert_eq!(listed.len(), 8);
 
     let r4: serde_json::Value = serde_json::from_str(lines[3])?;
     assert_eq!(r4.get("id").and_then(serde_json::Value::as_i64), Some(4));

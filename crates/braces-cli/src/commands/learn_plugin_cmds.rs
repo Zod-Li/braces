@@ -7,7 +7,7 @@ use braces_learn::{
     LearnRequest, WriteRuleMode, backtest_and_persist_rule, synthesize_rule_from_pair,
 };
 use braces_syntax::{BracesLang, collect_target_files};
-use braces_wasm_host::{evaluate_release_window, execute_wasm_plugin, generate_ci_pipeline};
+use braces_wasm_host::{execute_wasm_plugin, generate_ci_pipeline};
 
 use crate::cli_args::CiProviderArg;
 use crate::commands::{EXIT_ERROR, EXIT_GATE_VIOLATION, EXIT_OK, load_manifest_ok};
@@ -97,22 +97,4 @@ pub fn cmd_init_ci(provider: CiProviderArg, out: Option<&Path>) -> u8 {
         print!("{content}");
     }
     EXIT_OK
-}
-
-pub fn cmd_release_window(
-    hour_utc: u8,
-    override_receipt: Option<&Path>,
-    repo_root: &Path,
-    config_opt: Option<&Path>,
-) -> u8 {
-    let Ok((manifest, _)) = load_manifest_ok(repo_root, config_opt) else {
-        return EXIT_ERROR;
-    };
-    match evaluate_release_window(&manifest.plugins.release_freeze_windows, hour_utc, override_receipt) {
-        Ok(verdict) => {
-            if let Ok(json) = serde_json::to_string_pretty(&verdict) { println!("{json}"); }
-            if verdict.allowed { EXIT_OK } else { EXIT_GATE_VIOLATION }
-        }
-        Err(err) => { eprintln!("[braces check-release-window] {err}"); EXIT_ERROR }
-    }
 }

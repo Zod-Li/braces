@@ -27,19 +27,48 @@ pub fn enclosing_symbol_qualname<D: Doc>(node: &Node<'_, D>, lang: BracesLang) -
     parts.join(".")
 }
 
+/// Per-file memoization cache of enclosing-callable local bindings for `normalized_subtree_blake3_cached`.
+#[derive(Debug, Default)]
+pub struct AlphaBindingCache {
+    by_scope: BTreeMap<(usize, usize), BTreeMap<String, usize>>,
+}
+
 /// Computes a comment-, whitespace-, and local-variable-rename-independent `BLAKE3` digest of a subtree.
 #[must_use]
 pub fn normalized_subtree_blake3<D: Doc>(node: &Node<'_, D>) -> String {
     alpha_normalized_subtree_blake3(node)
 }
 
+/// Computes the exact same alpha-normalized `BLAKE3` digest as [`normalized_subtree_blake3`],
+/// memoizing enclosing-callable local binding scans across multiple findings in the same file.
+#[must_use]
+pub fn normalized_subtree_blake3_cached<D: Doc>(
+    node: &Node<'_, D>,
+    cache: &mut AlphaBindingCache,
+) -> String {
+    let scope_root = find_enclosing_callable_root(node).unwrap_or_else(|| node.clone());
+    let range = scope_root.range();
+    let bindings = cache
+        .by_scope
+        .entry((range.start, range.end))
+        .or_insert_with(|| collect_scope_root_locals(&scope_root));
+    hash_with_bindings(node, bindings)
+}
+
 /// Computes a scope-local alpha-normalized `BLAKE3` digest (`local_var -> $0, $1, ...`) while preserving callees, fields, types, literals, and operators.
 #[must_use]
 pub fn alpha_normalized_subtree_blake3<D: Doc>(node: &Node<'_, D>) -> String {
     let bindings = collect_enclosing_local_bindings(node);
+    hash_with_bindings(node, &bindings)
+}
+
+fn hash_with_bindings<D: Doc>(
+    node: &Node<'_, D>,
+    bindings: &BTreeMap<String, usize>,
+) -> String {
     let mut hasher = blake3::Hasher::new();
     let mut alpha_map: BTreeMap<String, usize> = BTreeMap::new();
-    hash_subtree_alpha(node, &bindings, &mut alpha_map, &mut hasher);
+    hash_subtree_alpha(node, bindings, &mut alpha_map, &mut hasher);
     hasher.finalize().to_hex().to_string()
 }
 
@@ -83,6 +112,10 @@ fn hash_subtree_exact<D: Doc>(node: &Node<'_, D>, hasher: &mut blake3::Hasher) {
 
 fn collect_enclosing_local_bindings<D: Doc>(node: &Node<'_, D>) -> BTreeMap<String, usize> {
     let scope_root = find_enclosing_callable_root(node).unwrap_or_else(|| node.clone());
+    collect_scope_root_locals(&scope_root)
+}
+
+fn collect_scope_root_locals<D: Doc>(scope_root: &Node<'_, D>) -> BTreeMap<String, usize> {
     let mut declared = BTreeMap::new();
     for cur in scope_root.dfs() {
         collect_declared_locals(&cur, &mut declared);

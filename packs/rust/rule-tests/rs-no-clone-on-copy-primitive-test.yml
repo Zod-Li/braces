@@ -4,6 +4,11 @@ valid:
     fn dup_str(s: &String) -> String { s.clone() }
   - |
     fn copy_id(id: u64) -> u64 { id }
+  - |
+    fn shadow_copy(checksum: bool) -> Option<String> {
+        let checksum = checksum.then_some(String::from("ok"));
+        checksum.clone()
+    }
 invalid:
   - |
     fn copy_id(id: u64) -> u64 { id.clone() }

@@ -1,30 +1,25 @@
 ---
 name: blind-tdd
-description: OS kernel-enforced blind TDD and mutation isolation workflow: workers cannot read test suites, blind-TDD subagents cannot read private production implementations, and diff-scoped mutation verifies test quality.
+description: OS kernel-enforced blind TDD and Unix-protocol diff-scoped mutation workflow: workers cannot read or write test suites, blind-TDD subagents cannot read private implementations, and external mutation engines audit test strength with role-locked public-symbol projection.
 ---
-<!-- Managed by braces -->
 
-# Blind TDD Isolation & Mutation Gate
+# Blind TDD Isolation & Unix-Protocol Mutation Gate
 
-> Note: When `braces sync-agents` is active, IDE `PreToolUse` / `PostToolUse` / `Stop` hooks enforce role-agnostic zero-trust gates (control-plane immutability, Stage-2 locked contract protection, L1 `force_ask`, AST/ratchet checks, and `braces gate`). Enforce OS kernel-level (`Seatbelt` / `Landlock` + `MerkleWitness`) dual-blind read/write isolation for subprocess commands by wrapping them with `braces sandbox run --role`:
+> Note: When `braces onboard` / `braces sync-agents` is active, `PreTool` / `PostTool` / `Stop` hooks and `.git/hooks/pre-commit` enforce blind isolation and ratchet gates automatically.
 
-1. **Author contracts as `contract` (Stage 2; kernel blocks reading `tests/**`)**:
+1. **Run implementation and checks as `worker` (kernel blocks reading/writing `tests/**`, snapshots, specs, and mutation configs)**:
    ```bash
-   braces sandbox run --role contract -- <typecheck_command>
+   braces sandbox run --role worker -- <command>
    ```
 
-2. **Implement production code and checks as `worker` (Stage 3; kernel blocks reading `tests/**` and writing `**/contracts.*` / `**/ports.*`)**:
-   ```bash
-   braces sandbox run --role worker -- <build_or_check_command>
-   ```
-
-3. **Delegate test authoring and verification as `blind-tdd` (Stage 3; kernel blocks private `crates/*/src/**` and verifies protected paths via `MerkleWitness`)**:
+2. **Delegate test authoring and contract verification as `blind-tdd` (access restricted to public seams/contracts and tests)**:
    ```bash
    braces sandbox run --role blind-tdd -- <test_command>
    ```
 
-4. **Run inner-loop `< 10s` diff-scoped mutation testing and unified deterministic gate**:
+3. **Run diff-scoped external mutation testing (`cargo-mutants` / `Stryker` / `PITest` / `mutmut` via `[mutation].command`) and unified deterministic gate**:
    ```bash
    braces mutate diff
    braces gate --path .
    ```
+   Under `BRACES_SANDBOX_ROLE=blind-tdd` (CLI or MCP `braces_mutate_diff`), surviving and uncovered mutants are strictly projected upward to top-level public symbol buckets with zero source-line or operator leakage.

@@ -788,10 +788,12 @@ fn stop_breaker_classifies_termination_and_bounds_retries_across_hosts() -> Test
     // Zero budget always stops immediately.
     assert!(!check_and_record_stop_failure(root, first, 0));
 
-    // Builtin MCP tools include braces_gate (6 total).
+    // Builtin MCP tools include braces_gate, braces_mutate_diff, and braces_formal_test (8 total).
     let tools = builtin_mcp_tools();
-    assert_eq!(tools.len(), 6);
+    assert_eq!(tools.len(), 8);
     assert!(tools.iter().any(|t| t.name == "braces_gate"));
+    assert!(tools.iter().any(|t| t.name == "braces_mutate_diff"));
+    assert!(tools.iter().any(|t| t.name == "braces_formal_test"));
 
     Ok(())
 }

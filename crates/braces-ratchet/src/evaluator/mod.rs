@@ -168,6 +168,10 @@ fn evaluate_single_finding(
     _relocated: &BTreeMap<String, u32>,
     violations: &mut Vec<RatchetViolation>,
 ) -> bool {
+    if f.rule_id == "escape-test-focus-hijack" {
+        violations.push(make_zero_tol_violation(f));
+        return true;
+    }
     if ctx.waived_fps.contains(f.fingerprint.exact_id.as_str()) {
         return true;
     }

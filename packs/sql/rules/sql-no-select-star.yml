@@ -9,9 +9,16 @@ rule:
     kind: select_expression
     stopBy: end
   not:
-    inside:
-      kind: invocation
-      stopBy: end
+    any:
+      - inside:
+          kind: invocation
+          stopBy: end
+      - inside:
+          kind: subquery
+          stopBy:
+            kind: subquery
+          inside:
+            kind: exists
 metadata:
   origin: "braces-builtin/sql-contract-stability"
   risk_level: L3

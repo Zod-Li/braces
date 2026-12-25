@@ -1,12 +1,12 @@
-# braces — Deterministic Agent Engineering Engine (`v1.0.0`)
+# braces — Deterministic Agent Engineering Microkernel (`v1.1.0`)
 
-Single-binary Rust workspace (`edition = "2024"`, MIT License) enforcing 7-layer deterministic quality across coding agents and languages.
+Single-binary Rust workspace (`edition = "2024"`, MIT License) enforcing coding-time and pre-merge deterministic quality (`L1–L4` + `L6` local inner loop) across coding agents and languages with zero production runtime lock-in.
 
 ## Crate Topology (4-Layer Unidirectional DAG)
-- **L0 (`crates/braces-ir`)**: Contracts, manifest schema (`schemars`), `BLAKE3` fingerprints, SARIF 2.1.0 codec, invariant IR.
-- **L1 (`crates/braces-db`, `crates/braces-syntax`, `crates/braces-semantic`)**: `redb` + `bracesd` daemon, 8+ embedded Tree-sitter AST engine, escape hatches, structural entropy, DAG firewall, polyglot algebraic contracts.
-- **L2 (`crates/braces-ratchet`, `crates/braces-sandbox`, `crates/braces-attest`, `crates/braces-mutate`, `crates/braces-formal`, `crates/braces-learn`)**: Relocation-aware fingerprint ratchet, OS Seatbelt/Landlock/Witness sandbox + 5-agent compiler + MCP server, 4D router & In-Toto attestations, diff-scoped AST mutation, single-source TLA+/PBT/Monitor + TLC trace conformance, counterexample rule synthesizer.
-- **L3 (`crates/braces-wasm-host`, `crates/braces-cli`)**: Safe-Rust fuel-metered `wasmi` plugin host, CI/release-window guards, single CLI (`braces`).
+- **L0 (`crates/braces-ir`)**: Contracts, manifest schema (`schemars`), `BLAKE3` fingerprints, SARIF 2.1.0 codec, semantic IR.
+- **L1 (`crates/braces-db`, `crates/braces-syntax`, `crates/braces-semantic`)**: `redb` + `bracesd` daemon, 8+ embedded Tree-sitter AST engine, 0%-FP test/mutation escape hatches, structural entropy, DAG firewall, polyglot algebraic contracts.
+- **L2 (`crates/braces-ratchet`, `crates/braces-sandbox`, `crates/braces-attest`, `crates/braces-mutate`, `crates/braces-formal`, `crates/braces-learn`)**: Relocation-aware fingerprint ratchet, OS Seatbelt/Landlock/Witness sandbox + 5-agent compiler + MCP server, 4D router & In-Toto attestations, Unix-protocol diff-scoped external mutation gate + Blind-TDD symbol projection, native `TLA+ / TLC` model checker + trace refinement, counterexample rule synthesizer.
+- **L3 (`crates/braces-wasm-host`, `crates/braces-cli`)**: Safe-Rust fuel-metered `wasmi` plugin host, CI templates, single CLI (`braces`).
 
 ## Engineering Invariants
 1. **Zero Unsafe & Zero Panics**: `unsafe_code = "forbid"`, `unwrap_used = "deny"`, `expect_used = "deny"` across all crates.
@@ -16,4 +16,4 @@ Single-binary Rust workspace (`edition = "2024"`, MIT License) enforcing 7-layer
 ## Verification
 - `cargo clippy --workspace --all-targets -- -D warnings`
 - `cargo test --workspace --no-fail-fast`
-- `braces test-rules && braces check && braces dag`
+- `braces test-rules && braces check && braces dag && braces gate`

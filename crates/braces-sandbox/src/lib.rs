@@ -35,4 +35,5 @@ pub use session::{
     update_session_latch,
 };
 pub use test_broker::{TestBrokerReport, redact_private_impl_frames, run_test_broker};
+pub use watchdog::{SupervisedOutput, run_supervised};
 pub use witness::{MerkleWitness, verify_protected_unchanged};

@@ -348,6 +348,8 @@ ignores = [
     "build/**",
     ".venv/**",
     "__pycache__/**",
+    "vendor/**",
+    "**/*.min.js",
 ]
 
 [ratchet]

@@ -16,7 +16,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::builtin_packs::BUILTIN_PACK_ENTRIES;
 use crate::escape_hatches::is_rust_cfg_test_item;
-use crate::normalize::{enclosing_symbol_qualname, normalized_subtree_blake3};
+use crate::normalize::{
+    AlphaBindingCache, enclosing_symbol_qualname, normalized_subtree_blake3_cached,
+};
 use crate::semantic_rules::{
     ScopedTypeEnv, SemanticBlock, extract_l2_rule_metadata, matches_semantic_constraints,
 };
@@ -338,6 +340,7 @@ pub fn scan_file_rules(
     let test_active_ids = rust_test_active_rule_ids(suite, lang);
     let combined = CombinedScan::new(active_rules);
     let scan_res = combined.scan(root, false);
+    let mut alpha_cache = AlphaBindingCache::default();
     let mut findings = Vec::new();
     for (rule, matches) in scan_res.matches {
         let sem_block = suite.semantic_constraints.get(&rule.id);
@@ -345,11 +348,16 @@ pub fn scan_file_rules(
             .as_ref()
             .is_none_or(|ids| ids.contains(&rule.id));
         let description = suite.descriptions.get(&rule.id).map(String::as_str);
+        let match_ctx = RuleMatchCtx {
+            rel_path,
+            lang,
+            description,
+        };
         for nm in matches {
             if !should_emit_rule_match(&nm, lang, allow_in_cfg_test, sem_block, type_env) {
                 continue;
             }
-            findings.push(node_match_to_finding(rel_path, lang, rule, &nm, description));
+            findings.push(node_match_to_finding(match_ctx, rule, &nm, &mut alpha_cache));
         }
     }
     findings
@@ -390,16 +398,22 @@ pub(crate) fn is_inside_rust_cfg_test(node: &Node<'_, StrDoc<BracesLang>>) -> bo
     node.ancestors().any(|anc| is_rust_cfg_test_item(&anc))
 }
 
-fn node_match_to_finding(
-    rel_path: &str,
+#[derive(Clone, Copy)]
+struct RuleMatchCtx<'a> {
+    rel_path: &'a str,
     lang: BracesLang,
+    description: Option<&'a str>,
+}
+
+fn node_match_to_finding(
+    ctx: RuleMatchCtx<'_>,
     rule: &RuleConfig<BracesLang>,
     nm: &NodeMatch<'_, StrDoc<BracesLang>>,
-    description: Option<&str>,
+    alpha_cache: &mut AlphaBindingCache,
 ) -> DiagnosticFinding {
     let node = nm.get_node();
-    let qualname = enclosing_symbol_qualname(node, lang);
-    let ast_hash = normalized_subtree_blake3(node);
+    let qualname = enclosing_symbol_qualname(node, ctx.lang);
+    let ast_hash = normalized_subtree_blake3_cached(node, alpha_cache);
     let fingerprint = StableFingerprint::compute("braces-ast", &rule.id, &qualname, &ast_hash);
     let start = node.start_pos();
     let end = node.end_pos();
@@ -409,7 +423,7 @@ fn node_match_to_finding(
         category: FindingCategory::RuleViolation,
         severity: map_severity(&rule.severity),
         message: rule.get_message(nm),
-        file_path: rel_path.to_string(),
+        file_path: ctx.rel_path.to_string(),
         span: SourceSpan {
             start_line: u32::try_from(start.line() + 1).unwrap_or(u32::MAX),
             start_col: u32::try_from(start.column(node) + 1).unwrap_or(u32::MAX),
@@ -418,7 +432,7 @@ fn node_match_to_finding(
         },
         fingerprint,
         suppression_reason: None,
-        description: description.map(ToString::to_string),
+        description: ctx.description.map(ToString::to_string),
         proof_class: None,
         shape_metric: None,
     }

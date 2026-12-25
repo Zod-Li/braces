@@ -137,6 +137,40 @@ fn serde_attr_contains_default(compact: &str) -> bool {
         .any(|item| item == "default" || item.starts_with("default="))
 }
 
+/// Returns `true` when a Rust type declaration carries `#[derive(..., Default, ...)]`.
+pub(super) fn has_rust_derive_default(
+    node: &Node<'_, StrDoc<BracesLang>>,
+    lang: BracesLang,
+) -> bool {
+    if lang != BracesLang::Rust {
+        return false;
+    }
+    let mut prev = node.prev();
+    while let Some(sib) = prev {
+        if sib.kind() == "attribute_item" {
+            let compact: String = sib.text().chars().filter(|c| !c.is_whitespace()).collect();
+            if derive_attr_contains_default(&compact) {
+                return true;
+            }
+        } else if !sib.kind().contains("comment") {
+            break;
+        }
+        prev = sib.prev();
+    }
+    false
+}
+
+fn derive_attr_contains_default(compact: &str) -> bool {
+    let Some(idx) = compact.find("derive(") else {
+        return false;
+    };
+    let rest = &compact[idx + 7..];
+    let inner = rest.split(')').next().unwrap_or(rest);
+    inner
+        .split(',')
+        .any(|item| item == "Default" || item.ends_with("::Default"))
+}
+
 fn is_pub_rust_fn(node: &Node<'_, StrDoc<BracesLang>>, kind: &str) -> bool {
     if !matches!(kind, "function_item" | "function_signature_item") {
         return false;

@@ -238,31 +238,58 @@ fn default_control_plane_paths() -> Vec<String> {
         ".codex/config.toml".to_string(),
         "opencode.json".to_string(),
         ".git/braces/**".to_string(),
+        ".braces/tools/**".to_string(),
+        "tools/**/*.jar".to_string(),
     ]
 }
 
+fn to_strings(items: &[&str]) -> Vec<String> {
+    items.iter().map(|s| (*s).to_string()).collect()
+}
+
+const WORKER_DENY_READ_GLOBS: &[&str] = &[
+    "tests/**", "**/tests/**", "__tests__/**", "**/__tests__/**",
+    "**/src/test/**", "crates/*/tests/**", "**/*_test.go", "**/test_*.py", "**/*_test.py",
+    "**/*_tests.rs", "**/*_test.rs", "**/*.test.*", "**/*.spec.*", "**/*Test.java",
+    "**/*Tests.java", "**/*IT.java", "**/*Test.kt", "**/*Tests.kt", "**/conftest.py",
+    "docs/golden_holdout/**", "**/*.snap", "**/__snapshots__/**", "**/golden/**",
+];
+
+const WORKER_DENY_WRITE_EXTRA_GLOBS: &[&str] = &[
+    "braces.toml", "config/braces_fingerprints.json", "**/contracts.*", "**/contracts/**",
+    "**/ports.*", "**/ports/**", "**/*.tla", "**/*.cfg", "**/mutants.toml",
+    "**/.cargo/mutants.toml", "**/stryker.config.*", "**/stryker.conf.*", "**/mutmut_config.py",
+    ".braces/tools/**", "tools/**/*.jar",
+];
+
+const BLIND_TDD_DENY_READ_GLOBS: &[&str] = &[
+    "**/*.rs", "**/*.py", "**/*.pyi", "**/*.go", "**/*.ts", "**/*.tsx", "**/*.js", "**/*.jsx",
+    "**/*.mjs", "**/*.cjs", "**/*.mts", "**/*.cts", "**/*.java", "**/*.kt",
+];
+
+const BLIND_TDD_ALLOW_READ_GLOBS: &[&str] = &[
+    "tests/**", "**/tests/**", "**/*_test.go", "**/test_*.py", "**/*_test.py", "**/*_tests.rs",
+    "**/*.test.ts", "**/*.spec.ts", "**/conftest.py", "**/contracts/**", "**/contracts.*",
+    "**/ports/**", "**/ports.*", "**/lib.rs", "**/mod.rs", "**/__init__.py", "**/index.ts",
+    "**/manifest*.rs", "docs/**", "schema/**",
+];
+
+const BLIND_TDD_DENY_WRITE_GLOBS: &[&str] = &[
+    "crates/*/src/**", "packages/*/src/**", "apps/*/src/**", "src/**", "**/src/main/**",
+    "internal/**", "**/internal/**", "pkg/**", "**/pkg/**", "cmd/**", "**/cmd/**",
+    "**/contracts/**", "**/contracts.*", "**/ports/**", "**/ports.*", "braces.toml",
+    "config/braces_fingerprints.json", "**/*.tla", "**/*.cfg", "**/mutants.toml",
+    "**/.cargo/mutants.toml", "**/stryker.config.*", "**/stryker.conf.*", "**/mutmut_config.py",
+    ".braces/tools/**", "tools/**/*.jar",
+];
+
 fn default_worker_policy() -> RoleSandboxPolicy {
+    let mut deny_write = to_strings(WORKER_DENY_WRITE_EXTRA_GLOBS);
+    deny_write.extend(to_strings(WORKER_DENY_READ_GLOBS));
     RoleSandboxPolicy {
-        deny_read: vec![
-            "tests/**".to_string(),
-            "**/tests/**".to_string(),
-            "crates/*/tests/**".to_string(),
-            "**/*_test.go".to_string(),
-            "**/test_*.py".to_string(),
-            "**/*_test.py".to_string(),
-            "**/*_tests.rs".to_string(),
-            "**/*.test.ts".to_string(),
-            "**/*.spec.ts".to_string(),
-            "**/conftest.py".to_string(),
-            "docs/golden_holdout/**".to_string(),
-        ],
+        deny_read: to_strings(WORKER_DENY_READ_GLOBS),
         allow_read: Vec::new(),
-        deny_write: vec![
-            "braces.toml".to_string(),
-            "config/braces_fingerprints.json".to_string(),
-            "**/contracts.*".to_string(),
-            "**/ports.*".to_string(),
-        ],
+        deny_write,
         allow_network: false,
         network: Some(NetworkPolicy::LoopbackOnly),
     }
@@ -270,43 +297,9 @@ fn default_worker_policy() -> RoleSandboxPolicy {
 
 fn default_blind_tdd_policy() -> RoleSandboxPolicy {
     RoleSandboxPolicy {
-        deny_read: vec![
-            "**/*.rs".to_string(),
-            "**/*.py".to_string(),
-            "**/*.go".to_string(),
-            "**/*.ts".to_string(),
-            "**/*.tsx".to_string(),
-            "**/*.js".to_string(),
-            "**/*.java".to_string(),
-            "**/*.kt".to_string(),
-        ],
-        allow_read: vec![
-            "tests/**".to_string(),
-            "**/tests/**".to_string(),
-            "**/*_test.go".to_string(),
-            "**/test_*.py".to_string(),
-            "**/*_test.py".to_string(),
-            "**/*_tests.rs".to_string(),
-            "**/*.test.ts".to_string(),
-            "**/*.spec.ts".to_string(),
-            "**/conftest.py".to_string(),
-            "**/contracts/**".to_string(),
-            "**/contracts.*".to_string(),
-            "**/ports/**".to_string(),
-            "**/ports.*".to_string(),
-            "**/lib.rs".to_string(),
-            "**/mod.rs".to_string(),
-            "**/__init__.py".to_string(),
-            "**/index.ts".to_string(),
-            "**/manifest*.rs".to_string(),
-            "docs/**".to_string(),
-            "schema/**".to_string(),
-        ],
-        deny_write: vec![
-            "crates/*/src/**".to_string(),
-            "braces.toml".to_string(),
-            "config/braces_fingerprints.json".to_string(),
-        ],
+        deny_read: to_strings(BLIND_TDD_DENY_READ_GLOBS),
+        allow_read: to_strings(BLIND_TDD_ALLOW_READ_GLOBS),
+        deny_write: to_strings(BLIND_TDD_DENY_WRITE_GLOBS),
         allow_network: false,
         network: Some(NetworkPolicy::LoopbackOnly),
     }
@@ -321,7 +314,10 @@ fn default_architect_policy() -> RoleSandboxPolicy {
             "**/test_*.py".to_string(),
         ],
         allow_read: Vec::new(),
-        deny_write: vec!["config/braces_fingerprints.json".to_string()],
+        deny_write: vec![
+            "braces.toml".to_string(),
+            "config/braces_fingerprints.json".to_string(),
+        ],
         allow_network: true,
         network: Some(NetworkPolicy::Full),
     }
@@ -336,7 +332,10 @@ fn default_contract_policy() -> RoleSandboxPolicy {
             "**/test_*.py".to_string(),
         ],
         allow_read: Vec::new(),
-        deny_write: vec!["config/braces_fingerprints.json".to_string()],
+        deny_write: vec![
+            "braces.toml".to_string(),
+            "config/braces_fingerprints.json".to_string(),
+        ],
         allow_network: false,
         network: Some(NetworkPolicy::LoopbackOnly),
     }
@@ -395,63 +394,83 @@ impl Default for AttestationConfig {
     }
 }
 
-/// Diff-scoped inner-loop mutation gate configuration (`[mutation]`).
+/// External mutation-testing report wire format configured under `[mutation].report_format`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum MutationReportFormat {
+    #[default]
+    Auto,
+    CargoMutants,
+    StrykerJson,
+    PitestXml,
+    BracesJsonl,
+}
+
+/// Diff-scoped Unix-protocol external mutation gate configuration (`[mutation]`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct MutationConfig {
-    pub timeout_secs: u64,
+    pub command: Vec<String>,
+    pub report_path: String,
+    pub report_format: MutationReportFormat,
     pub min_kill_ratio: f64,
-    pub max_mutants: usize,
-    pub test_command: Option<Vec<String>>,
+    pub timeout_secs: u64,
+    pub idle_timeout_secs: u64,
 }
 
 impl Default for MutationConfig {
     fn default() -> Self {
         Self {
-            timeout_secs: 10,
-            min_kill_ratio: 0.80,
-            max_mutants: 25,
-            test_command: None,
+            command: Vec::new(),
+            report_path: String::new(),
+            report_format: MutationReportFormat::Auto,
+            min_kill_ratio: 0.85,
+            timeout_secs: 120,
+            idle_timeout_secs: 60,
         }
     }
 }
 
-/// Unified formal specification and trace conformance settings (`[formal]`).
+/// Model checking depth profile for native `TLA+ / TLC` execution (`[formal].default_profile`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum FormalProfile {
+    #[default]
+    Smoke,
+    Deep,
+}
+
+/// Native `TLA+ / TLC` model checking and trace refinement settings (`[formal]`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct FormalConfig {
-    pub invariant_files: Vec<String>,
-    pub output_dir: String,
-    pub tlc_jar: Option<String>,
+    pub spec_dirs: Vec<String>,
+    pub library_dirs: Vec<String>,
+    pub default_profile: FormalProfile,
+    pub require_action_coverage: bool,
+    pub timeout_secs: u64,
+    pub idle_timeout_secs: u64,
 }
 
 impl Default for FormalConfig {
     fn default() -> Self {
         Self {
-            invariant_files: vec!["invariants/*.toml".to_string()],
-            output_dir: "formal/generated".to_string(),
-            tlc_jar: None,
+            spec_dirs: vec!["specs".to_string()],
+            library_dirs: Vec::new(),
+            default_profile: FormalProfile::Smoke,
+            require_action_coverage: true,
+            timeout_secs: 120,
+            idle_timeout_secs: 60,
         }
     }
 }
 
-/// UTC release freeze window rule evaluated by `braces check-release-window`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct FreezeWindowSpec {
-    pub name: String,
-    pub start_hour_utc: u8,
-    pub end_hour_utc: u8,
-    #[serde(default)]
-    pub reason: String,
-}
-
-/// Safe-Rust WASM plugin host and release window settings (`[plugins]`).
+/// Safe-Rust WASM plugin host settings (`[plugins]`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct PluginsConfig {
     pub wasm_paths: Vec<String>,
     pub fuel_limit: u64,
-    pub release_freeze_windows: Vec<FreezeWindowSpec>,
 }
 
 impl Default for PluginsConfig {
@@ -459,7 +478,6 @@ impl Default for PluginsConfig {
         Self {
             wasm_paths: Vec::new(),
             fuel_limit: 10_000_000,
-            release_freeze_windows: Vec::new(),
         }
     }
 }

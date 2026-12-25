@@ -19,6 +19,17 @@ pub(super) fn detect_rust_attr_suppression(
     trailing_comment: Option<&str>,
 ) -> Option<SuppressionHit> {
     let (is_inner, body) = peel_rust_attr_body(raw)?;
+    if meta_is_rust_mutation_skip(&body) {
+        let after_attr = raw.rsplit_once(']').map_or("", |(_, rest)| rest);
+        let reason = extract_comment_rationale(after_attr)
+            .or_else(|| trailing_comment.and_then(extract_comment_rationale));
+        return Some(SuppressionHit {
+            rule_id: "escape-mutation-skip",
+            kind: EscapeHatchKind::MutationSkip,
+            message: "Found `#[mutants::skip]` skipping mutation testing coverage",
+            reason,
+        });
+    }
     let (is_cfg_attr, attr_reason) = inspect_rust_suppression_meta(&body)?;
     let message = if is_cfg_attr {
         "Found `#[cfg_attr(..., allow/expect(...))]` conditional lint suppression attribute"
@@ -39,6 +50,27 @@ pub(super) fn detect_rust_attr_suppression(
         message,
         reason,
     })
+}
+
+fn meta_is_rust_mutation_skip(meta: &str) -> bool {
+    let trimmed = meta.trim();
+    let compact: String = trimmed.chars().filter(|c| !c.is_whitespace()).collect();
+    let norm = compact.trim_start_matches("::");
+    if norm == "mutants::skip" || norm.ends_with("::mutants::skip") {
+        return true;
+    }
+    if let Some(after_cfg) = trimmed.strip_prefix("cfg_attr")
+        && let Some(body) = after_cfg
+            .trim_start()
+            .strip_prefix('(')
+            .and_then(|s| s.strip_suffix(')'))
+    {
+        return split_rust_meta_args(body)
+            .into_iter()
+            .skip(1)
+            .any(meta_is_rust_mutation_skip);
+    }
+    false
 }
 
 fn inspect_rust_suppression_meta(meta: &str) -> Option<(bool, Option<String>)> {
@@ -141,6 +173,16 @@ fn detect_python_comment_segment(body: &str) -> Option<SuppressionHit> {
             rule_id: "escape-suppression-pylint",
             kind: EscapeHatchKind::LintSuppression,
             message: "Found `# pylint: disable` lint suppression directive",
+            reason: extract_comment_rationale(tail),
+        });
+    }
+    if let Some(after_pragma) = strip_colon_directive_ci(body, "pragma")
+        && let Some(tail) = strip_two_words_ci(after_pragma, "no", "mutate")
+    {
+        return Some(SuppressionHit {
+            rule_id: "escape-mutation-skip",
+            kind: EscapeHatchKind::MutationSkip,
+            message: "Found `# pragma: no mutate` skipping Python mutation testing",
             reason: extract_comment_rationale(tail),
         });
     }
@@ -296,6 +338,14 @@ fn detect_ts_js_comment_suppression(raw: &str) -> Option<SuppressionHit> {
 }
 
 fn match_ts_js_directive_line(body: &str) -> Option<SuppressionHit> {
+    if let Some(tail) = strip_two_words_ci(body, "stryker", "disable") {
+        return Some(SuppressionHit {
+            rule_id: "escape-mutation-skip",
+            kind: EscapeHatchKind::MutationSkip,
+            message: "Found `Stryker disable` comment skipping JS/TS mutation testing",
+            reason: extract_comment_rationale(tail),
+        });
+    }
     for &(needle, rule_id, kind, message) in TS_JS_SUPPRESSION_MARKERS {
         if let Some(tail) = strip_prefix_word(body, needle) {
             let is_biome = needle.starts_with("biome-ignore");
@@ -372,6 +422,15 @@ fn strip_colon_directive_ci<'a>(body: &'a str, key: &str) -> Option<&'a str> {
     Some(after_colon.trim_start())
 }
 
+fn strip_two_words_ci<'a>(body: &'a str, first: &str, second: &str) -> Option<&'a str> {
+    let after_first = strip_prefix_word_ci(body.trim_start(), first)?;
+    let trimmed = after_first.trim_start();
+    if trimmed.len() == after_first.len() {
+        return None;
+    }
+    strip_prefix_word_ci(trimmed, second)
+}
+
 fn strip_prefix_word_ci<'a>(body: &'a str, word: &str) -> Option<&'a str> {
     let head = body.get(..word.len())?;
     if !head.eq_ignore_ascii_case(word) {
@@ -393,7 +452,7 @@ fn is_word_boundary_after(tail: &str) -> bool {
         .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-fn extract_rust_string_value(after_eq: &str) -> Option<&str> {
+pub(super) fn extract_rust_string_value(after_eq: &str) -> Option<&str> {
     if let Some(quoted) = after_eq.strip_prefix('"') {
         let mut esc = false;
         for (idx, b) in quoted.bytes().enumerate() {

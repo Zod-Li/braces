@@ -4,8 +4,18 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-const TLC_JAR_PATH: &str =
-    "/Users/boyuli/.gemini/antigravity/brain/0be94d4e-54b0-43fc-8980-c44cf27ad891/scratch/tla/tla2tools.jar";
+const DEFAULT_TLC_JAR_PATH: &str = "/Users/boyuli/.gemini/antigravity/brain/1fc3c933-1800-470e-a4f7-be84f1455a60/scratch/tools/tla2tools.jar";
+
+fn resolve_tlc_jar_path() -> Option<String> {
+    if let Ok(raw) = std::env::var("BRACES_TLC_JAR")
+        && std::path::Path::new(&raw).is_file()
+    {
+        return Some(raw);
+    }
+    std::path::Path::new(DEFAULT_TLC_JAR_PATH)
+        .is_file()
+        .then(|| DEFAULT_TLC_JAR_PATH.to_owned())
+}
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -300,81 +310,81 @@ l1_paths = ["crates/risk/**"]
     Ok(())
 }
 
-const FORMAL_ORDER_TOML: &str = r#"
-[invariants.order_gate]
-name = "order_gate"
-projections = ["tla", "proptest", "runtime-monitor"]
+const FORMAL_ORDER_TLA: &str = r#"---- MODULE OrderGate ----
+EXTENDS Integers
+VARIABLES status, qty
 
-[[invariants.order_gate.variables]]
-name = "status"
-ty = "string"
-init = "OPEN"
-
-[[invariants.order_gate.variables]]
-name = "qty"
-ty = "int"
-init = 0
-
-[[invariants.order_gate.transitions]]
-name = "Fill"
-guard = "status == 'OPEN' && qty == 0"
-updates = { status = "'CLOSED'", qty = "5" }
-
-[[invariants.order_gate.rules]]
-id = "BoundedQty"
-expr = "qty >= 0 && qty <= 10"
-severity = "fatal"
+Init == status = "OPEN" /\ qty = 0
+Fill == status = "OPEN" /\ qty = 0 /\ status' = "CLOSED" /\ qty' = 5
+BadFill == status = "OPEN" /\ status' = "CLOSED" /\ qty' = 99
+Next == Fill
+NextBad == Fill \/ BadFill
+BoundedQty == qty >= 0 /\ qty <= 10
+====
 "#;
 
 #[test]
-fn cli_formal_project_and_verify_traces_with_real_tlc() -> TestResult {
+fn cli_formal_inspect_check_test_and_verify_traces_with_real_tlc() -> TestResult {
     let tmp = TempDir::new("formal")?;
     tmp.write("braces.toml", "schema_version = \"2.0\"\n")?;
-    tmp.write("invariants/order.toml", FORMAL_ORDER_TOML)?;
+    tmp.write("specs/OrderGate.tla", FORMAL_ORDER_TLA)?;
     tmp.write(
-        "traces/ok.jsonl",
+        "specs/OrderGate.cfg",
+        "CHECK_DEADLOCK FALSE\nINIT Init\nNEXT Next\nINVARIANT BoundedQty\n",
+    )?;
+    tmp.write(
+        "specs/tests/OrderGateBreach.cfg",
+        "\\* @braces.spec: OrderGate\n\\* @braces.test: expect=\"violation\" target=\"BoundedQty\"\nCHECK_DEADLOCK FALSE\nINIT Init\nNEXT NextBad\nINVARIANT BoundedQty\n",
+    )?;
+    tmp.write(
+        "specs/traces/ok.jsonl",
         "{\"status\":\"OPEN\",\"qty\":0}\n{\"status\":\"CLOSED\",\"qty\":5}\n",
     )?;
     tmp.write(
-        "traces/bad.jsonl",
+        "negative_traces/bad.jsonl",
         "{\"status\":\"OPEN\",\"qty\":0}\n{\"status\":\"CLOSED\",\"qty\":99}\n",
     )?;
 
     let root = tmp.path.to_str().ok_or("non-utf8 repo path")?;
     let cfg_path = tmp.path.join("braces.toml");
     let cfg = cfg_path.to_str().ok_or("non-utf8 cfg path")?;
-    let out_dir = tmp.path.join("generated");
-    let out_arg = out_dir.to_str().ok_or("non-utf8 out dir")?;
-    let spec_file = tmp.path.join("invariants/order.toml");
-    let spec_arg = spec_file.to_str().ok_or("non-utf8 spec path")?;
-    let ok_traces = tmp.path.join("traces/ok.jsonl");
+    let ok_traces = tmp.path.join("specs/traces/ok.jsonl");
     let ok_traces_arg = ok_traces.to_str().ok_or("non-utf8 ok traces path")?;
-    let bad_traces = tmp.path.join("traces/bad.jsonl");
+    let bad_traces = tmp.path.join("negative_traces/bad.jsonl");
     let bad_traces_arg = bad_traces.to_str().ok_or("non-utf8 bad traces path")?;
 
-    let proj = run_braces(&[
-        "formal", "--path", root, "--config", cfg, "project", "--spec", spec_arg, "--out-dir",
-        out_arg,
+    // Removed v1 `formal project` subcommand must be rejected.
+    let removed_proj = run_braces(&["formal", "--path", root, "--config", cfg, "project"])?;
+    assert_ne!(removed_proj.status.code(), Some(0));
+
+    // `braces formal inspect` discovers OrderGate closure without requiring Java.
+    let inspect = run_braces(&["formal", "--path", root, "--config", cfg, "inspect"])?;
+    assert_eq!(inspect.status.code(), Some(0));
+    let inspect_stdout = String::from_utf8(inspect.stdout)?;
+    assert!(inspect_stdout.contains("OrderGate"));
+
+    let Some(tlc_jar) = resolve_tlc_jar_path() else {
+        return Ok(());
+    };
+
+    let check = run_braces(&[
+        "formal", "--path", root, "--config", cfg, "check", "--tlc-jar", &tlc_jar,
     ])?;
-    assert_eq!(proj.status.code(), Some(0));
-    let out_entries: Vec<_> = std::fs::read_dir(&out_dir)?
-        .filter_map(|e| e.ok().map(|ent| ent.file_name().to_string_lossy().into_owned()))
-        .collect();
-    assert!(
-        out_entries.iter().any(|n| {
-            std::path::Path::new(n)
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("tla"))
-        }),
-        "expected .tla file in out_dir, got: {out_entries:?}"
+    assert_eq!(
+        check.status.code(),
+        Some(0),
+        "formal check failed: stderr={}",
+        String::from_utf8_lossy(&check.stderr)
     );
-    assert!(
-        out_entries.iter().any(|n| {
-            std::path::Path::new(n)
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("cfg"))
-        }),
-        "expected .cfg file in out_dir, got: {out_entries:?}"
+
+    let test_run = run_braces(&[
+        "formal", "--path", root, "--config", cfg, "test", "--tlc-jar", &tlc_jar,
+    ])?;
+    assert_eq!(
+        test_run.status.code(),
+        Some(0),
+        "formal test failed: stderr={}",
+        String::from_utf8_lossy(&test_run.stderr)
     );
 
     let vt_ok = run_braces(&[
@@ -385,17 +395,15 @@ fn cli_formal_project_and_verify_traces_with_real_tlc() -> TestResult {
         cfg,
         "verify-traces",
         "--spec",
-        spec_arg,
+        "OrderGate",
         "--traces",
         ok_traces_arg,
         "--tlc-jar",
-        TLC_JAR_PATH,
+        &tlc_jar,
     ])?;
     assert_eq!(vt_ok.status.code(), Some(0));
     let vt_ok_str = String::from_utf8(vt_ok.stdout)?;
-    assert!(
-        vt_ok_str.contains("\"tlc_verified\": true") || vt_ok_str.contains("\"tlc_verified\":true")
-    );
+    assert!(vt_ok_str.contains("\"passed\": true") || vt_ok_str.contains("\"passed\":true"));
 
     let vt_bad = run_braces(&[
         "formal",
@@ -405,11 +413,11 @@ fn cli_formal_project_and_verify_traces_with_real_tlc() -> TestResult {
         cfg,
         "verify-traces",
         "--spec",
-        spec_arg,
+        "OrderGate",
         "--traces",
         bad_traces_arg,
         "--tlc-jar",
-        TLC_JAR_PATH,
+        &tlc_jar,
     ])?;
     assert_ne!(vt_bad.status.code(), Some(0));
 
@@ -417,7 +425,7 @@ fn cli_formal_project_and_verify_traces_with_real_tlc() -> TestResult {
 }
 
 #[test]
-fn cli_learn_init_ci_release_window_and_wasm_plugin() -> TestResult {
+fn cli_learn_init_ci_and_wasm_plugin() -> TestResult {
     let tmp = TempDir::new("m5")?;
     tmp.write(
         "braces.toml",
@@ -430,21 +438,11 @@ name = "m5-cli"
 dirs = ["lint/rules"]
 test_dirs = ["lint/rule-tests"]
 use_builtin_packs = false
-
-[[plugins.release_freeze_windows]]
-name = "midnight-freeze"
-start_hour_utc = 22
-end_hour_utc = 4
-reason = "No deploys overnight"
 "#,
     )?;
     tmp.write(
         "src/Order.java",
         "import java.math.BigDecimal;\npublic class Order { BigDecimal f(double r) { return new BigDecimal(r); } }\n",
-    )?;
-    tmp.write(
-        "docs/release.md",
-        "# Release Signoff\nApproved hotfix\n",
     )?;
 
     let root = tmp.path.to_str().ok_or("non-utf8 repo path")?;
@@ -484,81 +482,71 @@ reason = "No deploys overnight"
     assert!(tmp.path.join("lint/rules/learned-bd.yml").exists());
     assert!(tmp.path.join("lint/rule-tests/learned-bd-test.yml").exists());
 
-    // 2. `braces init-ci`
-    let ci_path = tmp.path.join(".github/workflows/braces.yml");
-    let ci_arg = ci_path.to_str().ok_or("non-utf8 ci path")?;
-    let init_ci = run_braces(&[
+    // 2. `braces init-ci` across all supported providers
+    let github_workflow = tmp.path.join(".github/workflows/braces.yml");
+    let github_out_arg = github_workflow.to_str().ok_or("non-utf8 github ci path")?;
+    let github_run = run_braces(&[
         "init-ci",
         "--provider",
         "github-actions",
         "--out",
-        ci_arg,
+        github_out_arg,
     ])?;
-    assert_eq!(init_ci.status.code(), Some(0));
-    assert!(ci_path.exists());
+    assert_eq!(github_run.status.code(), Some(0));
+    assert!(github_workflow.exists());
+    let github_yaml = std::fs::read_to_string(&github_workflow)?;
+    assert!(github_yaml.contains("braces gate --path . --toolchain"));
+    assert!(!github_yaml.contains("check-release-window"));
 
-    verify_release_window_and_plugin(&tmp, root, cfg)
+    let gitlab_config = tmp.path.join(".gitlab-ci.yml");
+    let gitlab_out_arg = gitlab_config.to_str().ok_or("non-utf8 gitlab ci path")?;
+    let gitlab_run = run_braces(&[
+        "init-ci",
+        "--provider",
+        "gitlab-ci",
+        "--out",
+        gitlab_out_arg,
+    ])?;
+    assert_eq!(gitlab_run.status.code(), Some(0));
+    let gitlab_yaml = std::fs::read_to_string(&gitlab_config)?;
+    assert!(gitlab_yaml.contains("braces gate --path . --toolchain"));
+    assert!(!gitlab_yaml.contains("check-release-window"));
+
+    let queue_script = tmp.path.join("scripts/merge_queue.sh");
+    let queue_out_arg = queue_script.to_str().ok_or("non-utf8 merge queue path")?;
+    let queue_run = run_braces(&[
+        "init-ci",
+        "--provider",
+        "local-merge-queue",
+        "--out",
+        queue_out_arg,
+    ])?;
+    assert_eq!(queue_run.status.code(), Some(0));
+    let queue_content = std::fs::read_to_string(&queue_script)?;
+    assert!(queue_content.contains("braces gate --path . --toolchain"));
+    assert!(!queue_content.contains("check-release-window"));
+
+    verify_removed_release_window_subcommand_and_plugin(&tmp, root, cfg)
 }
 
-fn verify_release_window_and_plugin(tmp: &TempDir, root: &str, cfg: &str) -> TestResult {
-    // 3. `braces check-release-window`
-    let freeze_fail = run_braces(&[
-        "check-release-window",
-        "--path",
-        root,
-        "--config",
-        cfg,
-        "--hour-utc",
-        "23",
-    ])?;
-    assert_ne!(freeze_fail.status.code(), Some(0));
-
-    let release_sig = sign_spec_with_ephemeral_ssh_key(&tmp.path, "docs/release.md", "boyuli")?;
-    let accept_out = run_braces(&[
-        "guard",
-        "--path",
-        root,
-        "--config",
-        cfg,
-        "accept",
-        "--spec",
-        "docs/release.md",
-        "--approver",
-        "boyuli",
-        "--sig",
-        &release_sig,
-        "--rationale",
-        "hotfix",
-    ])?;
-    assert_eq!(accept_out.status.code(), Some(0));
-    let att_dir = tmp.path.join(".git/braces/attestations");
-    let receipt_file = std::fs::read_dir(&att_dir)?
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .find(|p| {
-            p.extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
-        })
-        .ok_or_else(|| {
-            format!(
-                "expected human accept receipt json in {}, stdout={}",
-                att_dir.display(),
-                String::from_utf8_lossy(&accept_out.stdout)
-            )
-        })?;
-    let receipt_arg = receipt_file.to_str().ok_or("non-utf8 receipt path")?;
-    let freeze_override = run_braces(&[
-        "check-release-window",
-        "--path",
-        root,
-        "--config",
-        cfg,
-        "--hour-utc",
-        "23",
-        "--override-receipt",
-        receipt_arg,
-    ])?;
-    assert_eq!(freeze_override.status.code(), Some(0));
+fn verify_removed_release_window_subcommand_and_plugin(
+    tmp: &TempDir,
+    root: &str,
+    cfg: &str,
+) -> TestResult {
+    // 3. Removed `braces check-release-window` subcommand must be rejected by CLI parser.
+    let removed_cmd = run_braces(&["check-release-window", "--path", root, "--config", cfg])?;
+    assert_ne!(
+        removed_cmd.status.code(),
+        Some(0),
+        "removed check-release-window subcommand must fail"
+    );
+    let removed_stderr = String::from_utf8_lossy(&removed_cmd.stderr);
+    assert!(
+        removed_stderr.contains("unrecognized subcommand")
+            || removed_stderr.contains("check-release-window"),
+        "expected CLI rejection message for removed subcommand, got stderr={removed_stderr}"
+    );
 
     // 4. `braces plugin`
     let wat_payload = r#"[{"rule_id":"cli-wat","message":"wat hit","line":1}]"#;

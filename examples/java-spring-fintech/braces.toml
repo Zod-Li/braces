@@ -10,5 +10,6 @@ zero_tolerance_in = ["src/**"]
 max_assertion_net_drop = 0
 
 [formal]
-invariant_files = ["invariants/*.toml"]
-output_dir = "formal/generated"
+spec_dirs = ["specs"]
+default_profile = "smoke"
+require_action_coverage = true

@@ -267,14 +267,4 @@ pub enum Command {
         #[arg(long)]
         out: Option<PathBuf>,
     },
-    CheckReleaseWindow {
-        #[arg(long, default_value_t = 0)]
-        hour_utc: u8,
-        #[arg(long)]
-        override_receipt: Option<PathBuf>,
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
-        #[arg(long)]
-        config: Option<PathBuf>,
-    },
 }

@@ -1,19 +1,12 @@
-use braces_ir::{FindingCategory, FreezeWindowSpec};
-use braces_wasm_host::{
-    CiProvider, WasmHostError, evaluate_release_window, execute_wasm_plugin, generate_ci_pipeline,
-};
+use braces_ir::{FindingCategory, Severity};
+use braces_wasm_host::{CiProvider, WasmHostError, execute_wasm_plugin, generate_ci_pipeline};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-#[test]
-fn wasm_plugin_executes_valid_wat_with_fuel_metering() -> TestResult {
-    let dir = tempfile::tempdir()?;
-    let plugin_path = dir.path().join("valid_plugin.wat");
-
-    let payload = r#"[{"rule_id":"wasm-demo","message":"plugin detected pattern","line":2}]"#;
+fn build_demo_wat(payload: &str) -> String {
     let escaped = payload.replace('"', "\\\"");
     let len = payload.len();
-    let wat_src = format!(
+    format!(
         r#"(module
   (memory (export "memory") 1)
   (data (i32.const 4096) "{escaped}")
@@ -24,32 +17,50 @@ fn wasm_plugin_executes_valid_wat_with_fuel_metering() -> TestResult {
     )
   )
 )"#
-    );
-    std::fs::write(&plugin_path, wat_src)?;
+    )
+}
+
+#[test]
+fn wasm_plugin_executes_valid_wat_with_fuel_metering_across_multiple_files() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let plugin_path = dir.path().join("valid_plugin.wat");
+    let payload = r#"[{"rule_id":"wasm-demo","message":"plugin detected pattern","line":2}]"#;
+    std::fs::write(&plugin_path, build_demo_wat(payload))?;
 
     let report = execute_wasm_plugin(
         &plugin_path,
-        &[("src/app.py", "python", "x = 1\ny = 2\n")],
+        &[
+            ("src/app.py", "python", "x = 1\ny = 2\n"),
+            ("src/worker.rs", "rust", "pub fn a() {}\npub fn b() {}\n"),
+        ],
         50_000,
     )?;
 
     assert_eq!(report.fuel_limit, 50_000);
     assert!(report.fuel_consumed > 0);
-    assert_eq!(report.findings.len(), 1);
-    let finding = &report.findings[0];
-    assert_eq!(finding.category, FindingCategory::PluginFinding);
-    assert_eq!(finding.rule_id, "wasm-demo");
-    assert_eq!(finding.file_path, "src/app.py");
-    assert_eq!(finding.span.start_line, 2);
+    assert!(report.fuel_consumed < report.fuel_limit);
+    assert_eq!(report.findings.len(), 2);
+
+    let first = &report.findings[0];
+    assert_eq!(first.category, FindingCategory::PluginFinding);
+    assert_eq!(first.severity, Severity::Error);
+    assert_eq!(first.rule_id, "wasm-demo");
+    assert_eq!(first.file_path, "src/app.py");
+    assert_eq!(first.span.start_line, 2);
+    assert!(first.message.contains("plugin detected pattern"));
+
+    let second = &report.findings[1];
+    assert_eq!(second.file_path, "src/worker.rs");
+    assert_eq!(second.rule_id, "wasm-demo");
+    assert_eq!(second.span.start_line, 2);
 
     Ok(())
 }
 
 #[test]
-fn wasm_plugin_terminates_infinite_loop_deterministically_on_fuel_exhaustion() -> TestResult {
+fn wasm_plugin_terminates_infinite_loop_and_rejects_invalid_plugins() -> TestResult {
     let dir = tempfile::tempdir()?;
-    let plugin_path = dir.path().join("infinite_loop.wat");
-
+    let loop_path = dir.path().join("infinite_loop.wat");
     let wat_src = r#"(module
   (memory (export "memory") 1)
   (func (export "braces_analyze") (param i32 i32) (result i64)
@@ -59,73 +70,63 @@ fn wasm_plugin_terminates_infinite_loop_deterministically_on_fuel_exhaustion() -
     (i64.const 0)
   )
 )"#;
-    std::fs::write(&plugin_path, wat_src)?;
+    std::fs::write(&loop_path, wat_src)?;
 
     let err = execute_wasm_plugin(
-        &plugin_path,
+        &loop_path,
         &[("src/lib.rs", "rust", "pub fn ok() {}")],
         5_000,
     )
     .err()
     .ok_or("expected infinite loop WASM plugin to exhaust fuel")?;
-
     assert!(
         matches!(err, WasmHostError::FuelExhausted(5_000)),
         "expected WasmHostError::FuelExhausted(5_000), got {err:?}"
     );
 
+    let missing_path = dir.path().join("does_not_exist.wat");
+    let missing_err = execute_wasm_plugin(
+        &missing_path,
+        &[("src/lib.rs", "rust", "pub fn ok() {}")],
+        5_000,
+    );
+    assert!(missing_err.is_err());
+
+    let no_export_path = dir.path().join("missing_export.wat");
+    std::fs::write(&no_export_path, "(module (memory (export \"memory\") 1))")?;
+    let no_export_err = execute_wasm_plugin(
+        &no_export_path,
+        &[("src/lib.rs", "rust", "pub fn ok() {}")],
+        5_000,
+    );
+    assert!(no_export_err.is_err());
+
+    let corrupt_path = dir.path().join("corrupt.wat");
+    std::fs::write(&corrupt_path, "(module (broken syntax")?;
+    let corrupt_err = execute_wasm_plugin(
+        &corrupt_path,
+        &[("src/lib.rs", "rust", "pub fn ok() {}")],
+        5_000,
+    );
+    assert!(corrupt_err.is_err());
+
     Ok(())
 }
 
 #[test]
-fn ci_pipeline_generator_supports_all_three_providers() {
+fn ci_pipeline_generator_supports_all_three_providers_without_release_window() {
     let gh = generate_ci_pipeline(CiProvider::GithubActions);
-    assert!(gh.contains("braces gate --path . --toolchain") && gh.contains("jobs:"));
+    assert!(gh.contains("braces gate --path . --toolchain"));
+    assert!(gh.contains("jobs:"));
+    assert!(!gh.contains("check-release-window"));
 
     let gl = generate_ci_pipeline(CiProvider::GitlabCi);
-    assert!(gl.contains("braces gate --path . --toolchain") && gl.contains("script:"));
+    assert!(gl.contains("braces gate --path . --toolchain"));
+    assert!(gl.contains("script:"));
+    assert!(!gl.contains("check-release-window"));
 
     let mq = generate_ci_pipeline(CiProvider::LocalMergeQueue);
     assert!(mq.contains("braces gate --path . --toolchain"));
-}
-
-#[test]
-fn release_window_enforces_midnight_freeze_and_human_override() -> TestResult {
-    let dir = tempfile::tempdir()?;
-    let receipt_path = dir.path().join("human_override.json");
-    let receipt_json = serde_json::json!({
-        "spec_path": "docs/release.md",
-        "spec_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "approver": "boyuli",
-        "rationale": "emergency hotfix approved",
-        "accepted_unix_secs": 1_700_000_000u64
-    });
-    std::fs::write(&receipt_path, serde_json::to_string_pretty(&receipt_json)?)?;
-
-    let windows = vec![FreezeWindowSpec {
-        name: "overnight-prod-freeze".to_owned(),
-        start_hour_utc: 22,
-        end_hour_utc: 4,
-        reason: "After-hours market close freeze".to_owned(),
-    }];
-
-    // Inside cross-midnight freeze (23:00 and 02:00 UTC) without override -> denied.
-    for frozen_hour in [22u8, 23, 0, 2, 3] {
-        let v = evaluate_release_window(&windows, frozen_hour, None)?;
-        assert!(!v.allowed, "hour {frozen_hour} should be frozen");
-        assert_eq!(v.active_freeze.as_deref(), Some("overnight-prod-freeze"));
-        assert!(!v.override_verified);
-    }
-
-    // Outside freeze (12:00 UTC) -> allowed.
-    let open = evaluate_release_window(&windows, 12, None)?;
-    assert!(open.allowed);
-    assert!(open.active_freeze.is_none());
-
-    // Inside freeze (23:00 UTC) WITH valid HumanAcceptReceipt -> allowed via override.
-    let overridden = evaluate_release_window(&windows, 23, Some(&receipt_path))?;
-    assert!(overridden.allowed);
-    assert!(overridden.override_verified);
-
-    Ok(())
+    assert!(!mq.contains("check-release-window"));
+    assert_eq!(mq, generate_ci_pipeline(CiProvider::LocalMergeQueue));
 }

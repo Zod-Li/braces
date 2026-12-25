@@ -8,8 +8,23 @@ valid:
     class PrimitiveCheck {
       boolean eq(long a, long b) { return a == b; }
     }
+  - |
+    class UnboxedArithmeticCheck {
+      boolean isEven(Integer i) { return i % 2 == 0; }
+      boolean isEvenExplicit(Integer i) { return i.intValue() % 2 == 0; }
+      boolean everyTen(Integer n) { return ++n % 10 == 0; }
+      boolean isZero(Integer boxedInt) { return boxedInt == 0; }
+    }
 invalid:
   - |
     class QtyCheck {
       boolean eq(Long a, Long b) { return a == b; }
+    }
+  - |
+    class BoxedIntCheck {
+      boolean eq() {
+        Integer a = 128;
+        Integer b = 128;
+        return a == b;
+      }
     }

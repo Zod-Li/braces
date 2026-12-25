@@ -201,10 +201,34 @@ fn compute_base_config_hash(
     manifest: &BracesManifest,
     suite: &LoadedRuleSuite,
 ) -> Result<String, String> {
-    let manifest_json = serde_json::to_string(manifest).map_err(|e| e.to_string())?;
+    let BracesManifest {
+        schema_version: _,
+        project,
+        ratchet,
+        rules,
+        languages,
+        architecture,
+        contracts,
+        daemon: _,
+        sandbox: _,
+        attestation: _,
+        mutation: _,
+        formal: _,
+        plugins: _,
+        toolchain: _,
+    } = manifest;
+    let view = serde_json::json!({
+        "project": project,
+        "ratchet": ratchet,
+        "rules": rules,
+        "languages": languages,
+        "architecture": architecture,
+        "contracts": contracts,
+    });
+    let manifest_json = serde_json::to_string(&view).map_err(|e| e.to_string())?;
     let suite_digest = compute_suite_digest(suite);
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"braces:cfg:v28\0");
+    hasher.update(b"braces:cfg:v29\0");
     hasher.update(manifest_json.as_bytes());
     hasher.update(b"\0");
     hasher.update(suite_digest.as_bytes());
@@ -218,7 +242,7 @@ fn compute_stage2_unit_key(
     slice_hash: &str,
 ) -> String {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"braces:unit:v43\0");
+    hasher.update(b"braces:unit:v44\0");
     for part in [
         base_cfg_hash,
         manifest_digest,
@@ -240,11 +264,16 @@ fn read_raw_sources(
 ) -> Result<Vec<RawSource>, String> {
     let manifest_digest = pkg_registry.manifest_digest_blake3();
     let dag_cfg_digest = compute_dag_cfg_digest(dag_cfg);
-    files
+    let maybe_sources: Result<Vec<Option<RawSource>>, String> = files
         .par_iter()
         .map(|(abs, rel, lang)| {
-            let content = fs::read_to_string(abs)
+            let bytes = fs::read(abs)
                 .map_err(|e| format!("failed to read {}: {e}", abs.display()))?;
+            if bytes.contains(&0) {
+                return Ok(None);
+            }
+            let content = String::from_utf8(bytes)
+                .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned());
             let jvm_hint = matches!(lang, BracesLang::Java | BracesLang::Kotlin)
                 .then(|| scan_source_header(*lang, &content).package_name)
                 .flatten();
@@ -252,16 +281,17 @@ fn read_raw_sources(
             let content_hash = blake3::hash(content.as_bytes()).to_hex().to_string();
             let sig_key =
                 compute_sig_key(manifest_digest, &dag_cfg_digest, &pkg_id, rel, &content_hash);
-            Ok(RawSource {
+            Ok(Some(RawSource {
                 rel_path: rel.clone(),
                 lang: *lang,
                 pkg_id,
                 content,
                 content_hash,
                 sig_key,
-            })
+            }))
         })
-        .collect()
+        .collect();
+    Ok(maybe_sources?.into_iter().flatten().collect())
 }
 
 fn key_loaded_sources(

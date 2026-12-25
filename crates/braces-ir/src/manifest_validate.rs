@@ -46,9 +46,77 @@ fn check_json_keys_subset(path: &str, raw: &Value, canon: &Value) -> Result<(), 
 /// Validates semantic invariants on a resolved [`BracesManifest`], failing closed on illegal config states.
 pub fn validate_manifest(manifest: &BracesManifest) -> Result<(), IrError> {
     validate_entropy_and_shape(manifest)?;
+    validate_mutation_config(&manifest.mutation)?;
+    validate_formal_config(&manifest.formal)?;
     validate_dag_layers(manifest)?;
     validate_deny_imports(manifest)?;
     validate_all_globs(manifest)?;
+    Ok(())
+}
+
+fn validate_mutation_config(cfg: &crate::MutationConfig) -> Result<(), IrError> {
+    if !cfg.min_kill_ratio.is_finite() || cfg.min_kill_ratio <= 0.0 || cfg.min_kill_ratio > 1.0 {
+        return Err(IrError::InvalidManifest(format!(
+            "mutation.min_kill_ratio must be in (0.0, 1.0], got {}",
+            cfg.min_kill_ratio
+        )));
+    }
+    if cfg.timeout_secs == 0 || cfg.idle_timeout_secs == 0 {
+        return Err(IrError::InvalidManifest(
+            "mutation.timeout_secs and mutation.idle_timeout_secs must be >= 1".to_string(),
+        ));
+    }
+    if cfg.idle_timeout_secs > cfg.timeout_secs {
+        return Err(IrError::InvalidManifest(
+            "mutation.idle_timeout_secs must be <= mutation.timeout_secs".to_string(),
+        ));
+    }
+    if let Some(first) = cfg.command.first()
+        && first.trim().is_empty()
+    {
+        return Err(IrError::InvalidManifest(
+            "mutation.command[0] must not be empty".to_string(),
+        ));
+    }
+    if std::path::Path::new(&cfg.report_path)
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(IrError::InvalidManifest(
+            "mutation.report_path must not contain `..` path traversal".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_formal_config(cfg: &crate::FormalConfig) -> Result<(), IrError> {
+    if cfg.timeout_secs == 0 || cfg.idle_timeout_secs == 0 {
+        return Err(IrError::InvalidManifest(
+            "formal.timeout_secs and formal.idle_timeout_secs must be >= 1".to_string(),
+        ));
+    }
+    if cfg.idle_timeout_secs > cfg.timeout_secs {
+        return Err(IrError::InvalidManifest(
+            "formal.idle_timeout_secs must be <= formal.timeout_secs".to_string(),
+        ));
+    }
+    for (field, dirs) in [
+        ("formal.spec_dirs", &cfg.spec_dirs),
+        ("formal.library_dirs", &cfg.library_dirs),
+    ] {
+        for dir in dirs {
+            let p = std::path::Path::new(dir);
+            if dir.trim().is_empty()
+                || p.is_absolute()
+                || p.components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+            {
+                return Err(IrError::InvalidManifest(format!(
+                    "{field} entry `{dir}` must be a non-empty relative path without `..`"
+                )));
+            }
+        }
+    }
     Ok(())
 }
 

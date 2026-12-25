@@ -14,7 +14,7 @@ use crate::type_infer::{LexicalScope, ScopedTypeEnv};
 
 pub(crate) struct BindingEntry {
     pub name: String,
-    pub ty: String,
+    pub ty: Option<String>,
     pub span: ActiveSpan,
 }
 
@@ -22,7 +22,15 @@ impl BindingEntry {
     pub(crate) fn new(name: impl Into<String>, ty: impl Into<String>, span: ActiveSpan) -> Self {
         Self {
             name: name.into(),
-            ty: ty.into(),
+            ty: Some(ty.into()),
+            span,
+        }
+    }
+
+    pub(crate) fn unknown(name: impl Into<String>, span: ActiveSpan) -> Self {
+        Self {
+            name: name.into(),
+            ty: None,
             span,
         }
     }
@@ -50,21 +58,32 @@ pub(crate) fn collect_scope_bindings(
 
 pub(crate) fn apply_bindings(scope: &mut LexicalScope, entries: Vec<BindingEntry>) {
     for entry in entries {
-        let clean_name = entry
-            .name
-            .trim()
-            .trim_start_matches("mut ")
-            .trim()
-            .trim_matches('`')
-            .trim();
-        let clean_ty = entry.ty.trim();
-        if !clean_name.is_empty() && clean_name != "_" && !clean_ty.is_empty() {
-            scope
-                .bindings
-                .entry(clean_name.to_string())
-                .or_default()
-                .push((entry.span, clean_ty.to_string()));
+        apply_single_binding(scope, entry);
+    }
+}
+
+fn apply_single_binding(scope: &mut LexicalScope, entry: BindingEntry) {
+    let clean_name = entry
+        .name
+        .trim()
+        .trim_start_matches("mut ")
+        .trim()
+        .trim_matches('`')
+        .trim();
+    if clean_name.is_empty() || clean_name == "_" {
+        return;
+    }
+    let list = scope.bindings.entry(clean_name.to_string()).or_default();
+    if let Some(raw_ty) = entry.ty {
+        let clean_ty = raw_ty.trim();
+        if !clean_ty.is_empty() {
+            list.push((entry.span, Some(clean_ty.to_string())));
         }
+    } else if !list
+        .iter()
+        .any(|(sp, ty)| sp.start == entry.span.start && ty.is_some())
+    {
+        list.push((entry.span, None));
     }
 }
 
@@ -105,22 +124,47 @@ fn collect_rust_binding(
 ) {
     let end_span = ActiveSpan::from(node.range().end);
     match node.kind().as_ref() {
-        "parameter" => {
-            if let (Some(pat), Some(ty)) = (node.field("pattern"), node.field("type")) {
-                let ctx = PatBindCtx { env, span: end_span };
-                collect_rust_pattern_bindings(ctx, &pat, None, Some(ty.text().trim()), out);
-            }
-        }
-        "const_parameter" => {
-            if let (Some(name), Some(ty)) = (node.field("name"), node.field("type")) {
-                out.push(BindingEntry::new(name.text(), ty.text(), end_span));
-            }
-        }
+        "parameter" | "const_parameter" => collect_rust_param_binding(env, node, end_span, out),
         "let_declaration" => collect_rust_let_binding(env, node, end_span, out),
         "for_expression" => collect_rust_for_binding(env, node, out),
         "let_condition" => collect_rust_if_let_binding(env, node, out),
         "match_arm" => collect_rust_match_arm_binding(env, node, out),
+        "closure_parameters" => collect_rust_closure_params(env, node, out),
         _ => {}
+    }
+}
+
+fn collect_rust_param_binding(
+    env: &ScopedTypeEnv,
+    node: &Node<'_, StrDoc<BracesLang>>,
+    span: ActiveSpan,
+    out: &mut Vec<BindingEntry>,
+) {
+    if node.kind() == "parameter" {
+        if let (Some(pat), Some(ty)) = (node.field("pattern"), node.field("type")) {
+            let ctx = PatBindCtx { env, span };
+            collect_rust_pattern_bindings(ctx, &pat, None, Some(ty.text().trim()), out);
+        }
+    } else if let (Some(name), Some(ty)) = (node.field("name"), node.field("type")) {
+        out.push(BindingEntry::new(name.text(), ty.text(), span));
+    }
+}
+
+fn collect_rust_closure_params(
+    env: &ScopedTypeEnv,
+    node: &Node<'_, StrDoc<BracesLang>>,
+    out: &mut Vec<BindingEntry>,
+) {
+    let ctx = PatBindCtx {
+        env,
+        span: ActiveSpan::WHOLE_SCOPE,
+    };
+    for child in node.children().filter(is_non_comment_named) {
+        if child.kind() == "parameter" && child.field("type").is_some() {
+            continue;
+        }
+        let target = child.field("pattern").unwrap_or(child);
+        collect_rust_pattern_bindings(ctx, &target, None, None, out);
     }
 }
 
@@ -148,14 +192,12 @@ fn collect_rust_for_binding(
         return;
     };
     let cands = resolve_rhs_candidates(env, &val, BracesLang::Rust);
-    let Some(elem_ty) = cands.iter().find_map(|c| unwrap_container_elem_ext(c)) else {
-        return;
-    };
+    let elem_ty = cands.iter().find_map(|c| unwrap_container_elem_ext(c));
     let ctx = PatBindCtx {
         env,
         span: ActiveSpan::from(val.range().end),
     };
-    collect_rust_pattern_bindings(ctx, &pat, None, Some(&elem_ty), out);
+    collect_rust_pattern_bindings(ctx, &pat, None, elem_ty.as_deref(), out);
 }
 
 fn collect_rust_if_let_binding(
@@ -393,6 +435,7 @@ fn collect_python_binding(
 ) {
     match node.kind().as_ref() {
         "typed_parameter" | "typed_default_parameter" => collect_python_typed_param(node, out),
+        "parameters" | "lambda_parameters" => collect_python_untyped_params(node, out),
         "assignment" => collect_python_assignment(env, node, out),
         "for_statement" | "for_in_clause" => collect_python_for_binding(env, node, out),
         "named_expression" => {
@@ -436,6 +479,23 @@ fn collect_python_typed_param(node: &Node<'_, StrDoc<BracesLang>>, out: &mut Vec
     }
 }
 
+fn collect_python_untyped_params(
+    node: &Node<'_, StrDoc<BracesLang>>,
+    out: &mut Vec<BindingEntry>,
+) {
+    for child in node.children() {
+        match child.kind().as_ref() {
+            "identifier" => out.push(BindingEntry::unknown(child.text(), ActiveSpan::WHOLE_SCOPE)),
+            "default_parameter" => {
+                if let Some(name) = child.field("name") {
+                    out.push(BindingEntry::unknown(name.text(), ActiveSpan::WHOLE_SCOPE));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn collect_python_assignment(
     env: &ScopedTypeEnv,
     node: &Node<'_, StrDoc<BracesLang>>,
@@ -453,10 +513,12 @@ fn collect_python_assignment(
     }
     if let Some(ty) = node.field("type") {
         out.push(BindingEntry::new(left.text(), ty.text(), span));
-    } else if let Some(right) = node.field("right")
-        && let Some(first) = infer_rhs_first(env, &right, BracesLang::Python)
-    {
-        out.push(BindingEntry::new(left.text(), first, span));
+    } else if let Some(right) = node.field("right") {
+        if let Some(first) = infer_rhs_first(env, &right, BracesLang::Python) {
+            out.push(BindingEntry::new(left.text(), first, span));
+        } else if left.kind() == "identifier" {
+            out.push(BindingEntry::unknown(left.text(), span));
+        }
     }
 }
 

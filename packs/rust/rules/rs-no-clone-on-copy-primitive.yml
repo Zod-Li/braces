@@ -24,6 +24,12 @@ semantic:
       - f64
       - bool
       - char
+ignores:
+  - "**/tests/**"
+  - "**/*_test.rs"
+  - "**/*_tests.rs"
+  - "**/benches/**"
+  - "**/examples/**"
 metadata:
   origin: "braces-builtin/rust-semantic-hygiene"
   risk_level: L3

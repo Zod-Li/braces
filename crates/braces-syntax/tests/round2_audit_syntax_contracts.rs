@@ -276,8 +276,8 @@ pub struct FieldDefaultNotExempt {
 
 // serde(default) in comment must not exempt
 pub struct CommentDefaultNotExempt {
-    pub a: Option<String>,
-    pub b: Option<String>,
+    pub data: Option<String>,
+    pub error: Option<String>,
 }
 
 #[serde(default)]
@@ -288,7 +288,12 @@ pub struct StructDefaultExempt {
     pub d: Option<String>,
 }
 
-pub struct BadPair(pub Option<String>, pub Option<String>);
+pub struct FourOptions(
+    pub Option<String>,
+    pub Option<String>,
+    pub Option<String>,
+    pub Option<String>,
+);
 pub struct FourBools(bool, bool, bool, bool);
 pub struct PhantomPair(pub Option<String>, PhantomData<()>);
 ";
@@ -320,9 +325,10 @@ pub struct PhantomPair(pub Option<String>, PhantomData<()>);
         "struct-level #[serde(default)] must exempt: {hits:#?}"
     );
     assert!(
-        hits.iter()
-            .any(|f| f.rule_id == "shape-parallel-option-result" && f.message.contains("BadPair")),
-        "tuple struct BadPair must trigger shape-parallel-option-result: {hits:#?}"
+        hits.iter().any(|f| {
+            f.rule_id == "shape-nullable-product-explosion" && f.message.contains("FourOptions")
+        }),
+        "tuple struct FourOptions must trigger shape-nullable-product-explosion: {hits:#?}"
     );
     assert!(
         hits.iter().any(|f| {

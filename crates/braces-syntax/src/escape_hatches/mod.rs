@@ -4,6 +4,7 @@ mod lang_checks;
 mod prod_pollution;
 mod py_checks;
 mod suppressions;
+mod test_escapes;
 mod test_isolation;
 mod ts_checks;
 
@@ -16,7 +17,10 @@ use braces_ir::{
 
 use crate::BracesLang;
 use crate::jvm_modifiers::{ParsedJvmAnnotation, parse_jvm_annotation_node};
-use crate::normalize::{enclosing_symbol_qualname, normalized_subtree_blake3};
+use crate::normalize::{
+    AlphaBindingCache, enclosing_symbol_qualname, normalized_subtree_blake3,
+    normalized_subtree_blake3_cached,
+};
 use crate::type_infer::ScopedTypeEnv;
 
 pub use self::assertions::{count_test_assertions, is_test_path};
@@ -39,6 +43,7 @@ pub(super) struct EscapeScanCtx<'a> {
     pub go_unsafe: GoUnsafeBindings,
     pub py_any_aliases: PyAnyAliases,
     pub type_env: Option<&'a ScopedTypeEnv>,
+    pub alpha_cache: AlphaBindingCache,
     pub out: Vec<DiagnosticFinding>,
 }
 
@@ -59,7 +64,9 @@ pub fn scan_escape_hatches(
     type_env: Option<&ScopedTypeEnv>,
 ) -> Vec<DiagnosticFinding> {
     if is_test_path(rel_path) {
-        return test_isolation::scan_test_isolation_escapes(rel_path, lang, &root.root());
+        let mut out = test_isolation::scan_test_isolation_escapes(rel_path, lang, &root.root());
+        out.extend(test_escapes::scan_test_escapes(rel_path, lang, &root.root()));
+        return out;
     }
     let owned_env = type_env.is_none().then(|| ScopedTypeEnv::build(lang, root));
     let effective_env = type_env.or(owned_env.as_ref());
@@ -81,6 +88,7 @@ pub fn scan_escape_hatches(
         go_unsafe,
         py_any_aliases,
         type_env: effective_env,
+        alpha_cache: AlphaBindingCache::default(),
         out: Vec::new(),
     };
     walk_production_escapes(&root_node, &mut ctx);
@@ -115,8 +123,8 @@ fn emit_rust_cfg_test_if_forbidden(
             message: "Disallow inline `#[cfg(test)]` / `#![cfg(test)]` items in production source files; move tests into isolated `tests/` suites",
             reason: None,
         };
-        ctx.out
-            .push(build_escape_finding(ctx.rel_path, ctx.lang, node, &spec));
+        let finding = build_escape_finding_cached(ctx.rel_path, ctx.lang, node, &spec, &mut ctx.alpha_cache);
+        ctx.out.push(finding);
     }
 }
 
@@ -159,8 +167,8 @@ fn check_js_escape(node: &Node<'_, StrDoc<BracesLang>>, ctx: &mut EscapeScanCtx<
             message: "Disallow empty `catch` blocks silently swallowing exceptions",
             reason: None,
         };
-        ctx.out
-            .push(build_escape_finding(ctx.rel_path, ctx.lang, node, &spec));
+        let finding = build_escape_finding_cached(ctx.rel_path, ctx.lang, node, &spec, &mut ctx.alpha_cache);
+        ctx.out.push(finding);
     }
 }
 
@@ -214,7 +222,7 @@ fn check_jvm_annotation_suppression(
         Vec::new()
     };
     for (idx, ann) in anns.iter().enumerate() {
-        let Some((rule_id, message)) = classify_jvm_suppression_ann(ann, ctx) else {
+        let Some((rule_id, kind, message)) = classify_jvm_suppression_ann(ann, ctx) else {
             continue;
         };
         let target_node = if kt_subs.len() == anns.len() && kt_subs.len() > 1 {
@@ -224,7 +232,7 @@ fn check_jvm_annotation_suppression(
         };
         let spec = EscapeSpec {
             rule_id,
-            kind: EscapeHatchKind::LintSuppression,
+            kind,
             message,
             reason: reason.clone(),
         };
@@ -236,7 +244,7 @@ fn check_jvm_annotation_suppression(
 fn classify_jvm_suppression_ann(
     ann: &ParsedJvmAnnotation,
     ctx: &EscapeScanCtx<'_>,
-) -> Option<(&'static str, &'static str)> {
+) -> Option<(&'static str, EscapeHatchKind, &'static str)> {
     let target = resolve_jvm_suppression_target_name(ann, ctx.type_env)?;
     match_standard_jvm_suppression(target.trim(), ctx.lang)
 }
@@ -274,17 +282,33 @@ fn resolve_jvm_suppression_target_name(
 fn match_standard_jvm_suppression(
     target: &str,
     lang: BracesLang,
-) -> Option<(&'static str, &'static str)> {
+) -> Option<(&'static str, EscapeHatchKind, &'static str)> {
+    if matches!(
+        target,
+        "Generated"
+            | "javax.annotation.Generated"
+            | "jakarta.annotation.Generated"
+            | "javax.annotation.processing.Generated"
+            | "lombok.Generated"
+    ) {
+        return Some((
+            "escape-mutation-skip",
+            EscapeHatchKind::MutationSkip,
+            "Found `@Generated` annotation bypassing PITest mutation coverage",
+        ));
+    }
     if target.contains('.') {
         if target == "java.lang.SuppressWarnings" {
             return Some((
                 "escape-suppression-java",
+                EscapeHatchKind::LintSuppression,
                 "Found `@SuppressWarnings` suppression annotation",
             ));
         }
         if lang == BracesLang::Kotlin && target == "kotlin.Suppress" {
             return Some((
                 "escape-suppression-kotlin",
+                EscapeHatchKind::LintSuppression,
                 "Found `@Suppress(...)` Kotlin suppression annotation",
             ));
         }
@@ -293,12 +317,14 @@ fn match_standard_jvm_suppression(
     if target == "SuppressWarnings" {
         return Some((
             "escape-suppression-java",
+            EscapeHatchKind::LintSuppression,
             "Found `@SuppressWarnings` suppression annotation",
         ));
     }
     if lang == BracesLang::Kotlin && target == "Suppress" {
         return Some((
             "escape-suppression-kotlin",
+            EscapeHatchKind::LintSuppression,
             "Found `@Suppress(...)` Kotlin suppression annotation",
         ));
     }
@@ -342,8 +368,8 @@ fn check_inline_test_pollution(node: &Node<'_, StrDoc<BracesLang>>, ctx: &mut Es
             message: "Disallow `#[test]` functions in production source files; move tests into isolated `tests/` suites",
             reason: None,
         };
-        ctx.out
-            .push(build_escape_finding(ctx.rel_path, ctx.lang, node, &spec));
+        let finding = build_escape_finding_cached(ctx.rel_path, ctx.lang, node, &spec, &mut ctx.alpha_cache);
+        ctx.out.push(finding);
     }
     check_test_double_pollution(node, ctx);
 }
@@ -430,16 +456,38 @@ pub(super) fn build_escape_finding(
     node: &Node<'_, StrDoc<BracesLang>>,
     spec: &EscapeSpec<'_>,
 ) -> DiagnosticFinding {
-    let qualname = enclosing_symbol_qualname(node, lang);
     let ast_hash = normalized_subtree_blake3(node);
-    let fingerprint = StableFingerprint::compute("braces-escape", spec.rule_id, &qualname, &ast_hash);
+    assemble_escape_finding(rel_path, lang, node, spec, &ast_hash)
+}
+
+pub(super) fn build_escape_finding_cached(
+    rel_path: &str,
+    lang: BracesLang,
+    node: &Node<'_, StrDoc<BracesLang>>,
+    spec: &EscapeSpec<'_>,
+    alpha_cache: &mut AlphaBindingCache,
+) -> DiagnosticFinding {
+    let ast_hash = normalized_subtree_blake3_cached(node, alpha_cache);
+    assemble_escape_finding(rel_path, lang, node, spec, &ast_hash)
+}
+
+fn assemble_escape_finding(
+    rel_path: &str,
+    lang: BracesLang,
+    node: &Node<'_, StrDoc<BracesLang>>,
+    spec: &EscapeSpec<'_>,
+    ast_hash: &str,
+) -> DiagnosticFinding {
+    let qualname = enclosing_symbol_qualname(node, lang);
+    let fingerprint = StableFingerprint::compute("braces-escape", spec.rule_id, &qualname, ast_hash);
     let start = node.start_pos();
     let end = node.end_pos();
     let severity = match spec.kind {
         EscapeHatchKind::SilentExceptionSwallow
         | EscapeHatchKind::FabricatedDomainDefault
         | EscapeHatchKind::SignatureSniffing
-        | EscapeHatchKind::TestPollution => Severity::Error,
+        | EscapeHatchKind::TestPollution
+        | EscapeHatchKind::TestFocusHijack => Severity::Error,
         _ => Severity::Warning,
     };
     DiagnosticFinding {

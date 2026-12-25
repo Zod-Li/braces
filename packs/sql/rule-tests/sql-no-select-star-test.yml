@@ -2,6 +2,10 @@ id: sql-no-select-star
 valid:
   - 'SELECT id, symbol, qty FROM orders;'
   - 'SELECT COUNT(*) FROM orders;'
+  - 'SELECT id FROM owners WHERE NOT EXISTS (SELECT * FROM vets WHERE id = 1);'
+  - 'SELECT id FROM users WHERE EXISTS (SELECT * FROM orders WHERE orders.user_id = users.id);'
 invalid:
   - 'SELECT * FROM orders;'
   - 'SELECT o.* FROM orders o WHERE o.id = 1;'
+  - 'SELECT * FROM users WHERE EXISTS (SELECT 1 FROM orders);'
+  - 'SELECT id FROM users WHERE EXISTS (SELECT 1 FROM (SELECT * FROM orders) t);'

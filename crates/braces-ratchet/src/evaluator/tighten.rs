@@ -16,7 +16,6 @@ pub fn init_baseline(report: &ScanReport, limits: &EntropyLimits) -> RatchetBase
     let scoped_fingerprints = build_scoped_fingerprint_map(&report.findings);
     let type_shape_ceilings = build_type_shape_ceilings(&report.findings);
     let mut file_loc_ceilings = BTreeMap::new();
-    let mut function_entropy_ceilings = BTreeMap::new();
     let mut shallow_module_allowances = BTreeSet::new();
 
     for file in &report.file_entropy {
@@ -26,13 +25,8 @@ pub fn init_baseline(report: &ScanReport, limits: &EntropyLimits) -> RatchetBase
         if file.is_shallow_module {
             shallow_module_allowances.insert(file.file_path.clone());
         }
-        for func in &file.functions {
-            if let Some(ceiling) = build_func_ceiling(func, limits) {
-                let key = format!("{}::{}", file.file_path, func.qualname);
-                function_entropy_ceilings.insert(key, ceiling);
-            }
-        }
     }
+    let function_entropy_ceilings = build_merged_func_ceilings(report, limits);
 
     let mut test_assertion_files = BTreeMap::new();
     for entry in &report.test_assertions {
@@ -242,27 +236,61 @@ fn tighten_file_loc(
     next
 }
 
+fn build_merged_func_ceilings(
+    report: &ScanReport,
+    limits: &EntropyLimits,
+) -> BTreeMap<String, FunctionCeiling> {
+    let mut ceilings: BTreeMap<String, FunctionCeiling> = BTreeMap::new();
+    for file in &report.file_entropy {
+        for func in &file.functions {
+            if let Some(ceiling) = build_func_ceiling(func, limits) {
+                let key = format!("{}::{}", file.file_path, func.qualname);
+                ceilings
+                    .entry(key)
+                    .and_modify(|existing| *existing = join_func_ceiling(existing, &ceiling))
+                    .or_insert(ceiling);
+            }
+        }
+    }
+    ceilings
+}
+
 fn tighten_functions(
     old: &RatchetBaseline,
     report: &ScanReport,
     limits: &EntropyLimits,
 ) -> BTreeMap<String, FunctionCeiling> {
     let effective = super::reloc::build_effective_func_ceilings(old, report);
+    let current = build_merged_func_ceilings(report, limits);
     let mut next = BTreeMap::new();
-    for file in &report.file_entropy {
-        for func in &file.functions {
-            let key = format!("{}::{}", file.file_path, func.qualname);
-            if let Some(curr) = build_func_ceiling(func, limits)
-                && let Some(&prev) = effective.get(&key)
-            {
-                let tightened = intersect_func_ceiling(prev, &curr);
-                if has_any_allowance(&tightened) {
-                    next.insert(key, tightened);
-                }
+    for (key, curr) in current {
+        if let Some(&prev) = effective.get(&key) {
+            let tightened = intersect_func_ceiling(prev, &curr);
+            if has_any_allowance(&tightened) {
+                next.insert(key, tightened);
             }
         }
     }
     next
+}
+
+fn join_func_ceiling(a: &FunctionCeiling, b: &FunctionCeiling) -> FunctionCeiling {
+    FunctionCeiling {
+        max_cyclomatic: max_opt(a.max_cyclomatic, b.max_cyclomatic),
+        max_cognitive: max_opt(a.max_cognitive, b.max_cognitive),
+        max_params: max_opt(a.max_params, b.max_params),
+        max_loc: max_opt(a.max_loc, b.max_loc),
+        allow_shallow_wrapper: a.allow_shallow_wrapper || b.allow_shallow_wrapper,
+        allow_boolean_trap: a.allow_boolean_trap || b.allow_boolean_trap,
+    }
+}
+
+fn max_opt(a: Option<u32>, b: Option<u32>) -> Option<u32> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(x.max(y)),
+        (Some(x), None) | (None, Some(x)) => Some(x),
+        (None, None) => None,
+    }
 }
 
 fn intersect_func_ceiling(prev: &FunctionCeiling, curr: &FunctionCeiling) -> FunctionCeiling {

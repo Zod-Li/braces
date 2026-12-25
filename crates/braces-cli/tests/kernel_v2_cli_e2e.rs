@@ -40,12 +40,12 @@ fn init_git_repo(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
 fn kernel_v2_phase0_version_provenance_exit_codes_and_removed_subcommands() -> TestResult {
     let dir = TempDir::new()?;
 
-    // 1. `braces --version` prints provenance banner: `braces 1.0.0 (<sha>, clean|dirty, rules=<hash>)`.
+    // 1. `braces --version` prints provenance banner: `braces 1.1.0 (<sha>, clean|dirty, rules=<hash>)`.
     let ver = run_braces(dir.path(), &["--version"])?;
     assert_eq!(ver.status.code(), Some(0));
     let banner = String::from_utf8(ver.stdout)?;
     assert!(
-        banner.starts_with("braces 1.0.0 ("),
+        banner.starts_with("braces 1.1.0 ("),
         "expected provenance version banner, got: {banner}"
     );
     assert!(
