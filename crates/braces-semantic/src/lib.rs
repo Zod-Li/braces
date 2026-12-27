@@ -1,32 +1,26 @@
-//! Cross-file symbol/import graph, unidirectional layer DAG firewall, scoped reachability, and polyglot algebraic contract isomorphism.
+//! Cross-package import graph, unidirectional layer DAG firewall, external linters, and codegen-first contracts.
 
 pub mod contracts;
 pub mod dag;
-pub mod decl_extract;
 pub mod error;
+pub mod external_linters;
 pub mod extractor;
 pub mod import_extract;
-pub mod jvm_decl;
-mod newtype_extract;
-pub mod pkg_registry;
-mod py_decl;
+pub mod pkg_metadata;
+mod pkg_metadata_cache;
 pub mod rust_imports;
-mod sql_check;
-mod sql_check_num;
-pub mod sql_decl;
-pub mod symbol_extract;
-pub mod ts_decl;
-mod ts_decl_class;
-mod ts_decl_inherit;
-mod ts_decl_resolve;
-pub mod tsconfig_paths;
-pub mod type_norm;
-mod wire_attrs;
 
-pub use contracts::{ContractReport, verify_contract_bindings};
-pub use dag::{DagReport, analyze_architecture_dag_with_extra_edges};
+pub use braces_syntax::WorkspacePackageRegistry;
+pub use contracts::codegen_drift::{CodegenDriftReport, verify_codegen_contracts};
+pub use dag::{DagReport, analyze_architecture_dag_with_extra_edges, detect_cross_package_cycles};
 pub use error::SemanticError;
+pub use external_linters::{
+    ExternalLintersReport, ExternalToolReport, ToolStatus, parse_cargo_machete_findings,
+    parse_clippy_json_findings, parse_depcruise_json_findings, parse_eslint_json_findings,
+    parse_go_arch_lint_json_findings, parse_go_deadcode_json_findings, parse_go_vet_json_findings,
+    parse_knip_json_findings, parse_mypy_output_findings, parse_pyright_json_findings,
+    parse_sarif_findings, run_external_tools,
+};
 pub use extractor::{extract_file_semantic_facts_with_registry, resolve_package};
 pub use import_extract::{ImportExtractTarget, extract_imports_and_reexports_with_registry};
-pub use pkg_registry::WorkspacePackageRegistry;
-pub use tsconfig_paths::TsPathResolver;
+pub use pkg_metadata::{NativePackageGraph, discover_native_package_graph};

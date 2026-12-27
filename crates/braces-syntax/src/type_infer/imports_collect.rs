@@ -14,7 +14,6 @@ use crate::rust_use_lex::parse_rust_use_decl;
 pub(crate) struct GoUnaliasedImport {
     pub full_src: String,
     pub default_stem: String,
-    pub end_byte: usize,
 }
 
 pub(crate) struct CollectedImports {
@@ -403,7 +402,6 @@ fn collect_go_import_spec(
     out.go_unaliased.push(GoUnaliasedImport {
         full_src,
         default_stem,
-        end_byte,
     });
 }
 

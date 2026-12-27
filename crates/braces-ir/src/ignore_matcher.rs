@@ -145,7 +145,7 @@ fn extract_static_prefix(norm: &str) -> String {
     let Some(meta_idx) = norm.find(['*', '?', '[', '{']) else {
         return norm.to_string();
     };
-    let before = &norm[..meta_idx];
+    let before = norm.get(..meta_idx).unwrap_or(norm);
     if let Some(trimmed) = before.strip_suffix('/') {
         return trimmed.trim_matches('/').to_string();
     }

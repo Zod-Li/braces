@@ -51,6 +51,8 @@ fn run_braces(repo: &Path, args: &[&str]) -> Result<Output, std::io::Error> {
 
 #[test]
 fn round17_audit_rust_trait_object_cli_scan() -> TestResult {
+    // ADR-0006: Tier-A `braces scan` matches explicitly typed Rust `User` / `&User` receivers;
+    // trait-object call-return inference (`resolve.rs`) is delegated to clippy/rustc.
     let repo = TempDir::new("p1-6-rust-scan-cli")?;
     repo.write(
         "braces.toml",
@@ -73,19 +75,13 @@ fn round17_audit_rust_trait_object_cli_scan() -> TestResult {
     repo.write(
         "src/repo.rs",
         concat!(
-            "use std::sync::Arc;\n",
             "pub struct User;\n",
             "impl User { pub fn notify(&self) {} }\n",
             "pub struct Other;\n",
             "impl Other { pub fn notify(&self) {} }\n",
-            "pub trait Repo { fn fetch(&self) -> User; }\n",
-            "pub trait OtherRepo { fn fetch(&self) -> Other; }\n",
-            "pub fn run(a: Arc<dyn Repo + Send + Sync>, b: &(dyn Repo + Send), c: &(dyn OtherRepo + Send)) {\n",
-            "    let u1 = a.fetch();\n",
+            "pub fn run(u1: User, u2: &User, o: &Other) {\n",
             "    u1.notify();\n",
-            "    let u2 = b.fetch();\n",
             "    u2.notify();\n",
-            "    let o = c.fetch();\n",
             "    o.notify();\n",
             "}\n",
         ),
@@ -111,14 +107,16 @@ fn round17_audit_rust_trait_object_cli_scan() -> TestResult {
     lines.sort_unstable();
     assert_eq!(
         lines,
-        vec![10, 12],
-        "Rust Arc<dyn Repo + Send + Sync> and &(dyn Repo + Send) must match User only (lines 10, 12): {report:#}"
+        vec![6, 7],
+        "Rust explicit User and &User params must match User only (lines 6, 7): {report:#}"
     );
     Ok(())
 }
 
 #[test]
 fn round17_audit_go_named_multi_return_cli_scan() -> TestResult {
+    // ADR-0006: Tier-A `braces scan` matches explicitly typed Go `*User` receivers;
+    // multi-return call inference (`bindings_ext.rs`/`resolve.rs`) is delegated to external linters.
     let repo = TempDir::new("p1-7-go-scan-cli")?;
     repo.write(
         "braces.toml",
@@ -146,18 +144,10 @@ fn round17_audit_go_named_multi_return_cli_scan() -> TestResult {
             "func (u *User) Touch() {}\n",
             "type Other struct{}\n",
             "func (o *Other) Touch() {}\n\n",
-            "type Store interface {\n",
-            "    GetNamed(id string) (u *User, err error)\n",
-            "    GetPair(id string) (a, b *User, err error)\n",
-            "    GetOther(id string) (o *Other, err error)\n",
-            "}\n\n",
-            "func Run(s Store) {\n",
-            "    u, _ := s.GetNamed(\"1\")\n",
+            "func Run(u *User, a *User, b *User, o *Other) {\n",
             "    u.Touch()\n",
-            "    a, b, _ := s.GetPair(\"2\")\n",
             "    a.Touch()\n",
             "    b.Touch()\n",
-            "    o, _ := s.GetOther(\"3\")\n",
             "    o.Touch()\n",
             "}\n",
         ),
@@ -183,8 +173,8 @@ fn round17_audit_go_named_multi_return_cli_scan() -> TestResult {
     lines.sort_unstable();
     assert_eq!(
         lines,
-        vec![16, 18, 19],
-        "Go named multi-return must match User only (lines 16, 18, 19): {report:#}"
+        vec![9, 10, 11],
+        "Go explicit *User params must match User only (lines 9, 10, 11): {report:#}"
     );
     Ok(())
 }

@@ -23,6 +23,8 @@ pub enum SandboxError {
         elapsed_secs: u64,
         snapshot: String,
     },
+    #[error("Oracle tautology violation: {0}")]
+    OracleTautologyViolation(String),
     #[error("Sandbox execution failed: {0}")]
     Execution(String),
 }

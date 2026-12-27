@@ -99,18 +99,8 @@ pub fn normalize_workspace_rel(raw: &str) -> String {
 }
 
 const TEST_FILE_SUFFIXES: &[&str] = &[
-    "_test.go",
-    "_test.py",
-    "_test.rs",
-    "_tests.rs",
-    ".test.ts",
-    ".test.tsx",
-    ".test.js",
-    ".spec.ts",
-    ".spec.tsx",
-    ".spec.js",
-    "test.java",
-    "test.kt",
+    "_test.go", "_test.py", "_test.rs", "_tests.rs", ".test.ts", ".test.tsx", ".test.js",
+    ".spec.ts", ".spec.tsx", ".spec.js", "test.java", "test.kt",
 ];
 
 /// Classifies `rel_path` into its mutually exclusive [`FileClass`].
@@ -219,4 +209,108 @@ pub fn is_workspace_meta_path(rel_path: &str) -> bool {
             | "settings.gradle"
             | "settings.gradle.kts"
     )
+}
+
+/// Resolves the Git metadata directory for a normal repository or linked worktree (`gitdir:` file).
+#[must_use]
+pub fn resolve_git_dir_for_repo(repo_root: &Path) -> Option<std::path::PathBuf> {
+    let dot_git = repo_root.join(".git");
+    if dot_git.is_dir() {
+        return Some(std::fs::canonicalize(&dot_git).unwrap_or(dot_git));
+    }
+    if !dot_git.is_file() || dot_git.metadata().ok().is_none_or(|m| m.len() > 8192) {
+        return None;
+    }
+    let raw = std::fs::read_to_string(&dot_git).ok()?;
+    let target = raw.trim().strip_prefix("gitdir:")?.trim();
+    if target.is_empty() {
+        return None;
+    }
+    let candidate = Path::new(target);
+    let resolved = if candidate.is_absolute() {
+        candidate.to_path_buf()
+    } else {
+        repo_root.join(candidate)
+    };
+    let canon = std::fs::canonicalize(&resolved).unwrap_or(resolved);
+    canon.is_dir().then_some(canon)
+}
+
+/// Test ownership classification under the three-principal model (`ADR-0002`).
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum TestOwnership {
+    /// Same-file inline tests (`#[cfg(test)]`, `import.meta.vitest`, Zig `test "..."`, `doctest`).
+    /// Owned by [`crate::Principal::Implementer`] as white-box tests; never acts as a blind oracle.
+    ImplementerWhitebox,
+    /// Standalone test files owned by [`crate::Principal::BlindTester`] as black-box oracles.
+    BlindOracle,
+}
+
+impl TestOwnership {
+    /// Returns the runtime [`crate::Principal`] that owns tests in this category.
+    #[must_use]
+    pub const fn owner(self) -> crate::Principal {
+        match self {
+            Self::ImplementerWhitebox => crate::Principal::Implementer,
+            Self::BlindOracle => crate::Principal::BlindTester,
+        }
+    }
+}
+
+/// Same-file inline test syntax markers classified as [`TestOwnership::ImplementerWhitebox`].
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum InlineTestMarker {
+    RustCfgTest,
+    VitestInline,
+    ZigInlineTest,
+    Doctest,
+}
+
+/// Classifies a workspace path and inline flag into [`TestOwnership`] (`ADR-0002`).
+///
+/// Same-file inline tests always belong to [`crate::Principal::Implementer`] as white-box tests;
+/// standalone test files belong to [`crate::Principal::BlindTester`].
+#[must_use]
+pub fn classify_test_ownership(rel_path: &str, is_inline: bool) -> Option<TestOwnership> {
+    if is_inline {
+        return Some(TestOwnership::ImplementerWhitebox);
+    }
+    is_polyglot_test_path(rel_path).then_some(TestOwnership::BlindOracle)
+}
+
+/// Detects whether `source` contains a same-file inline test marker (`ADR-0002`).
+#[must_use]
+pub fn detect_inline_test_marker(source: &str) -> Option<InlineTestMarker> {
+    if source.contains("#[cfg(test)]") {
+        return Some(InlineTestMarker::RustCfgTest);
+    }
+    if source.contains("import.meta.vitest") {
+        return Some(InlineTestMarker::VitestInline);
+    }
+    if source.lines().any(|line| line.trim_start().starts_with("test \"")) {
+        return Some(InlineTestMarker::ZigInlineTest);
+    }
+    if source.contains("/// ```") || source.contains("//! ```") || source.contains(">>> ") {
+        return Some(InlineTestMarker::Doctest);
+    }
+    None
+}
+
+/// Returns `true` if any path component of `rel` under `base` is a filesystem symlink.
+#[must_use]
+pub fn has_symlink_component(base: &std::path::Path, rel: &std::path::Path) -> bool {
+    let mut cur = base.to_path_buf();
+    for comp in rel.components() {
+        cur.push(comp.as_os_str());
+        if std::fs::symlink_metadata(&cur).is_ok_and(|m| m.file_type().is_symlink()) {
+            return true;
+        }
+    }
+    false
 }

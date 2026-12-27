@@ -397,17 +397,9 @@ fn parse_kt_named_arg<D: Doc>(arg: &Node<'_, D>) -> Option<(String, JvmAnnValue)
 }
 
 const JVM_NUM_LITERAL_KINDS: &[&str] = &[
-    "decimal_integer_literal",
-    "decimal_floating_point_literal",
-    "hex_integer_literal",
-    "octal_integer_literal",
-    "binary_integer_literal",
-    "integer_literal",
-    "long_literal",
-    "unsigned_literal",
-    "hex_literal",
-    "bin_literal",
-    "real_literal",
+    "decimal_integer_literal", "decimal_floating_point_literal", "hex_integer_literal",
+    "octal_integer_literal", "binary_integer_literal", "integer_literal", "long_literal",
+    "unsigned_literal", "hex_literal", "bin_literal", "real_literal",
 ];
 
 fn eval_jvm_ann_value<D: Doc>(node: &Node<'_, D>) -> JvmAnnValue {
@@ -547,7 +539,7 @@ fn parse_decimal_str_sign(s: &str, neg: bool) -> Option<i8> {
         return None;
     }
     let (mantissa, exp_opt) = match clean.find(['e', 'E']) {
-        Some(idx) => (&clean[..idx], Some(&clean[idx + 1..])),
+        Some(idx) => (clean.get(..idx)?, clean.get(idx + 1..)),
         None => (clean, None),
     };
     if let Some(exp) = exp_opt

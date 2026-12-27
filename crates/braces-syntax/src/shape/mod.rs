@@ -1,11 +1,14 @@
 mod cardinality;
+pub mod control_bits;
 mod extract;
 pub(crate) mod helpers;
 mod mutable;
 mod mutable_ext;
 mod newtype;
+pub mod newtype_bypass;
 mod refinement;
 mod sum_types;
+mod ts_fields;
 mod ts_inherit;
 pub(crate) mod tuple_params;
 mod visibility;
@@ -27,9 +30,8 @@ use self::cardinality::{
     check_boolean_explosion, check_nullable_product_explosion, check_parallel_option_result,
     check_sparse_tag_payload,
 };
-use self::extract::{
-    ExtractedRecord, extract_callable_param_types, extract_type_records, is_type_record_node,
-};
+use self::extract::{extract_callable_param_types, extract_type_records, is_type_record_node};
+use self::ts_fields::ExtractedRecord;
 use self::helpers::{
     RAW_PRIMITIVE_TYPES, ShapeRuleMeta, collect_ts_file_exported_names, is_public_callable_node,
     is_seam_path, make_shape_finding, normalize_primitive_type,
@@ -73,20 +75,29 @@ pub fn scan_codebase_shape_with_env(
         ts_exported: collect_ts_file_exported_names(&root_node, unit.lang),
     };
     let mut findings = Vec::new();
-    walk_shape_nodes(&root_node, &ctx, &mut findings);
+    let collect_bits =
+        policy.enforce_boolean_state_explosion && !control_bits::is_ts_declaration_file(unit.rel_path);
+    let mut type_graph = control_bits::CollectedTypeGraph::default();
+    walk_shape_nodes(&root_node, &ctx, collect_bits, &mut type_graph, &mut findings);
+    if collect_bits {
+        control_bits::check_nested_control_state_bits(&type_graph, &ctx, &mut findings);
+    }
+    findings.extend(newtype_bypass::scan_leaky_unvalidated_newtypes(unit));
     findings
 }
 
-fn walk_shape_nodes(
-    node: &Node<'_, StrDoc<BracesLang>>,
+fn walk_shape_nodes<'a>(
+    node: &Node<'a, StrDoc<BracesLang>>,
     ctx: &ShapeCtx<'_>,
+    collect_bits: bool,
+    type_graph: &mut control_bits::CollectedTypeGraph<'a>,
     out: &mut Vec<DiagnosticFinding>,
 ) {
     if ctx.lang == BracesLang::Rust && is_rust_cfg_test_item(node) {
         return;
     }
     if is_type_record_node(node.kind().as_ref(), ctx.lang) {
-        inspect_type_node(node, ctx, out);
+        inspect_type_node(node, ctx, collect_bits, type_graph, out);
     }
     if ctx.in_seam && is_public_callable_node(node, ctx.lang, &ctx.ts_exported) {
         check_positional_primitive_clump(node, ctx, out);
@@ -97,21 +108,31 @@ fn walk_shape_nodes(
         check_anonymous_tuple_params(node, ctx, out);
     }
     for child in node.children() {
-        walk_shape_nodes(&child, ctx, out);
+        walk_shape_nodes(&child, ctx, collect_bits, type_graph, out);
     }
 }
 
-fn inspect_type_node(
-    node: &Node<'_, StrDoc<BracesLang>>,
+fn inspect_type_node<'a>(
+    node: &Node<'a, StrDoc<BracesLang>>,
     ctx: &ShapeCtx<'_>,
+    collect_bits: bool,
+    type_graph: &mut control_bits::CollectedTypeGraph<'a>,
     out: &mut Vec<DiagnosticFinding>,
 ) {
     let records = extract_type_records(node, ctx.lang, ctx.type_env, &ctx.ts_exported);
-    for rec in &records {
-        inspect_single_record(node, ctx, rec, out);
+    let first_name = records.first().map(|r| r.name.clone());
+    for rec in records {
+        inspect_single_record(node, ctx, &rec, out);
+        if collect_bits {
+            type_graph
+                .decl_nodes
+                .entry(rec.name.clone())
+                .or_insert_with(|| node.clone());
+            type_graph.records.insert(rec.name, rec.fields);
+        }
     }
-    if let Some(first) = records.first() {
-        check_leaky_mutable_state(node, ctx, &first.name, out);
+    if let Some(name) = first_name {
+        check_leaky_mutable_state(node, ctx, &name, out);
     } else if !ctx.in_seam {
         let name = node
             .field("name")
@@ -134,7 +155,7 @@ fn run_cardinality_checks(
     node: &Node<'_, StrDoc<BracesLang>>,
     ctx: &ShapeCtx<'_>,
     type_name: &str,
-    fields: &[self::extract::TypeFieldMeta],
+    fields: &[self::ts_fields::TypeFieldMeta],
     out: &mut Vec<DiagnosticFinding>,
 ) {
     if ctx.policy.enforce_boolean_state_explosion {

@@ -1,23 +1,35 @@
 [package]
+autotests = false
 name = "braces-sandbox"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[[test]]
+name = "integration"
+path = "tests/integration_suite.rs"
+
 [lints]
 workspace = true
 
 [dependencies]
+agent-client-protocol.workspace = true
 ast-grep-core.workspace = true
 blake3.workspace = true
 braces-ir = { path = "../braces-ir" }
 braces-syntax = { path = "../braces-syntax" }
+futures.workspace = true
 globset.workspace = true
 ignore.workspace = true
+rmcp.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "io-std", "io-util", "process", "sync", "time"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+landlock.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

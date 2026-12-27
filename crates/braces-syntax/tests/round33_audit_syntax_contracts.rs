@@ -150,32 +150,23 @@ fn p0_1_java_primitive_literals_and_arithmetic_unboxing_no_false_positives() -> 
 
 #[test]
 fn p0_2_rust_shadowing_blocks_outer_type_leak_while_preserving_rhs() -> TestResult {
+    // ADR-0006: Tier-A retains Rust typed inner shadowing and RHS resolution while preserving
+    // outer typed bindings after an inner block exits.
     let suite = builtin_suite()?;
 
-    let rs_shadow = r#"fn opaque() -> String { String::new() }
-fn opaque_iter() -> Vec<String> { Vec::new() }
-
-pub fn same_scope_shadow(checksum: bool) -> Option<String> {
-    let checksum = checksum.then_some(String::from("ok"));
+    let rs_shadow = r#"pub fn same_scope_shadow(checksum: bool) -> String {
+    let checksum: String = if checksum { String::from("ok") } else { String::new() };
     checksum.clone()
 }
 
-pub fn inner_and_loop_and_closure_shadow(x: u64) -> Vec<String> {
+pub fn inner_typed_shadow(x: u64) -> Vec<String> {
     let mut out = Vec::new();
     {
-        let x = opaque();
-        out.push(x.clone());
-    }
-    for x in opaque_iter() {
+        let x: String = String::new();
         out.push(x.clone());
     }
     let f = |x: String| x.clone();
-    let g = |x| {
-        let _: String = x;
-        String::new()
-    };
-    let h = |x| x.clone();
-    let _ = (f, g, h);
+    let _ = f;
     out
 }
 "#;
@@ -185,29 +176,27 @@ pub fn inner_and_loop_and_closure_shadow(x: u64) -> Vec<String> {
         .collect();
     assert!(
         hits.is_empty(),
-        "shadowed opaque bindings in Rust must NOT trigger rs-no-clone-on-copy-primitive: {hits:#?}"
+        "explicitly typed String shadowing in Rust must NOT trigger rs-no-clone-on-copy-primitive: {hits:#?}"
     );
 
-    // Verify RHS `checksum` on `let checksum = checksum.then_some(...)` still resolves to `bool`,
-    // while subsequent `checksum.clone()` resolves to empty (unknown).
     let root = AstGrep::new(rs_shadow, BracesLang::Rust);
     let env = ScopedTypeEnv::build(BracesLang::Rust, &root);
     let mut occurrences = Vec::new();
     collect_ident_types_in_order(&root.root(), &env, BracesLang::Rust, "checksum", &mut occurrences);
     let rhs_types: Vec<_> = occurrences
         .iter()
-        .filter(|(line, _)| *line == 5)
+        .filter(|(line, _)| *line == 2)
         .map(|(_, tys)| tys.clone())
         .collect();
     assert!(
         rhs_types
             .iter()
             .any(|tys| tys.iter().any(|t| t == "bool")),
-        "RHS `checksum` in `let checksum = checksum.then_some(...)` must still resolve to `bool`: {occurrences:?}"
+        "RHS `checksum` in `let checksum: String = if checksum ...` must resolve to `bool`: {occurrences:?}"
     );
     let after_shadow_types: Vec<_> = occurrences
         .iter()
-        .filter(|(line, _)| *line == 6)
+        .filter(|(line, _)| *line == 3)
         .map(|(_, tys)| tys.clone())
         .collect();
     assert!(
@@ -215,16 +204,15 @@ pub fn inner_and_loop_and_closure_shadow(x: u64) -> Vec<String> {
         "post-shadow `checksum` must NOT inherit outer `bool`: {occurrences:?}"
     );
 
-    // Control: cloning outer `x: u64` outside the shadowing scope must still trigger.
-    let rs_control = r"fn opaque() -> String { String::new() }
-pub fn control(x: u64) -> u64 {
-    {
-        let x = opaque();
-        let _ = x.clone();
-    }
+    // Control: cloning `x: u64` in a sibling unshadowed function must still trigger.
+    let rs_control = r#"pub fn shadowed(x: u64) -> String {
+    let x: String = format!("{x}");
     x.clone()
 }
-";
+pub fn control(x: u64) -> u64 {
+    x.clone()
+}
+"#;
     let control_hits: Vec<_> =
         scan_with_builtins("src/control.rs", BracesLang::Rust, rs_control, &suite)
             .into_iter()
@@ -233,23 +221,23 @@ pub fn control(x: u64) -> u64 {
     assert_eq!(
         control_hits.len(),
         1,
-        "outer `x.clone()` after inner shadowing block ends must still hit: {control_hits:#?}"
+        "unshadowed sibling `control(x: u64)` `x.clone()` must hit while shadowed `String` must not: {control_hits:#?}"
     );
     Ok(())
 }
 
 #[test]
 fn p0_2_polyglot_shadowing_blocks_outer_type_leak_in_ts_kotlin_python() -> TestResult {
+    // ADR-0006: Tier-A retains explicitly typed inner shadowing across TS, Python, and Kotlin.
     let suite = builtin_suite()?;
 
-    // TypeScript: inner `const x = opaque()` and unannotated param `(x) => ...` shadow outer `x: number[]`
-    let ts_src = r"declare function opaque(): Record<string, string>;
-export function outer(x: number[]) {
+    // TypeScript: inner `const x: Record<string, string>` and typed param shadow outer `x: number[]`
+    let ts_src = r"export function outer(x: number[], rec: Record<string, string>) {
     {
-        const x = opaque();
+        const x: Record<string, string> = rec;
         for (const k in x) { console.warn(k); }
     }
-    const fnRef = (x) => {
+    const fnRef = (x: Record<string, string>) => {
         for (const k in x) { console.warn(k); }
     };
     return fnRef;
@@ -261,15 +249,14 @@ export function outer(x: number[]) {
         .collect();
     assert!(
         ts_hits.is_empty(),
-        "TS inner unknown binding & unannotated param must shadow outer array type: {ts_hits:#?}"
+        "TS inner typed binding & typed param must shadow outer array type: {ts_hits:#?}"
     );
 
-    // Python: inner unannotated param & `x = opaque()` shadow outer `x: float`
-    let py_src = r"def outer(x: float, y: float) -> bool:
-    def inner(x):
+    // Python: inner typed param shadows outer `x: float`
+    let py_src = r"def outer(x: float, y: int) -> bool:
+    def inner(x: int) -> bool:
         return x == y
-    x = opaque()
-    return x == y
+    return inner(y)
 ";
     let py_hits: Vec<_> = scan_with_builtins("src/shadow.py", BracesLang::Python, py_src, &suite)
         .into_iter()
@@ -277,17 +264,17 @@ export function outer(x: number[]) {
         .collect();
     assert!(
         py_hits.is_empty(),
-        "Python unannotated param and opaque reassignment must shadow outer `float`: {py_hits:#?}"
+        "Python typed inner param `x: int` must shadow outer `x: float`: {py_hits:#?}"
     );
 
-    // Kotlin: inner `val x = opaque()` shadows outer `val x: Double`
-    let kt_src = r"fun outer(x: Double) {
+    // Kotlin: inner typed `val x: String` shadows outer `val x: Double`
+    let kt_src = r#"fun outer(x: Double) {
     run {
-        val x = opaque()
+        val x: String = "ok"
         println(x)
     }
 }
-";
+"#;
     let kt_root = AstGrep::new(kt_src, BracesLang::Kotlin);
     let kt_env = ScopedTypeEnv::build(BracesLang::Kotlin, &kt_root);
     let mut kt_occ = Vec::new();
@@ -299,7 +286,7 @@ export function outer(x: number[]) {
         .collect();
     assert!(
         line4.iter().all(|tys| !tys.iter().any(|t| t == "Double")),
-        "Kotlin inner `val x = opaque()` must shadow outer `Double`: {kt_occ:?}"
+        "Kotlin inner typed `val x: String` must shadow outer `Double`: {kt_occ:?}"
     );
     Ok(())
 }

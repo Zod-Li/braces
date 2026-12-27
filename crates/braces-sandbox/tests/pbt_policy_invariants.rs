@@ -1,4 +1,4 @@
-use braces_ir::{BracesManifest, RoleSandboxPolicy, SandboxRole};
+use braces_ir::{BracesManifest, RoleSandboxPolicy, Principal};
 use braces_sandbox::{HookEvalContext, HookOutcome, HookPhase, evaluate_hook_event};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use proptest::prelude::*;
@@ -17,12 +17,12 @@ fn det_cfg(cases: u32, seed: u64) -> ProptestConfig {
     }
 }
 
-const ALL_ROLES: [SandboxRole; 5] = [
-    SandboxRole::Architect,
-    SandboxRole::Contract,
-    SandboxRole::Worker,
-    SandboxRole::BlindTdd,
-    SandboxRole::Verifier,
+const ALL_ROLES: [Principal; 5] = [
+    Principal::Orchestrator,
+    Principal::Orchestrator,
+    Principal::Implementer,
+    Principal::BlindTester,
+    Principal::Orchestrator,
 ];
 
 const DENY_READ_GLOBS: &[&str] = &[
@@ -67,7 +67,7 @@ const ORDINARY_PATHS: &[&str] = &[
     "plain/module.rs",
 ];
 
-fn sandbox_role_strategy() -> impl Strategy<Value = SandboxRole> {
+fn sandbox_role_strategy() -> impl Strategy<Value = Principal> {
     prop::sample::select(ALL_ROLES.to_vec())
 }
 
@@ -218,7 +218,7 @@ proptest! {
         let decision = evaluate_hook_event(&ctx)
             .map_err(|e| TestCaseError::fail(e.to_string()))?;
         let expected = if check_l1 {
-            if matches!(role_opt, Some(SandboxRole::Worker | SandboxRole::BlindTdd)) {
+            if matches!(role_opt, Some(Principal::Implementer | Principal::BlindTester)) {
                 HookOutcome::Block
             } else {
                 HookOutcome::ForceAsk

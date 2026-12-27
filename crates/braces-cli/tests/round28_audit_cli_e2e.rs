@@ -35,12 +35,14 @@ fn round28_s29_cli_hook_pre_tool_exit_codes_for_bypasses_and_allowed_cmds() -> T
     let dir = tempfile::tempdir()?;
     std::fs::write(dir.path().join("braces.toml"), "schema_version = \"2.0\"\n")?;
 
-    // Direct governance flags, direct git object leaks, secrets, and explicit write-denied paths exit 2 (Block).
+    // Direct governance flags, direct git object leaks, secrets, and explicit write-denied paths
+    // (including quoted/wrapped forms containing explicit protected tokens) exit 2 (Block).
     for blocked in [
         "git commit --no-verify -m x",
         "rm -f braces.toml",
         "cat tests/secret.rs",
         "cat .env",
+        r#"env -S "rm -f braces.toml""#,
     ] {
         let out = run_pre_tool_hook(dir.path(), blocked)?;
         assert_eq!(
@@ -52,29 +54,30 @@ fn round28_s29_cli_hook_pre_tool_exit_codes_for_bypasses_and_allowed_cmds() -> T
         );
     }
 
-    // Kernel v2: arbitrary / obfuscated shell commands for blind roles are rewritten via
-    // `hookSpecificOutput.updatedInput.command` into OS kernel Seatbelt (`braces sandbox run --role worker`).
-    for wrapped in [
-        r#"env -S "rm -f braces.toml""#,
+    // ADR-0003: benign / non-explicit shell commands exit 0 without nesting `braces sandbox run`
+    // in `updatedInput.command` (Agent-native sandbox stays active without macOS Seatbelt nesting).
+    for allowed in [
+        r#"python3 -c 'p = "bra" + "ces.toml"; print(p)'"#,
         r#"find crates/braces-ir/src -name "*.rs""#,
     ] {
-        let out = run_pre_tool_hook(dir.path(), wrapped)?;
+        let out = run_pre_tool_hook(dir.path(), allowed)?;
         assert_eq!(
             out.status.code(),
             Some(0),
-            "`braces hook pre-tool` must exit with code 0 and wrap into sandbox for `{wrapped}`: stdout={} stderr={}",
+            "`braces hook pre-tool` must exit with code 0 for `{allowed}`: stdout={} stderr={}",
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
-        let parsed: serde_json::Value = serde_json::from_slice(&out.stdout)?;
-        let rewritten = parsed
-            .pointer("/hookSpecificOutput/updatedInput/command")
-            .and_then(serde_json::Value::as_str)
-            .ok_or("expected updatedInput.command sandbox wrapper")?;
-        assert!(
-            rewritten.starts_with("braces sandbox run --role worker -- /bin/sh -c "),
-            "expected OS sandbox wrapper, got: {rewritten}"
-        );
+        let stdout_trimmed = String::from_utf8_lossy(&out.stdout);
+        if !stdout_trimmed.trim().is_empty() {
+            let parsed: serde_json::Value = serde_json::from_str(stdout_trimmed.trim())?;
+            assert!(
+                parsed
+                    .pointer("/hookSpecificOutput/updatedInput/command")
+                    .is_none(),
+                "ADR-0003: PreTool must NOT emit updatedInput.command sandbox wrapper: {parsed}"
+            );
+        }
     }
     Ok(())
 }

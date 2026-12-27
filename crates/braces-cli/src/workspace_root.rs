@@ -20,9 +20,7 @@ pub fn resolve_workspace(
     config_opt: Option<&Path>,
 ) -> Result<ResolvedWorkspace, String> {
     let cfg_path = locate_manifest_path(root_opt, paths, config_opt)?;
-    let raw = fs::read_to_string(&cfg_path)
-        .map_err(|e| format!("failed to read {}: {e}", cfg_path.display()))?;
-    let manifest = BracesManifest::parse_toml(&raw)
+    let manifest = BracesManifest::load_file(&cfg_path)
         .map_err(|e| format!("invalid {}: {e}", cfg_path.display()))?;
     let base_dir = cfg_path
         .parent()

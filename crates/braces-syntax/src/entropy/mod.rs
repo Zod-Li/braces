@@ -4,7 +4,7 @@ mod shallow_bind;
 mod shallow_tail;
 mod signatures;
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use ast_grep_core::tree_sitter::StrDoc;
 use ast_grep_core::{AstGrep, Node};
@@ -51,40 +51,260 @@ pub fn analyze_file_entropy(
         in_seam,
         ts_exported: &ts_exported,
     };
-    let mut functions = Vec::with_capacity(fn_nodes.len());
-    let mut public_functions = 0u32;
-    let mut shallow_public_functions = 0u32;
-    for fn_node in fn_nodes {
-        let measured = measure_function(&fn_node, &measure_ctx);
-        if measured.is_public && measured.has_body {
-            public_functions = public_functions.saturating_add(1);
-            if measured.is_module_shallow {
-                shallow_public_functions = shallow_public_functions.saturating_add(1);
-            }
-        }
-        functions.push(measured.metric);
-    }
-    let is_shallow_module = limits.enforce_shallow_modules
-        && !in_seam
-        && public_functions >= 3
-        && (f64::from(shallow_public_functions) / f64::from(public_functions))
-            >= limits.max_module_shallow_ratio;
+    let batch = measure_file_functions(&fn_nodes, &measure_ctx);
+    let call_edges = if limits.enforce_shallow_modules && !in_seam {
+        extract_intra_file_call_edges(&fn_nodes, &batch.fn_qualnames, lang)
+    } else {
+        Vec::new()
+    };
+    let is_shallow_module = compute_is_shallow_module(
+        limits,
+        in_seam,
+        batch.pub_counts,
+        &batch.chain_metrics,
+        &call_edges,
+    );
     Some(FileEntropyReport {
         file_path: rel_path.to_string(),
         language: lang.canonical_name().to_string(),
         code_loc,
-        functions,
-        public_functions,
-        shallow_public_functions,
+        functions: batch.functions,
+        public_functions: batch.pub_counts.public_functions,
+        shallow_public_functions: batch.pub_counts.shallow_public_functions,
         is_shallow_module,
     })
+}
+
+struct MeasuredFileBatch {
+    functions: Vec<FunctionEntropyMetric>,
+    chain_metrics: Vec<FunctionEntropyMetric>,
+    fn_qualnames: Vec<String>,
+    pub_counts: PubShallowCounts,
+}
+
+fn measure_file_functions(
+    fn_nodes: &[Node<'_, StrDoc<BracesLang>>],
+    measure_ctx: &MeasureCtx<'_>,
+) -> MeasuredFileBatch {
+    let mut functions = Vec::with_capacity(fn_nodes.len());
+    let mut chain_metrics = Vec::with_capacity(fn_nodes.len());
+    let mut fn_qualnames = Vec::with_capacity(fn_nodes.len());
+    let mut public_functions = 0u32;
+    let mut shallow_public_functions = 0u32;
+    for fn_node in fn_nodes {
+        let measured = measure_function(fn_node, measure_ctx);
+        if measured.is_public && measured.has_body {
+            public_functions = public_functions.saturating_add(1);
+            if measured.forwards_args {
+                shallow_public_functions = shallow_public_functions.saturating_add(1);
+            }
+        }
+        let mut chain_m = measured.metric.clone();
+        chain_m.is_shallow_wrapper = measured.forwards_args;
+        fn_qualnames.push(measured.metric.qualname.clone());
+        chain_metrics.push(chain_m);
+        functions.push(measured.metric);
+    }
+    MeasuredFileBatch {
+        functions,
+        chain_metrics,
+        fn_qualnames,
+        pub_counts: PubShallowCounts {
+            public_functions,
+            shallow_public_functions,
+        },
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PubShallowCounts {
+    public_functions: u32,
+    shallow_public_functions: u32,
+}
+
+struct LocalFnIndex<'a> {
+    qual_set: &'a BTreeSet<&'a str>,
+    short_map: &'a BTreeMap<&'a str, Vec<&'a str>>,
+}
+
+fn compute_is_shallow_module(
+    limits: &EntropyLimits,
+    in_seam: bool,
+    pub_counts: PubShallowCounts,
+    chain_metrics: &[FunctionEntropyMetric],
+    call_edges: &[(String, String)],
+) -> bool {
+    if !limits.enforce_shallow_modules || in_seam {
+        return false;
+    }
+    if !detect_passthrough_chains(chain_metrics, call_edges).is_empty() {
+        return true;
+    }
+    pub_counts.public_functions >= 3
+        && (f64::from(pub_counts.shallow_public_functions) / f64::from(pub_counts.public_functions))
+            >= limits.max_module_shallow_ratio
+}
+
+fn extract_intra_file_call_edges(
+    fn_nodes: &[Node<'_, StrDoc<BracesLang>>],
+    qualnames: &[String],
+    lang: BracesLang,
+) -> Vec<(String, String)> {
+    let qual_set: BTreeSet<&str> = qualnames.iter().map(String::as_str).collect();
+    let mut short_map: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for q in qualnames {
+        let short = short_symbol_name(q);
+        short_map.entry(short).or_default().push(q.as_str());
+    }
+    let index = LocalFnIndex {
+        qual_set: &qual_set,
+        short_map: &short_map,
+    };
+    let mut edges: BTreeSet<(String, String)> = BTreeSet::new();
+    for (fn_node, caller) in fn_nodes.iter().zip(qualnames.iter()) {
+        collect_fn_call_edges(fn_node, caller, lang, &index, &mut edges);
+    }
+    edges.into_iter().collect()
+}
+
+fn collect_fn_call_edges(
+    fn_node: &Node<'_, StrDoc<BracesLang>>,
+    caller: &str,
+    lang: BracesLang,
+    index: &LocalFnIndex<'_>,
+    out: &mut BTreeSet<(String, String)>,
+) {
+    let Some(body) = fn_node
+        .field("body")
+        .or_else(|| fn_node.children().find(|c| c.kind() == "function_body"))
+    else {
+        return;
+    };
+    walk_calls_in_body(&body, caller, lang, index, out);
+}
+
+fn walk_calls_in_body(
+    node: &Node<'_, StrDoc<BracesLang>>,
+    caller: &str,
+    lang: BracesLang,
+    index: &LocalFnIndex<'_>,
+    out: &mut BTreeSet<(String, String)>,
+) {
+    for child in node.children() {
+        if is_measured_function_node(&child, lang) {
+            continue;
+        }
+        if let Some(raw_callee) = extract_call_target_name(&child)
+            && let Some(target) =
+                resolve_local_callee(caller, &raw_callee, index.qual_set, index.short_map)
+            && target != caller
+        {
+            out.insert((caller.to_string(), target));
+        }
+        walk_calls_in_body(&child, caller, lang, index, out);
+    }
+}
+
+fn extract_call_target_name(node: &Node<'_, StrDoc<BracesLang>>) -> Option<String> {
+    match node.kind().as_ref() {
+        "call_expression" | "call" => {
+            let func = node.field("function")?;
+            extract_callee_ident(&func)
+        }
+        "method_invocation" => node.field("name").map(|n| n.text().trim().to_string()),
+        _ => None,
+    }
+}
+
+fn extract_callee_ident(func: &Node<'_, StrDoc<BracesLang>>) -> Option<String> {
+    match func.kind().as_ref() {
+        "identifier" | "simple_identifier" => Some(func.text().trim().to_string()),
+        "scoped_identifier" => func.field("name").map(|n| n.text().trim().to_string()),
+        "field_expression" | "selector_expression" => {
+            func.field("field").map(|n| n.text().trim().to_string())
+        }
+        "member_expression" => func.field("property").map(|n| n.text().trim().to_string()),
+        "attribute" => func.field("attribute").map(|n| n.text().trim().to_string()),
+        _ => None,
+    }
+}
+
+fn resolve_local_callee(
+    caller: &str,
+    raw: &str,
+    qual_set: &BTreeSet<&str>,
+    short_map: &BTreeMap<&str, Vec<&str>>,
+) -> Option<String> {
+    if qual_set.contains(raw) {
+        return Some(raw.to_string());
+    }
+    if let Some((prefix, _)) = caller.rsplit_once("::") {
+        let scoped = format!("{prefix}::{raw}");
+        if qual_set.contains(scoped.as_str()) {
+            return Some(scoped);
+        }
+    }
+    if let Some((prefix, _)) = caller.rsplit_once('.') {
+        let scoped = format!("{prefix}.{raw}");
+        if qual_set.contains(scoped.as_str()) {
+            return Some(scoped);
+        }
+    }
+    short_map
+        .get(raw)
+        .filter(|list| list.len() == 1)
+        .map(|list| list[0].to_string())
+}
+
+fn short_symbol_name(qualname: &str) -> &str {
+    let after_colon = qualname.rsplit("::").next().unwrap_or(qualname);
+    after_colon.rsplit('.').next().unwrap_or(after_colon)
+}
+
+/// Detects `>= 2`-hop shallow passthrough wrapper chains (`A -> B -> C`) across measured functions.
+#[must_use]
+pub fn detect_passthrough_chains(
+    metrics: &[FunctionEntropyMetric],
+    call_edges: &[(String, String)],
+) -> Vec<Vec<String>> {
+    let shallow_set: BTreeSet<&str> = metrics
+        .iter()
+        .filter(|m| m.is_shallow_wrapper)
+        .map(|m| m.qualname.as_str())
+        .collect();
+    let mut adj: std::collections::BTreeMap<&str, Vec<&str>> = std::collections::BTreeMap::new();
+    for (src, dst) in call_edges {
+        if shallow_set.contains(src.as_str()) && shallow_set.contains(dst.as_str()) && src != dst {
+            adj.entry(src.as_str()).or_default().push(dst.as_str());
+        }
+    }
+    let mut chains = Vec::new();
+    for &start in adj.keys() {
+        let mut path = vec![start.to_string()];
+        let mut cur = start;
+        let mut seen = BTreeSet::from([start]);
+        while let Some(nexts) = adj.get(cur) {
+            let Some(&nxt) = nexts.first() else {
+                break;
+            };
+            if !seen.insert(nxt) {
+                break;
+            }
+            path.push(nxt.to_string());
+            cur = nxt;
+        }
+        if path.len() >= 3 {
+            chains.push(path);
+        }
+    }
+    chains
 }
 
 struct MeasuredFunction {
     metric: FunctionEntropyMetric,
     is_public: bool,
     has_body: bool,
-    is_module_shallow: bool,
+    forwards_args: bool,
 }
 
 struct MeasureCtx<'a> {
@@ -143,7 +363,7 @@ fn measure_function(
         },
         is_public: public_fn,
         has_body,
-        is_module_shallow: public_fn && forwards_args,
+        forwards_args,
     }
 }
 

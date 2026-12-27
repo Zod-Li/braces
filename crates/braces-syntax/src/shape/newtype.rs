@@ -16,23 +16,12 @@ const UNSIGNED_INT_TYPES: &[&str] = &[
 ];
 
 const SIGNED_EXACT_TYPES: &[&str] = &[
-    "Decimal",
-    "BigDecimal",
-    "NonZeroI8",
-    "NonZeroI16",
-    "NonZeroI32",
-    "NonZeroI64",
-    "NonZeroI128",
+    "Decimal", "BigDecimal", "NonZeroI8", "NonZeroI16", "NonZeroI32", "NonZeroI64", "NonZeroI128",
     "NonZeroIsize",
 ];
 
 const NON_ZERO_UNSIGNED_TYPES: &[&str] = &[
-    "NonZeroU8",
-    "NonZeroU16",
-    "NonZeroU32",
-    "NonZeroU64",
-    "NonZeroU128",
-    "NonZeroUsize",
+    "NonZeroU8", "NonZeroU16", "NonZeroU32", "NonZeroU64", "NonZeroU128", "NonZeroUsize",
 ];
 
 pub(super) struct NewtypeDiagnostic {

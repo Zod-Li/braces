@@ -17,7 +17,7 @@ fn main() {
     let rules_digest = hash_builtin_packs(&repo_root.join("packs"));
     let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".to_string());
     let state_label = if git_dirty { "dirty" } else { "clean" };
-    let rules_short = &rules_digest[..12.min(rules_digest.len())];
+    let rules_short = rules_digest.get(..12).unwrap_or(&rules_digest);
     let banner = format!("{version} ({git_sha}, {state_label}, rules={rules_short})");
 
     println!("cargo:rustc-env=BRACES_BUILD_GIT_SHA={git_sha}");
@@ -36,7 +36,12 @@ fn emit_git_rerun_hints(repo_root: &Path) {
         && let Ok(raw) = fs::read_to_string(&dot_git)
         && let Some(rest) = raw.trim().strip_prefix("gitdir:")
     {
-        let gitdir = PathBuf::from(rest.trim());
+        let raw_dir = PathBuf::from(rest.trim());
+        let gitdir = if raw_dir.is_absolute() {
+            raw_dir
+        } else {
+            repo_root.join(raw_dir)
+        };
         println!("cargo:rerun-if-changed={}", gitdir.join("HEAD").display());
         println!("cargo:rerun-if-changed={}", gitdir.join("index").display());
     }
@@ -57,7 +62,7 @@ fn detect_git_provenance(repo_root: &Path) -> (String, bool) {
     let dirty = Command::new("git")
         .arg("-C")
         .arg(repo_root)
-        .args(["status", "--porcelain", "--untracked-files=no"])
+        .args(["status", "--porcelain"])
         .output()
         .ok()
         .filter(|o| o.status.success())

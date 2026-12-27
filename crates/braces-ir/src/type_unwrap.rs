@@ -1,68 +1,25 @@
 //! L0 single-source polyglot container, map, optional/result, tuple, and Go channel unwrapping.
 
+use crate::type_lex::{
+    skip_type_literal_quote, split_top_level_args, step_nesting_depth,
+};
 use crate::type_utils::{
-    peel_transparent_type, split_outer_generic, strip_keyword_mod, strip_outer_parens,
-    strip_type_wrappers_to_leaf, strip_variance_and_wildcard_mods,
+    peel_transparent_type, split_outer_generic, strip_outer_parens, strip_type_wrappers_to_leaf,
+    strip_variance_and_wildcard_mods,
 };
 
 const SEQ_GENERIC_LEAVES: &[&str] = &[
-    "vec",
-    "vecdeque",
-    "linkedlist",
-    "binaryheap",
-    "btreeset",
-    "hashset",
-    "indexset",
-    "fxhashset",
-    "slice",
-    "list",
-    "mutablelist",
-    "arraylist",
-    "set",
-    "mutableset",
-    "frozenset",
-    "readonlyset",
-    "linkedhashset",
-    "treeset",
-    "sortedset",
-    "navigableset",
-    "collection",
-    "mutablecollection",
-    "iterable",
-    "mutableiterable",
-    "sequence",
-    "mutablesequence",
-    "queue",
-    "deque",
-    "arraydeque",
-    "array",
-    "readonlyarray",
-    "stream",
-    "iterator",
-    "generator",
-    "abstractset",
-    "keysview",
-    "valuesview",
-    "closedrange",
-    "closedfloatingpointrange",
-    "openendrange",
+    "vec", "vecdeque", "linkedlist", "binaryheap", "btreeset", "hashset", "indexset", "fxhashset",
+    "slice", "list", "mutablelist", "arraylist", "set", "mutableset", "frozenset", "readonlyset",
+    "linkedhashset", "treeset", "sortedset", "navigableset", "collection", "mutablecollection",
+    "iterable", "mutableiterable", "sequence", "mutablesequence", "queue", "deque", "arraydeque",
+    "array", "readonlyarray", "stream", "iterator", "generator", "abstractset", "keysview",
+    "valuesview", "closedrange", "closedfloatingpointrange", "openendrange",
 ];
 
 const MAP_GENERIC_LEAVES: &[&str] = &[
-    "hashmap",
-    "btreemap",
-    "indexmap",
-    "fxhashmap",
-    "record",
-    "map",
-    "readonlymap",
-    "mutablemap",
-    "linkedhashmap",
-    "treemap",
-    "concurrenthashmap",
-    "dict",
-    "defaultdict",
-    "mapping",
+    "hashmap", "btreemap", "indexmap", "fxhashmap", "record", "map", "readonlymap", "mutablemap",
+    "linkedhashmap", "treemap", "concurrenthashmap", "dict", "defaultdict", "mapping",
     "mutablemapping",
 ];
 
@@ -70,6 +27,18 @@ const MAP_GENERIC_LEAVES: &[&str] = &[
 #[must_use]
 pub fn split_top_level_type_args(raw: &str) -> Vec<&str> {
     split_top_level_args(raw, b',')
+}
+
+/// Splits a top-level (depth-0, quote-aware) union type expression on `|`.
+#[must_use]
+pub fn split_top_level_type_union(raw: &str) -> Vec<&str> {
+    split_top_level_args(raw, b'|')
+}
+
+/// Splits a top-level (depth-0, quote-aware) intersection type expression on `&`.
+#[must_use]
+pub fn split_top_level_type_intersection(raw: &str) -> Vec<&str> {
+    split_top_level_args(raw, b'&')
 }
 
 /// Returns `true` when `raw` is wrapped in one balanced outer `(...)` pair (quote- and arrow-aware).
@@ -137,18 +106,6 @@ fn unwrap_nullable_arms(arms: &[&str]) -> Option<String> {
     } else {
         Some(non_null.join(" | "))
     }
-}
-
-/// Splits a top-level (depth-0, quote-aware) union type expression on `|`.
-#[must_use]
-pub fn split_top_level_type_union(raw: &str) -> Vec<&str> {
-    split_top_level_args(raw, b'|')
-}
-
-/// Splits a top-level (depth-0, quote-aware) intersection type expression on `&`.
-#[must_use]
-pub fn split_top_level_type_intersection(raw: &str) -> Vec<&str> {
-    split_top_level_args(raw, b'&')
 }
 
 /// Returns `true` when `raw` denotes an algebraic byte-buffer type across Rust, Go, Java,
@@ -229,47 +186,11 @@ pub fn unwrap_map_kv_types(raw: &str) -> Option<(String, String)> {
     Some((k, v))
 }
 
-/// Unwraps the value type of a Go `map[K]V` or generic Map/Dict/Record/Mapping type.
-#[must_use]
-pub fn unwrap_map_value_type(raw: &str) -> Option<String> {
-    unwrap_map_kv_types(raw).map(|(_, v)| v)
-}
-
 const JAVA_PRIMITIVE_OPTIONALS: &[(&str, &str)] = &[
     ("OptionalDouble", "double"),
     ("OptionalInt", "int"),
     ("OptionalLong", "long"),
 ];
-
-/// Unwraps the inner `T` of a nullable, `Option`/`Optional`, single-non-null union, or `Result<T, E>` type.
-#[must_use]
-pub fn unwrap_option_or_result_ok_type(raw: &str) -> Option<String> {
-    let clean = peel_transparent_type(raw);
-    if let Some(inner) = clean.strip_suffix('?') {
-        return clean_elem_output(inner);
-    }
-    if let Some(union_inner) = unwrap_single_non_null_union(clean) {
-        return clean_elem_output(union_inner);
-    }
-    let bare = strip_type_wrappers_to_leaf(clean);
-    if let Some(&(_, prim)) = JAVA_PRIMITIVE_OPTIONALS.iter().find(|&&(k, _)| k == bare) {
-        return Some(prim.to_string());
-    }
-    unwrap_option_or_result_generic(clean)
-}
-
-fn unwrap_option_or_result_generic(clean: &str) -> Option<String> {
-    let (head, inner) = split_outer_generic(clean)?;
-    match strip_type_wrappers_to_leaf(head) {
-        "Option" | "Optional" => clean_elem_output(inner),
-        "Result" => {
-            let args = split_top_level_args(inner, b',');
-            clean_elem_output(args.first()?)
-        }
-        "Union" => unwrap_union_generic_non_null(inner),
-        _ => None,
-    }
-}
 
 /// Extracts top-level tuple element types from `(A, B)`, TS `[A, B]`, or Python `tuple[A, B]`.
 #[must_use]
@@ -298,48 +219,14 @@ pub fn extract_tuple_element_types(raw: &str) -> Option<Vec<String>> {
     None
 }
 
-/// Unwraps the indexed output type for `raw[idx]`, supporting maps, heterogeneous tuples at
-/// constant integer indices, homogeneous tuples, and sequences.
-#[must_use]
-pub fn unwrap_index_output_type(raw: &str, const_index: Option<usize>) -> Option<String> {
-    if let Some(val) = unwrap_map_value_type(raw) {
-        return Some(val);
-    }
-    if let Some(slots) = extract_tuple_element_types(raw) {
-        if let Some(idx) = const_index {
-            return slots.get(idx).cloned();
-        }
-        return homogeneous_slot_type(&slots);
-    }
-    unwrap_sequence_elem_type(raw)
-}
-
-/// Unwraps the element type of a Go channel (`chan T`, `<-chan T`, `chan<- T`).
-#[must_use]
-pub fn unwrap_go_chan_elem_type(raw: &str) -> Option<String> {
-    let clean = peel_transparent_type(raw);
-    if let Some(rest) = clean
-        .strip_prefix("<-chan")
-        .or_else(|| clean.strip_prefix("chan<-"))
-    {
-        let first = rest.chars().next()?;
-        if first.is_ascii_whitespace() || matches!(first, '*' | '[' | '(') {
-            return clean_elem_output(rest);
-        }
-        return None;
-    }
-    let rest = strip_keyword_mod(clean, "chan")?;
-    clean_elem_output(rest)
-}
-
 fn unwrap_bracket_sequence(clean: &str) -> Option<String> {
     let end = find_matching_close(clean, b'[', b']')?;
     if end + 1 < clean.len() {
-        return clean_elem_output(&clean[end + 1..]);
+        return clean_elem_output(clean.get(end + 1..)?);
     }
-    let inner = clean[1..end].trim();
+    let inner = clean.get(1..end)?.trim();
     if let Some(semi) = find_top_level_byte(inner, b';') {
-        return clean_elem_output(&inner[..semi]);
+        return clean_elem_output(inner.get(..semi)?);
     }
     if find_top_level_byte(inner, b',').is_some() {
         let slots = parse_tuple_slots(inner, true)?;
@@ -375,8 +262,8 @@ fn unwrap_generic_sequence(clean: &str) -> Option<String> {
 
 fn extract_rust_item_assoc(inner: &str) -> Option<&str> {
     let eq = find_top_level_byte(inner, b'=')?;
-    let lhs = inner[..eq].trim();
-    (lhs == "Item").then(|| inner[eq + 1..].trim())
+    let lhs = inner.get(..eq)?.trim();
+    (lhs == "Item").then(|| inner.get(eq + 1..).map(str::trim)).flatten()
 }
 
 fn unwrap_python_tuple_seq(inner: &str) -> Option<String> {
@@ -439,39 +326,10 @@ fn builtin_sequence_leaf_elem(clean: &str) -> Option<&'static str> {
 
 fn split_go_map_kv(clean: &str) -> Option<(String, String)> {
     let rest = clean.strip_prefix("map[")?;
-    let end = find_matching_close(&clean[3..], b'[', b']')?;
-    let key = clean_elem_output(&rest[..end - 1])?;
-    let val = clean_elem_output(&rest[end..])?;
+    let end = find_matching_close(clean.get(3..)?, b'[', b']')?;
+    let key = clean_elem_output(rest.get(..end.checked_sub(1)?)?)?;
+    let val = clean_elem_output(rest.get(end..)?)?;
     Some((key, val))
-}
-
-fn unwrap_single_non_null_union(clean: &str) -> Option<&str> {
-    if !clean.contains('|') {
-        return None;
-    }
-    let arms = split_top_level_args(clean, b'|');
-    if arms.len() < 2 {
-        return None;
-    }
-    let non_null: Vec<&str> = arms
-        .iter()
-        .copied()
-        .map(strip_outer_parens)
-        .filter(|a| !matches!(*a, "None" | "null" | "undefined"))
-        .collect();
-    (non_null.len() == 1 && non_null.len() < arms.len()).then(|| non_null[0])
-}
-
-fn unwrap_union_generic_non_null(inner: &str) -> Option<String> {
-    let arms = split_top_level_args(inner, b',');
-    let non_null: Vec<&str> = arms
-        .iter()
-        .copied()
-        .filter(|a| !matches!(*a, "None" | "null" | "undefined"))
-        .collect();
-    (non_null.len() == 1 && non_null.len() < arms.len())
-        .then(|| clean_elem_output(non_null[0]))
-        .flatten()
 }
 
 fn parse_tuple_slots(inner: &str, strip_ts_labels: bool) -> Option<Vec<String>> {
@@ -495,10 +353,10 @@ fn parse_tuple_slots(inner: &str, strip_ts_labels: bool) -> Option<Vec<String>> 
 fn strip_ts_tuple_slot_label(raw: &str) -> &str {
     let trimmed = raw.trim().trim_start_matches("...").trim();
     if let Some(colon) = find_top_level_single_colon(trimmed) {
-        let lhs = trimmed[..colon].trim().trim_end_matches('?').trim();
+        let lhs = trimmed.get(..colon).map_or("", str::trim).trim_end_matches('?').trim();
         if !lhs.is_empty() && lhs.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$'))
         {
-            return trimmed[colon + 1..].trim();
+            return trimmed.get(colon + 1..).map_or(trimmed, str::trim);
         }
     }
     trimmed.trim_end_matches('?').trim()
@@ -542,7 +400,9 @@ fn strip_balanced_pair(s: &str, open: u8, close: u8) -> Option<&str> {
         return None;
     }
     let end = find_matching_close(s, open, close)?;
-    (end + 1 == bytes.len()).then(|| s[1..end].trim())
+    (end + 1 == bytes.len())
+        .then(|| s.get(1..end).map(str::trim))
+        .flatten()
 }
 
 fn find_matching_close(s: &str, open: u8, close: u8) -> Option<usize> {
@@ -604,85 +464,6 @@ fn find_top_level_byte(s: &str, needle: u8) -> Option<usize> {
         idx += 1;
     }
     None
-}
-
-fn split_top_level_args(s: &str, delim: u8) -> Vec<&str> {
-    let bytes = s.as_bytes();
-    let mut out = Vec::new();
-    let mut depth = 0usize;
-    let mut start = 0usize;
-    let mut idx = 0usize;
-    while idx < bytes.len() {
-        if let Some(next) = skip_type_literal_quote(bytes, idx) {
-            idx = next;
-            continue;
-        }
-        if bytes[idx] == delim && depth == 0 {
-            let seg = s[start..idx].trim();
-            if !seg.is_empty() {
-                out.push(seg);
-            }
-            start = idx + 1;
-            idx += 1;
-            continue;
-        }
-        depth = step_nesting_depth(bytes, idx, depth);
-        idx += 1;
-    }
-    let tail = s[start..].trim();
-    if !tail.is_empty() {
-        out.push(tail);
-    }
-    out
-}
-
-pub(crate) fn skip_type_literal_quote(bytes: &[u8], start: usize) -> Option<usize> {
-    let quote = bytes[start];
-    if !matches!(quote, b'"' | b'`' | b'\'') || is_rust_ref_lifetime(bytes, start, quote) {
-        return None;
-    }
-    let mut i = start + 1;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == b'\\' && i + 1 < bytes.len() {
-            i += 2;
-            continue;
-        }
-        if b == quote {
-            return (!is_followed_by_ident_char(bytes, i, quote)).then_some(i + 1);
-        }
-        if quote == b'\'' && matches!(b, b'\n' | b'\r') {
-            return None;
-        }
-        i += 1;
-    }
-    (quote != b'\'').then_some(bytes.len())
-}
-
-fn is_rust_ref_lifetime(bytes: &[u8], start: usize, quote: u8) -> bool {
-    quote == b'\'' && start > 0 && bytes[start - 1] == b'&'
-}
-
-fn is_followed_by_ident_char(bytes: &[u8], close_idx: usize, quote: u8) -> bool {
-    quote == b'\''
-        && bytes
-            .get(close_idx + 1)
-            .is_some_and(|n| n.is_ascii_alphanumeric() || *n == b'_')
-}
-
-pub(crate) fn step_nesting_depth(bytes: &[u8], idx: usize, depth: usize) -> usize {
-    let b = bytes[idx];
-    if b == b'<' && bytes.get(idx + 1) == Some(&b'-') {
-        return depth;
-    }
-    if b == b'>' && idx > 0 && matches!(bytes[idx - 1], b'-' | b'=') {
-        return depth;
-    }
-    match b {
-        b'(' | b'<' | b'[' | b'{' => depth + 1,
-        b')' | b'>' | b']' | b'}' => depth.saturating_sub(1),
-        _ => depth,
-    }
 }
 
 fn is_callable_arrow_expr(s: &str) -> bool {

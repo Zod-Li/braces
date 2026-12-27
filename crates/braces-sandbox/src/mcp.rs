@@ -1,5 +1,12 @@
-use std::io::{BufRead, Write};
+use std::sync::Arc;
 
+use rmcp::ErrorData as McpError;
+use rmcp::handler::server::ServerHandler;
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
+    JsonObject, ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
+};
+use rmcp::service::{RequestContext, RoleServer, ServiceExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -15,23 +22,94 @@ pub struct McpToolDescriptor {
 }
 
 /// Port trait backed by `braces-cli` pipeline handlers without coupling sandbox to CLI.
-pub trait McpToolBackend {
+pub trait McpToolBackend: Send + Sync {
     fn handle_tool(&self, tool_name: &str, args: Value) -> Result<Value, String>;
+}
+
+/// Official `rmcp` server adapter exposing `braces` deterministic governance tools.
+#[derive(Clone)]
+pub struct BracesMcpServer {
+    backend: Arc<dyn McpToolBackend>,
+}
+
+impl BracesMcpServer {
+    /// Wraps a `McpToolBackend` implementation in an `rmcp::ServerHandler`.
+    #[must_use]
+    pub fn new(backend: Arc<dyn McpToolBackend>) -> Self {
+        Self { backend }
+    }
+}
+
+impl ServerHandler for BracesMcpServer {
+    fn get_info(&self) -> ServerConfig {
+        let mut info = ServerConfig::new(ServerCapabilities::builder().enable_tools().build());
+        info.server_info = Implementation::new("braces-mcp", env!("CARGO_PKG_VERSION"));
+        info
+    }
+
+    fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> impl std::future::Future<Output = Result<ListToolsResult, McpError>> + Send + '_ {
+        let tools = rmcp_tools();
+        std::future::ready(Ok(ListToolsResult::with_all_items(tools)))
+    }
+
+    fn get_tool(&self, name: &str) -> Option<Tool> {
+        rmcp_tools().into_iter().find(|t| t.name.as_ref() == name)
+    }
+
+    fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> impl std::future::Future<Output = Result<CallToolResponse, McpError>> + Send + '_ {
+        let args = Value::Object(request.arguments.unwrap_or_default());
+        let result = match self.backend.handle_tool(request.name.as_ref(), args) {
+            Ok(payload) => {
+                let text = serde_json::to_string_pretty(&payload).unwrap_or_default();
+                CallToolResult::success(vec![ContentBlock::text(text)])
+            }
+            Err(msg) => CallToolResult::error(vec![ContentBlock::text(msg)]),
+        };
+        std::future::ready(Ok(CallToolResponse::Complete(result)))
+    }
 }
 
 /// Returns the canonical MCP tool catalog exposed by `braces mcp serve`.
 #[must_use]
 pub fn builtin_mcp_tools() -> Vec<McpToolDescriptor> {
     vec![
-        tool_desc("braces_gate", "Run unified deterministic gate: rule self-tests, ratchet, DAG, contracts, and Stage-3 lock"),
-        tool_desc("braces_check", "Run deterministic AST, entropy, escape-hatch, and ratchet gate"),
-        tool_desc("braces_classify_risk", "Evaluate 4D blast radius and governance routing track"),
-        tool_desc("braces_verify_contracts", "Verify polyglot algebraic contract bindings"),
-        tool_desc("braces_dag", "Verify cross-language layer DAG, seams, and reachability"),
-        tool_desc("braces_ratchet_stats", "Inspect current monotonic fingerprint baseline stats"),
+        tool_desc(
+            "braces_gate",
+            "Run unified deterministic gate: rule self-tests, ratchet, DAG, contracts, and Stage-3 lock",
+        ),
+        tool_desc(
+            "braces_check",
+            "Run deterministic AST, entropy, escape-hatch, and ratchet gate",
+        ),
+        tool_desc(
+            "braces_classify_risk",
+            "Evaluate 4D blast radius and governance routing track",
+        ),
+        tool_desc(
+            "braces_verify_contracts",
+            "Verify polyglot algebraic contract bindings",
+        ),
+        tool_desc(
+            "braces_dag",
+            "Verify cross-language layer DAG, seams, and reachability",
+        ),
+        tool_desc(
+            "braces_ratchet_stats",
+            "Inspect current monotonic fingerprint baseline stats",
+        ),
         McpToolDescriptor {
             name: "braces_mutate_diff".to_string(),
-            description: "Run diff-scoped external mutation gate with role-locked Blind-TDD projection".to_string(),
+            description:
+                "Run diff-scoped external mutation gate with role-locked Blind-TDD projection"
+                    .to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -40,18 +118,65 @@ pub fn builtin_mcp_tools() -> Vec<McpToolDescriptor> {
                 }
             }),
         },
-        McpToolDescriptor {
-            name: "braces_formal_test".to_string(),
-            description: "Run native TLA+ / TLC model checking, negative tests, and JSONL trace refinement".to_string(),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "path": { "type": "string", "description": "Repository root path" },
-                    "spec": { "type": "string", "description": "Optional TLA+ module name filter" }
-                }
-            }),
-        },
+        formal_tool_desc(),
+        dispatch_agent_tool_desc(),
+        codemod_apply_tool_desc(),
     ]
+}
+
+fn codemod_apply_tool_desc() -> McpToolDescriptor {
+    McpToolDescriptor {
+        name: "braces_codemod_apply".to_string(),
+        description:
+            "Apply a transactional AST codemod spec with $TMPDIR overlay built-in verification, comment-loss guard, and OCC commit"
+                .to_string(),
+        input_schema: json!({
+            "type": "object",
+            "required": ["spec"],
+            "properties": {
+                "path": { "type": "string", "description": "Repository root path" },
+                "spec": { "type": "string", "description": "Repository-relative path to codemods/*.yml spec file" },
+                "tx_mode": { "type": "string", "description": "Transaction mode: partial-verified (default), atomic, or dry-run" }
+            }
+        }),
+    }
+}
+
+fn formal_tool_desc() -> McpToolDescriptor {
+    McpToolDescriptor {
+        name: "braces_formal_test".to_string(),
+        description:
+            "Run native TLA+ / TLC model checking, negative tests, and JSONL trace refinement"
+                .to_string(),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "path": { "type": "string", "description": "Repository root path" },
+                "spec": { "type": "string", "description": "Optional TLA+ module name filter" }
+            }
+        }),
+    }
+}
+
+fn dispatch_agent_tool_desc() -> McpToolDescriptor {
+    McpToolDescriptor {
+        name: "braces_dispatch_agent".to_string(),
+        description:
+            "Dispatch a headless role-isolated sub-agent inside a $TMPDIR projected view via ACP or print fallback"
+                .to_string(),
+        input_schema: json!({
+            "type": "object",
+            "required": ["role", "agent", "prompt"],
+            "properties": {
+                "path": { "type": "string", "description": "Repository root path" },
+                "role": { "type": "string", "description": "Principal/role (orchestrator, implementer, blind-tester, worker, blind-tdd)" },
+                "agent": { "type": "string", "description": "Agent target (claude-code, codex, gemini, antigravity, opencode, copilot, custom)" },
+                "prompt": { "type": "string", "description": "Task prompt for the headless sub-agent" },
+                "channel": { "type": "string", "description": "Dispatch channel: acp (default) or print" },
+                "command": { "type": "array", "items": { "type": "string" }, "description": "Optional custom command override" }
+            }
+        }),
+    }
 }
 
 fn tool_desc(name: &str, description: &str) -> McpToolDescriptor {
@@ -67,140 +192,40 @@ fn tool_desc(name: &str, description: &str) -> McpToolDescriptor {
     }
 }
 
-#[derive(Debug, Deserialize)]
-struct JsonRpcRequest {
-    id: Option<Value>,
-    method: String,
-    #[serde(default)]
-    params: Value,
+fn rmcp_tools() -> Vec<Tool> {
+    builtin_mcp_tools()
+        .into_iter()
+        .map(|desc| {
+            let schema_obj: JsonObject = desc
+                .input_schema
+                .as_object()
+                .cloned()
+                .unwrap_or_default();
+            Tool::new(desc.name, desc.description, Arc::new(schema_obj))
+        })
+        .collect()
 }
 
-/// Serves MCP JSON-RPC 2.0 requests over `stdio` until EOF (supports NDJSON and `Content-Length` frames).
-pub fn serve_mcp_stdio<R: BufRead, W: Write>(
-    reader: &mut R,
-    writer: &mut W,
-    backend: &dyn McpToolBackend,
-) -> Result<(), SandboxError> {
-    while let Some((msg, framed)) = read_jsonrpc_message(reader)? {
-        let req: JsonRpcRequest = match serde_json::from_str(&msg) {
-            Ok(r) => r,
-            Err(err) => {
-                let err_resp = json!({
-                    "jsonrpc": "2.0",
-                    "id": Value::Null,
-                    "error": { "code": -32700, "message": format!("Parse error: {err}") }
-                });
-                write_jsonrpc_message(writer, &err_resp, framed)?;
-                continue;
-            }
-        };
-        if let Some(resp) = handle_rpc_request(req, backend) {
-            write_jsonrpc_message(writer, &resp, framed)?;
-        }
-    }
-    Ok(())
+/// Serves MCP JSON-RPC requests over process `stdin`/`stdout` using the official `rmcp` SDK transport.
+pub fn serve_mcp_stdio(backend: Arc<dyn McpToolBackend>) -> Result<(), SandboxError> {
+    let rt = build_mcp_runtime()?;
+    rt.block_on(async move {
+        let server = BracesMcpServer::new(backend);
+        let running = server
+            .serve(rmcp::transport::stdio())
+            .await
+            .map_err(|err| SandboxError::Execution(format!("rmcp stdio init failed: {err}")))?;
+        running
+            .waiting()
+            .await
+            .map_err(|err| SandboxError::Execution(format!("rmcp stdio loop failed: {err}")))?;
+        Ok(())
+    })
 }
 
-fn handle_rpc_request(req: JsonRpcRequest, backend: &dyn McpToolBackend) -> Option<Value> {
-    let id = req.id?;
-    let resp = match req.method.as_str() {
-        "initialize" => json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": {
-                "protocolVersion": "2024-11-05",
-                "serverInfo": { "name": "braces-mcp", "version": env!("CARGO_PKG_VERSION") },
-                "capabilities": { "tools": {} }
-            }
-        }),
-        "ping" => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
-        "tools/list" => json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": { "tools": builtin_mcp_tools() }
-        }),
-        "tools/call" => dispatch_tool_call(&id, &req.params, backend),
-        other => json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "error": { "code": -32601, "message": format!("Method not found: {other}") }
-        }),
-    };
-    Some(resp)
-}
-
-fn dispatch_tool_call(id: &Value, params: &Value, backend: &dyn McpToolBackend) -> Value {
-    let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
-    let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-    match backend.handle_tool(name, args) {
-        Ok(payload) => json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": {
-                "content": [{ "type": "text", "text": serde_json::to_string_pretty(&payload).unwrap_or_default() }],
-                "isError": false
-            }
-        }),
-        Err(msg) => json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": {
-                "content": [{ "type": "text", "text": msg }],
-                "isError": true
-            }
-        }),
-    }
-}
-
-fn read_jsonrpc_message<R: BufRead>(reader: &mut R) -> Result<Option<(String, bool)>, SandboxError> {
-    let mut line = String::new();
-    loop {
-        line.clear();
-        let n = reader.read_line(&mut line)?;
-        if n == 0 {
-            return Ok(None);
-        }
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Some(len_str) = trimmed.strip_prefix("Content-Length:") {
-            let content_len: usize = len_str
-                .trim()
-                .parse()
-                .map_err(|_| SandboxError::Execution("invalid Content-Length header".into()))?;
-            let payload = read_content_length_body(reader, content_len)?;
-            return Ok(Some((payload, true)));
-        }
-        return Ok(Some((trimmed.to_string(), false)));
-    }
-}
-
-fn read_content_length_body<R: BufRead>(reader: &mut R, len: usize) -> Result<String, SandboxError> {
-    let mut header = String::new();
-    loop {
-        header.clear();
-        let n = reader.read_line(&mut header)?;
-        if n == 0 || header.trim().is_empty() {
-            break;
-        }
-    }
-    let mut buf = vec![0u8; len];
-    reader.read_exact(&mut buf)?;
-    Ok(String::from_utf8_lossy(&buf).to_string())
-}
-
-fn write_jsonrpc_message<W: Write>(
-    writer: &mut W,
-    value: &Value,
-    framed: bool,
-) -> Result<(), SandboxError> {
-    let body = serde_json::to_string(value)?;
-    if framed {
-        write!(writer, "Content-Length: {}\r\n\r\n{}", body.len(), body)?;
-    } else {
-        writeln!(writer, "{body}")?;
-    }
-    writer.flush()?;
-    Ok(())
+fn build_mcp_runtime() -> Result<tokio::runtime::Runtime, SandboxError> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| SandboxError::Execution(format!("failed to start tokio runtime: {err}")))
 }

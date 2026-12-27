@@ -1,8 +1,6 @@
-use std::collections::BTreeMap;
-
 use braces_ir::{
-    BracesManifest, CallableShapeGuards, EscapeHatchKind, EscapeHatchPolicy, FileSemanticFacts,
-    NewtypeFacts, NewtypeKind, ShapePolicy,
+    BracesManifest, CallableShapeGuards, EscapeHatchKind, EscapeHatchPolicy, NewtypeFacts,
+    NewtypeKind, ShapePolicy,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -42,29 +40,6 @@ fn newtype_facts_kind_and_unvalidated_constructor_roundtrip() -> TestResult {
     let minimal: NewtypeFacts = serde_json::from_str(minimal_json)?;
     assert_eq!(minimal.kind, NewtypeKind::Wrapper);
     assert!(!minimal.has_unvalidated_constructor);
-    Ok(())
-}
-
-#[test]
-fn file_semantic_facts_ref_lines_defaults_and_roundtrips() -> TestResult {
-    let mut ref_lines = BTreeMap::new();
-    ref_lines.insert("old_api".to_owned(), 14);
-    ref_lines.insert("legacy::old_api".to_owned(), 14);
-
-    let facts = FileSemanticFacts {
-        file_path: "src/app.rs".to_owned(),
-        language: "rust".to_owned(),
-        package: "app".to_owned(),
-        ref_lines: ref_lines.clone(),
-        ..FileSemanticFacts::default()
-    };
-    let json = serde_json::to_string(&facts)?;
-    let decoded: FileSemanticFacts = serde_json::from_str(&json)?;
-    assert_eq!(decoded.ref_lines, ref_lines);
-
-    let legacy_json = r#"{"file_path":"src/old.rs","language":"rust","package":"app"}"#;
-    let legacy_decoded: FileSemanticFacts = serde_json::from_str(legacy_json)?;
-    assert!(legacy_decoded.ref_lines.is_empty());
     Ok(())
 }
 

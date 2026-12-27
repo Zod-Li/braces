@@ -99,7 +99,7 @@ pub(crate) fn match_go_module_target_dir(
         }
     }
     let (mod_dir, mod_path) = best?;
-    let sub = clean_import[mod_path.len()..].trim_matches('/');
+    let sub = clean_import.get(mod_path.len()..).unwrap_or("").trim_matches('/');
     let target_dir = if mod_dir.is_empty() {
         sub.to_string()
     } else if sub.is_empty() {

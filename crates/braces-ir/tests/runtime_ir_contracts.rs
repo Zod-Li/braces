@@ -1,28 +1,33 @@
 use std::str::FromStr;
 
-use braces_ir::{BracesManifest, ProfileKind, ProjectConfig, SandboxConfig, SandboxMode, SandboxRole};
+use braces_ir::{BracesManifest, ProfileKind, ProjectConfig, SandboxConfig, SandboxMode, Principal};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[test]
 fn sandbox_role_display_as_str_and_from_str_cover_all_canonical_aliases() -> TestResult {
-    let cases = [
-        (SandboxRole::Architect, "architect"),
-        (SandboxRole::Contract, "contract"),
-        (SandboxRole::Worker, "worker"),
-        (SandboxRole::BlindTdd, "blind-tdd"),
-        (SandboxRole::Verifier, "verifier"),
-    ];
-    for (role, label) in cases {
+    for (role, label) in [
+        (Principal::Orchestrator, "orchestrator"),
+        (Principal::Implementer, "implementer"),
+        (Principal::BlindTester, "blind-tester"),
+    ] {
         assert_eq!(role.as_str(), label);
         assert_eq!(role.to_string(), label);
-        assert_eq!(SandboxRole::from_str(label)?, role);
+        assert_eq!(Principal::from_str(label)?, role);
     }
-
-    assert_eq!(SandboxRole::from_str("blind_tdd")?, SandboxRole::BlindTdd);
-    assert_eq!(SandboxRole::from_str("blindtdd")?, SandboxRole::BlindTdd);
-    assert!(SandboxRole::from_str("unknown-role").is_err());
-    assert!(SandboxRole::from_str("").is_err());
+    for (alias, expected) in [
+        ("architect", Principal::Orchestrator),
+        ("contract", Principal::Orchestrator),
+        ("verifier", Principal::Orchestrator),
+        ("worker", Principal::Implementer),
+        ("blind-tdd", Principal::BlindTester),
+        ("blind_tdd", Principal::BlindTester),
+        ("blindtdd", Principal::BlindTester),
+    ] {
+        assert_eq!(Principal::from_str(alias)?, expected);
+    }
+    assert!(Principal::from_str("unknown-role").is_err());
+    assert!(Principal::from_str("").is_err());
 
     Ok(())
 }
@@ -62,7 +67,7 @@ max_stop_retries = 20
     let parsed = BracesManifest::parse_toml(valid_toml)?;
     assert_eq!(
         parsed.sandbox.default_hook_role,
-        Some(SandboxRole::BlindTdd)
+        Some(Principal::BlindTester)
     );
     assert_eq!(parsed.sandbox.max_stop_retries, 20);
 
@@ -105,7 +110,7 @@ control_plane_paths = ["[unclosed-glob"]
 fn sandbox_config_effective_default_hook_role_respects_mode_explicit_and_profiles() {
     let disabled = SandboxConfig {
         mode: SandboxMode::Disabled,
-        default_hook_role: Some(SandboxRole::Worker),
+        default_hook_role: Some(Principal::Implementer),
         ..SandboxConfig::default()
     };
     assert_eq!(
@@ -115,12 +120,12 @@ fn sandbox_config_effective_default_hook_role_respects_mode_explicit_and_profile
 
     let explicit = SandboxConfig {
         mode: SandboxMode::KernelEnforced,
-        default_hook_role: Some(SandboxRole::Architect),
+        default_hook_role: Some(Principal::Orchestrator),
         ..SandboxConfig::default()
     };
     assert_eq!(
         explicit.effective_default_hook_role(&[ProfileKind::BlindTdd]),
-        Some(SandboxRole::Architect)
+        Some(Principal::Orchestrator)
     );
 
     let implicit_blind = SandboxConfig {
@@ -130,15 +135,15 @@ fn sandbox_config_effective_default_hook_role_respects_mode_explicit_and_profile
     };
     assert_eq!(
         implicit_blind.effective_default_hook_role(&[ProfileKind::Starter, ProfileKind::BlindTdd]),
-        Some(SandboxRole::Worker)
+        Some(Principal::Implementer)
     );
     assert_eq!(
         implicit_blind.effective_default_hook_role(&[ProfileKind::Starter]),
-        Some(SandboxRole::Verifier)
+        Some(Principal::Orchestrator)
     );
     assert_eq!(
         implicit_blind.effective_default_hook_role(&[]),
-        Some(SandboxRole::Verifier)
+        Some(Principal::Orchestrator)
     );
 }
 

@@ -2,57 +2,88 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use braces_ir::ImportEdge;
+use braces_ir::{DagConfig, ImportEdge};
 
-use crate::pkg_discover::rel_unix;
+/// Normalizes `path` relative to `root` using forward slashes.
+pub(crate) fn rel_unix(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+/// Resolves the logical package/crate name owning `rel_path`.
+#[must_use]
+pub fn resolve_package(rel_path: &str, cfg: &DagConfig) -> String {
+    let norm = rel_path.replace('\\', "/");
+    resolve_package_with_hint(&norm, None, cfg)
+}
+
+/// Resolves the logical package/crate name owning `rel_path` with an optional JVM `package` header hint.
+#[must_use]
+pub fn resolve_package_with_hint(
+    rel_path: &str,
+    jvm_pkg: Option<&str>,
+    cfg: &DagConfig,
+) -> String {
+    let norm = rel_path.replace('\\', "/");
+    if let Some(pkg) = match_explicit_configured_pkg(&norm, jvm_pkg, cfg) {
+        return pkg;
+    }
+    let parts: Vec<&str> = norm.split('/').collect();
+    if parts.len() >= 3
+        && matches!(
+            parts[0],
+            "crates" | "packages" | "apps" | "services" | "libs" | "modules"
+        )
+    {
+        return parts[1].to_string();
+    }
+    if parts.len() >= 2 {
+        return parts[0].to_string();
+    }
+    "<root>".to_string()
+}
+
+pub(crate) fn match_explicit_configured_pkg(
+    norm_path: &str,
+    jvm_pkg: Option<&str>,
+    cfg: &DagConfig,
+) -> Option<String> {
+    cfg.layers
+        .iter()
+        .flat_map(|layer| layer.packages.iter())
+        .filter(|pkg| matches_configured_pkg(norm_path, pkg) || jvm_pkg_matches(jvm_pkg, pkg))
+        .max_by_key(|pkg| pkg.len())
+        .cloned()
+}
+
+fn matches_configured_pkg(norm_path: &str, pkg: &str) -> bool {
+    let pkg_norm = pkg.trim_matches('/');
+    norm_path.starts_with(&format!("{pkg_norm}/"))
+        || norm_path.starts_with(&format!("crates/{pkg_norm}/"))
+        || norm_path.contains(&format!("/{pkg_norm}/"))
+}
+
+fn jvm_pkg_matches(jvm_pkg: Option<&str>, configured: &str) -> bool {
+    let Some(decl) = jvm_pkg else {
+        return false;
+    };
+    let cfg_norm = configured.trim();
+    decl == cfg_norm
+        || decl.starts_with(&format!("{cfg_norm}."))
+        || decl.split('.').any(|seg| seg == cfg_norm)
+}
 
 const DIGEST_EXTRA_FILES: &[&str] = &[
-    "Cargo.lock",
-    "package-lock.json",
-    "pnpm-lock.yaml",
-    "pnpm-workspace.yaml",
-    "yarn.lock",
-    "bun.lock",
-    "bun.lockb",
-    "uv.lock",
-    "poetry.lock",
-    "go.sum",
-    "go.work",
-    "rust-toolchain.toml",
-    "rust-toolchain",
-    "rustfmt.toml",
-    ".rustfmt.toml",
-    "clippy.toml",
-    ".clippy.toml",
-    ".golangci.yml",
-    ".golangci.yaml",
-    "golangci.yml",
-    "golangci.yaml",
-    "biome.json",
-    "biome.jsonc",
-    "deno.json",
-    "deno.jsonc",
-    ".editorconfig",
-    ".ktlint",
-    "ruff.toml",
-    ".ruff.toml",
-    "mypy.ini",
-    "setup.cfg",
-    "tox.ini",
-    ".flake8",
-    ".pylintrc",
-    "pylintrc",
-    "pyrightconfig.json",
-    ".npmrc",
-    ".yarnrc.yml",
-    ".shellcheckrc",
-    "checkstyle.xml",
-    "detekt.yml",
-    "detekt.yaml",
-    "Makefile",
-    "justfile",
-    "settings.gradle",
-    "settings.gradle.kts",
+    "Cargo.lock", "package-lock.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "yarn.lock",
+    "bun.lock", "bun.lockb", "uv.lock", "poetry.lock", "go.sum", "go.work", "rust-toolchain.toml",
+    "rust-toolchain", "rustfmt.toml", ".rustfmt.toml", "clippy.toml", ".clippy.toml",
+    ".golangci.yml", ".golangci.yaml", "golangci.yml", "golangci.yaml", "biome.json",
+    "biome.jsonc", "deno.json", "deno.jsonc", ".editorconfig", ".ktlint", "ruff.toml",
+    ".ruff.toml", "mypy.ini", "setup.cfg", "tox.ini", ".flake8", ".pylintrc", "pylintrc",
+    "pyrightconfig.json", ".npmrc", ".yarnrc.yml", ".shellcheckrc", "checkstyle.xml",
+    "detekt.yml", "detekt.yaml", "Makefile", "justfile", "settings.gradle", "settings.gradle.kts",
     "braces.toml",
 ];
 

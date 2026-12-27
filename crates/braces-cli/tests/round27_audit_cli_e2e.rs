@@ -3,7 +3,7 @@ use std::process::Command;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 // ============================================================================
-// S23 — Strict read-only inspection kernel: `braces codemod` permanently removed
+// M4 — Explicit transactional `braces codemod apply` subcommand contract
 // ============================================================================
 
 #[test]
@@ -20,10 +20,9 @@ fn round27_s23_cli_help_omits_codemod_and_codemod_subcommand_fails_closed() -> T
         String::from_utf8_lossy(&help.stderr)
     );
     let help_stdout = String::from_utf8_lossy(&help.stdout);
-    let help_stderr = String::from_utf8_lossy(&help.stderr);
     assert!(
-        !help_stdout.contains("codemod") && !help_stderr.contains("codemod"),
-        "`braces --help` must NOT expose removed `codemod` subcommand:\nstdout:\n{help_stdout}\nstderr:\n{help_stderr}"
+        help_stdout.contains("codemod"),
+        "M4 `braces --help` must expose explicit `codemod` subcommand:\nstdout:\n{help_stdout}"
     );
 
     let codemod_bare = Command::new(bin)
@@ -32,16 +31,26 @@ fn round27_s23_cli_help_omits_codemod_and_codemod_subcommand_fails_closed() -> T
         .output()?;
     assert!(
         !codemod_bare.status.success(),
-        "`braces codemod` must exit with non-zero status code"
+        "bare `braces codemod` without subcommand must fail closed"
     );
 
-    let codemod_help = Command::new(bin)
+    let codemod_apply_help = Command::new(bin)
         .env_remove("BRACES_AGENT_CONTEXT")
-        .args(["codemod", "--help"])
+        .args(["codemod", "apply", "--help"])
         .output()?;
     assert!(
-        !codemod_help.status.success(),
-        "`braces codemod --help` must exit with non-zero status code"
+        codemod_apply_help.status.success()
+            && String::from_utf8_lossy(&codemod_apply_help.stdout).contains("--tx-mode"),
+        "`braces codemod apply --help` must succeed and document --tx-mode"
+    );
+
+    let codemod_missing_spec = Command::new(bin)
+        .env_remove("BRACES_AGENT_CONTEXT")
+        .args(["codemod", "apply"])
+        .output()?;
+    assert!(
+        !codemod_missing_spec.status.success(),
+        "`braces codemod apply` without required --spec must fail closed"
     );
     Ok(())
 }

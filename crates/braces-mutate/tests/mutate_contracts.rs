@@ -139,7 +139,7 @@ fn build_diff_bundle_merges_tracked_and_untracked_and_filters_tests_and_ignores(
 }
 
 #[test]
-fn comment_and_logging_only_diff_short_circuits_gate_without_command() -> TestResult {
+fn comment_only_diff_short_circuits_while_logging_diff_is_mutable() -> TestResult {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
     init_git_repo(root)?;
@@ -152,17 +152,15 @@ fn comment_and_logging_only_diff_short_circuits_gate_without_command() -> TestRe
     run_git(root, &["add", "."])?;
     run_git(root, &["commit", "-m", "initial"])?;
 
-    // Only comments, blank lines, and logging macro added.
+    // Pure comments and blank lines still short-circuit.
     write_rel(
         root,
         "src/risk.rs",
-        "// Documentation header comment\npub fn valid_qty(q: i64) -> bool {\n    tracing::info!(\"checking qty\");\n    q > 0\n}\n",
+        "// Documentation header comment\npub fn valid_qty(q: i64) -> bool {\n    q > 0\n}\n",
     )?;
+    let comment_bundle = build_production_diff_bundle(root, &[], None, None)?;
+    assert!(!comment_bundle.has_any_mutable_ast);
 
-    let bundle = build_production_diff_bundle(root, &[], None, None)?;
-    assert!(!bundle.has_any_mutable_ast);
-
-    // Even with an empty command, gate short-circuits cleanly with skipped_no_mutable_ast = true.
     let cfg = MutationConfig::default();
     let daemon = DaemonConfig::default();
     let report = run_external_mutation_gate(&MutationExecCtx {
@@ -178,6 +176,18 @@ fn comment_and_logging_only_diff_short_circuits_gate_without_command() -> TestRe
     assert!(report.skipped_no_mutable_ast);
     assert!(report.passed);
     assert_eq!(report.total_viable, 0);
+
+    // S3 (E17): pure logging macro addition is treated as executable/mutable (no skip heuristic).
+    write_rel(
+        root,
+        "src/risk.rs",
+        "// Documentation header comment\npub fn valid_qty(q: i64) -> bool {\n    tracing::info!(\"checking qty\");\n    q > 0\n}\n",
+    )?;
+    let log_bundle = build_production_diff_bundle(root, &[], None, None)?;
+    assert!(
+        log_bundle.has_any_mutable_ast,
+        "S3 removed pure-logging skip heuristic: logging diff must be mutable"
+    );
     Ok(())
 }
 

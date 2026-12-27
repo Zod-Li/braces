@@ -4,27 +4,8 @@ use serde_json::Value;
 
 use crate::MutateError;
 use crate::diff_scope::DiffFileHunk;
-
-/// Strict 5-state classification of a single external mutant outcome.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum MutantStatus {
-    Killed,
-    Survived,
-    NoCoverage,
-    TimedOut,
-    Unviable,
-}
-
-/// Normalized per-mutant outcome from any supported external mutation runner.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MutantOutcome {
-    pub mutant_id: String,
-    pub file_path: String,
-    pub line: u32,
-    pub description: String,
-    pub status: MutantStatus,
-}
+pub use crate::skip_audit::{MutantOutcome, MutantStatus};
+use crate::skip_audit::{AuditedSkipContext, is_mutant_waived_by_skip};
 
 /// Canonical deterministic mutation verification verdict produced by `braces-mutate`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -36,6 +17,10 @@ pub struct MutationReport {
     pub survived: usize,
     pub no_coverage: usize,
     pub timed_out: usize,
+    #[serde(default)]
+    pub suppressed: usize,
+    #[serde(default)]
+    pub waived_skips: usize,
     pub unviable: usize,
     pub kill_ratio: f64,
     pub passed: bool,
@@ -65,6 +50,30 @@ pub fn ingest_mutation_report(
             opts.min_kill_ratio
         )));
     }
+    let scoped = parse_and_scope_outcomes(raw, opts)?;
+    summarize_report(
+        scoped,
+        opts.min_kill_ratio,
+        opts.require_non_empty_on_mutable_diff,
+    )
+}
+
+/// Evaluates an external mutation report under the ADR-0009 Google-style diff mutation gate:
+/// every diff-scoped `Survived`/`Suppressed`/`NoCoverage`/`TimedOut` mutant blocks unless covered
+/// by a valid, non-expired audited skip annotation or `config/braces_waivers.toml` entry.
+pub fn evaluate_mutation_report_with_skips(
+    raw: &str,
+    opts: &IngestOptions<'_>,
+    skip_ctx: &AuditedSkipContext<'_>,
+) -> Result<MutationReport, MutateError> {
+    let scoped = parse_and_scope_outcomes(raw, opts)?;
+    summarize_report_with_skips(scoped, opts.require_non_empty_on_mutable_diff, skip_ctx)
+}
+
+fn parse_and_scope_outcomes(
+    raw: &str,
+    opts: &IngestOptions<'_>,
+) -> Result<Vec<MutantOutcome>, MutateError> {
     let format = resolve_format(raw, opts.format);
     let parsed = match format {
         MutationReportFormat::PitestXml => parse_pitest_xml(raw)?,
@@ -73,8 +82,11 @@ pub fn ingest_mutation_report(
         | MutationReportFormat::StrykerJson
         | MutationReportFormat::Auto => parse_json_mutation_report(raw)?,
     };
-    let scoped = intersect_with_hunks(parsed, opts.hunks, format == MutationReportFormat::PitestXml);
-    summarize_report(scoped, opts.min_kill_ratio, opts.require_non_empty_on_mutable_diff)
+    Ok(intersect_with_hunks(
+        parsed,
+        opts.hunks,
+        format == MutationReportFormat::PitestXml,
+    ))
 }
 
 fn resolve_format(raw: &str, configured: MutationReportFormat) -> MutationReportFormat {
@@ -227,23 +239,30 @@ fn parse_pitest_xml(raw: &str) -> Result<Vec<MutantOutcome>, MutateError> {
     let mut cursor = raw;
     let mut idx = 0usize;
     while let Some(start) = find_mutation_open_tag(cursor) {
-        let after = &cursor[start..];
+        let Some(after) = cursor.get(start..) else {
+            break;
+        };
         let Some(end_rel) = after.find("</mutation>") else {
             break;
         };
-        let block = &after[..end_rel + "</mutation>".len()];
+        let end_idx = end_rel + "</mutation>".len();
+        let Some(block) = after.get(..end_idx) else {
+            break;
+        };
         if let Some(outcome) = parse_pitest_block(idx, block)? {
             out.push(outcome);
             idx += 1;
         }
-        cursor = &after[end_rel + "</mutation>".len()..];
+        cursor = after.get(end_idx..).unwrap_or("");
     }
     Ok(out)
 }
 
 fn find_mutation_open_tag(haystack: &str) -> Option<usize> {
     let mut offset = 0;
-    while let Some(rel) = haystack[offset..].find("<mutation") {
+    while let Some(slice) = haystack.get(offset..)
+        && let Some(rel) = slice.find("<mutation")
+    {
         let pos = offset + rel;
         let next = haystack.as_bytes().get(pos + "<mutation".len()).copied();
         if next.is_some_and(|b| b.is_ascii_whitespace() || b == b'>') {
@@ -258,7 +277,7 @@ fn parse_pitest_block(idx: usize, block: &str) -> Result<Option<MutantOutcome>, 
     let Some(header_end) = block.find('>') else {
         return Ok(None);
     };
-    let header = &block[..header_end];
+    let header = block.get(..header_end).unwrap_or("");
     let Some(raw_status) = extract_xml_attr(header, "status") else {
         return Ok(None);
     };
@@ -294,14 +313,16 @@ fn extract_xml_attr(header: &str, attr: &str) -> Option<String> {
     for quote in ['\'', '"'] {
         let needle = format!("{attr}={quote}");
         let mut offset = 0;
-        while let Some(rel) = header[offset..].find(&needle) {
+        while let Some(slice) = header.get(offset..)
+            && let Some(rel) = slice.find(&needle)
+        {
             let pos = offset + rel;
             let prev_ok = pos == 0 || header.as_bytes()[pos - 1].is_ascii_whitespace();
-            if prev_ok {
-                let rest = &header[pos + needle.len()..];
-                if let Some(end) = rest.find(quote) {
-                    return Some(rest[..end].to_string());
-                }
+            if prev_ok
+                && let Some(rest) = header.get(pos + needle.len()..)
+                && let Some(end) = rest.find(quote)
+            {
+                return rest.get(..end).map(ToString::to_string);
             }
             offset = pos + needle.len();
         }
@@ -313,8 +334,9 @@ fn extract_xml_tag(block: &str, tag: &str) -> Option<String> {
     let open = format!("<{tag}>");
     let close = format!("</{tag}>");
     let start = block.find(&open)? + open.len();
-    let end = block[start..].find(&close)?;
-    Some(block[start..start + end].trim().to_string())
+    let rest = block.get(start..)?;
+    let end = rest.find(&close)?;
+    rest.get(..end).map(|s| s.trim().to_string())
 }
 
 fn intersect_with_hunks(
@@ -369,31 +391,20 @@ fn summarize_report(
     let survived = outcomes.iter().filter(|o| o.status == MutantStatus::Survived).count();
     let no_coverage = outcomes.iter().filter(|o| o.status == MutantStatus::NoCoverage).count();
     let timed_out = outcomes.iter().filter(|o| o.status == MutantStatus::TimedOut).count();
+    let suppressed = outcomes.iter().filter(|o| o.status == MutantStatus::Suppressed).count();
     let unviable = outcomes.iter().filter(|o| o.status == MutantStatus::Unviable).count();
-    let total_viable = killed + survived + no_coverage + timed_out;
+    let total_viable = killed + survived + no_coverage + timed_out + suppressed;
 
     if total_viable == 0 {
         if require_non_empty {
             return Err(MutateError::ZeroMutantsOnMutableDiff);
         }
-        return Ok(MutationReport {
-            skipped_no_mutable_ast: false,
-            cache_hit: false,
-            total_viable: 0,
-            killed: 0,
-            survived: 0,
-            no_coverage: 0,
-            timed_out: 0,
-            unviable,
-            kill_ratio: 1.0,
-            passed: true,
-            outcomes,
-        });
+        return Ok(empty_pass_report(unviable, 0, outcomes));
     }
 
     let kill_ratio = f64::from(u32::try_from(killed).unwrap_or(u32::MAX))
         / f64::from(u32::try_from(total_viable).unwrap_or(u32::MAX));
-    let passed = kill_ratio >= min_kill_ratio;
+    let passed = kill_ratio >= min_kill_ratio && suppressed == 0;
     Ok(MutationReport {
         skipped_no_mutable_ast: false,
         cache_hit: false,
@@ -402,11 +413,106 @@ fn summarize_report(
         survived,
         no_coverage,
         timed_out,
+        suppressed,
+        waived_skips: 0,
         unviable,
         kill_ratio,
         passed,
         outcomes,
     })
+}
+
+#[derive(Default)]
+struct OutcomeTally {
+    killed: usize,
+    survived: usize,
+    no_coverage: usize,
+    timed_out: usize,
+    suppressed: usize,
+    waived_skips: usize,
+    unviable: usize,
+}
+
+fn tally_outcomes_with_skips(
+    outcomes: &[MutantOutcome],
+    skip_ctx: &AuditedSkipContext<'_>,
+) -> OutcomeTally {
+    let mut t = OutcomeTally::default();
+    for o in outcomes {
+        match o.status {
+            MutantStatus::Killed => t.killed += 1,
+            MutantStatus::Survived | MutantStatus::Suppressed
+                if is_mutant_waived_by_skip(o, skip_ctx) =>
+            {
+                t.waived_skips += 1;
+            }
+            MutantStatus::Survived => t.survived += 1,
+            MutantStatus::Suppressed => t.suppressed += 1,
+            MutantStatus::NoCoverage => t.no_coverage += 1,
+            MutantStatus::TimedOut => t.timed_out += 1,
+            MutantStatus::Unviable => t.unviable += 1,
+        }
+    }
+    t
+}
+
+fn summarize_report_with_skips(
+    outcomes: Vec<MutantOutcome>,
+    require_non_empty: bool,
+    skip_ctx: &AuditedSkipContext<'_>,
+) -> Result<MutationReport, MutateError> {
+    let t = tally_outcomes_with_skips(&outcomes, skip_ctx);
+    let total_viable = t.killed + t.survived + t.no_coverage + t.timed_out + t.suppressed;
+    if total_viable == 0 && t.waived_skips == 0 {
+        if require_non_empty {
+            return Err(MutateError::ZeroMutantsOnMutableDiff);
+        }
+        return Ok(empty_pass_report(t.unviable, t.waived_skips, outcomes));
+    }
+    let kill_ratio = if total_viable == 0 {
+        1.0
+    } else {
+        f64::from(u32::try_from(t.killed).unwrap_or(u32::MAX))
+            / f64::from(u32::try_from(total_viable).unwrap_or(u32::MAX))
+    };
+    let passed = t.survived == 0 && t.suppressed == 0 && t.no_coverage == 0 && t.timed_out == 0;
+    Ok(MutationReport {
+        skipped_no_mutable_ast: false,
+        cache_hit: false,
+        total_viable,
+        killed: t.killed,
+        survived: t.survived,
+        no_coverage: t.no_coverage,
+        timed_out: t.timed_out,
+        suppressed: t.suppressed,
+        waived_skips: t.waived_skips,
+        unviable: t.unviable,
+        kill_ratio,
+        passed,
+        outcomes,
+    })
+}
+
+fn empty_pass_report(
+    unviable: usize,
+    waived_skips: usize,
+    outcomes: Vec<MutantOutcome>,
+) -> MutationReport {
+    MutationReport {
+        skipped_no_mutable_ast: false,
+        cache_hit: false,
+        total_viable: 0,
+        killed: 0,
+        survived: 0,
+        no_coverage: 0,
+        timed_out: 0,
+        suppressed: 0,
+        waived_skips,
+        unviable,
+        kill_ratio: 1.0,
+        passed: true,
+        outcomes,
+    }
 }
 
 fn map_external_status(raw: &str) -> Result<MutantStatus, MutateError> {
@@ -415,8 +521,10 @@ fn map_external_status(raw: &str) -> Result<MutantStatus, MutateError> {
         "survived" | "missed" | "missedmutant" => Ok(MutantStatus::Survived),
         "nocoverage" | "no_coverage" => Ok(MutantStatus::NoCoverage),
         "timeout" | "timedout" | "timed_out" => Ok(MutantStatus::TimedOut),
-        "unviable" | "non_viable" | "nonviable" | "compileerror" | "compile_error" | "ignored"
-        | "skipped" => Ok(MutantStatus::Unviable),
+        "ignored" | "skipped" => Ok(MutantStatus::Suppressed),
+        "unviable" | "non_viable" | "nonviable" | "compileerror" | "compile_error" => {
+            Ok(MutantStatus::Unviable)
+        }
         other => Err(MutateError::ReportParse(format!(
             "unrecognized external mutant status `{other}` (fail-closed)"
         ))),

@@ -7,14 +7,8 @@ use crate::BracesLang;
 use super::{EscapeSpec, build_escape_finding};
 
 const PY_INTROSPECTION_CALLS: &[&str] = &[
-    "inspect.getsource",
-    "inspect.getsourcelines",
-    "inspect.findsource",
-    "inspect.getfile",
-    "linecache.getline",
-    "linecache.getlines",
-    "dis.dis",
-    "sys._getframe",
+    "inspect.getsource", "inspect.getsourcelines", "inspect.findsource", "inspect.getfile",
+    "linecache.getline", "linecache.getlines", "dis.dis", "sys._getframe",
 ];
 
 /// Scans test files for blind-isolation breakout probes (source introspection and compile-time embedding).
@@ -60,12 +54,7 @@ fn check_python_test_node(
         .iter()
         .any(|needle| compact.starts_with(needle))
     {
-        let spec = EscapeSpec {
-            rule_id: "escape-test-source-introspection",
-            kind: EscapeHatchKind::ReflectionBypass,
-            message: "Blind-TDD violation: test code must not introspect private production source via `inspect.getsource*` / `linecache` / `dis` / `sys._getframe`",
-            reason: None,
-        };
+        let spec = EscapeSpec::new("escape-test-source-introspection", EscapeHatchKind::ReflectionBypass, "Blind-TDD violation: test code must not introspect private production source via `inspect.getsource*` / `linecache` / `dis` / `sys._getframe`");
         out.push(build_escape_finding(rel_path, BracesLang::Python, node, &spec));
     }
 }
@@ -81,12 +70,7 @@ fn check_rust_test_node(
     let text = node.text();
     let is_embed = text.starts_with("include_str!") || text.starts_with("include_bytes!");
     if is_embed && (text.contains("../src/") || text.contains("/src/")) {
-        let spec = EscapeSpec {
-            rule_id: "escape-test-source-embed",
-            kind: EscapeHatchKind::ReflectionBypass,
-            message: "Blind-TDD violation: test code must not embed production `src/` files via `include_str!` / `include_bytes!`",
-            reason: None,
-        };
+        let spec = EscapeSpec::new("escape-test-source-embed", EscapeHatchKind::ReflectionBypass, "Blind-TDD violation: test code must not embed production `src/` files via `include_str!` / `include_bytes!`");
         out.push(build_escape_finding(rel_path, BracesLang::Rust, node, &spec));
     }
 }
@@ -99,12 +83,7 @@ fn check_go_test_node(
     if node.kind() == "comment" {
         let text = node.text();
         if text.trim_start().starts_with("//go:embed") && text.contains("..") {
-            let spec = EscapeSpec {
-                rule_id: "escape-test-source-embed",
-                kind: EscapeHatchKind::ReflectionBypass,
-                message: "Blind-TDD violation: Go test `//go:embed` must not reach outside test directory",
-                reason: None,
-            };
+            let spec = EscapeSpec::new("escape-test-source-embed", EscapeHatchKind::ReflectionBypass, "Blind-TDD violation: Go test `//go:embed` must not reach outside test directory");
             out.push(build_escape_finding(rel_path, BracesLang::Go, node, &spec));
         }
     }

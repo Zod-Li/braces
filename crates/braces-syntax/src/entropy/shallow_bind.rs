@@ -6,9 +6,69 @@ use ast_grep_core::tree_sitter::StrDoc;
 use crate::BracesLang;
 use crate::ast_utils::is_non_comment_named;
 
-use super::shallow::{
-    extract_call_receiver_node, extract_shallow_callee, extract_top_level_arg_nodes,
-};
+pub(super) fn extract_top_level_arg_nodes<'a>(
+    call_node: &Node<'a, StrDoc<BracesLang>>,
+) -> Vec<Node<'a, StrDoc<BracesLang>>> {
+    let Some(args) = call_node
+        .field("arguments")
+        .or_else(|| {
+            call_node
+                .children()
+                .find(|c| c.kind() == "call_suffix")
+                .and_then(|s| s.children().find(|c| c.kind() == "value_arguments"))
+        })
+        .or_else(|| call_node.children().find(|c| c.kind().contains("argument")))
+    else {
+        return Vec::new();
+    };
+    args.children()
+        .filter(is_non_comment_named)
+        .map(unwrap_arg_wrapper)
+        .collect()
+}
+
+fn unwrap_arg_wrapper(arg: Node<'_, StrDoc<BracesLang>>) -> Node<'_, StrDoc<BracesLang>> {
+    match arg.kind().as_ref() {
+        "keyword_argument" => arg.field("value").unwrap_or(arg),
+        "value_argument" => arg
+            .children()
+            .filter(is_non_comment_named)
+            .last()
+            .unwrap_or(arg),
+        _ => arg,
+    }
+}
+
+pub(super) fn extract_shallow_callee<'a>(
+    call: &Node<'a, StrDoc<BracesLang>>,
+) -> Option<Node<'a, StrDoc<BracesLang>>> {
+    call.field("function").or_else(|| {
+        (call.kind() == "call_expression")
+            .then(|| {
+                call.children()
+                    .find(|c| is_non_comment_named(c) && c.kind() != "call_suffix")
+            })
+            .flatten()
+    })
+}
+
+pub(super) fn extract_call_receiver_node<'a>(
+    call: &Node<'a, StrDoc<BracesLang>>,
+) -> Option<Node<'a, StrDoc<BracesLang>>> {
+    if call.kind() == "method_invocation" {
+        return call.field("object");
+    }
+    let func = extract_shallow_callee(call)?;
+    match func.kind().as_ref() {
+        "field_expression" => func.field("value"),
+        "member_expression" | "attribute" => func.field("object"),
+        "selector_expression" => func.field("operand"),
+        "navigation_expression" => func
+            .children()
+            .find(|c| is_non_comment_named(c) && c.kind() != "navigation_suffix"),
+        _ => None,
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum SymVal {

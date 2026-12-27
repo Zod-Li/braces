@@ -130,7 +130,9 @@ fn serde_attr_contains_default(compact: &str) -> bool {
     let Some(idx) = compact.find("serde(") else {
         return false;
     };
-    let rest = &compact[idx + 6..];
+    let Some(rest) = compact.get(idx + 6..) else {
+        return false;
+    };
     let inner = rest.split(')').next().unwrap_or(rest);
     inner
         .split(',')
@@ -164,7 +166,9 @@ fn derive_attr_contains_default(compact: &str) -> bool {
     let Some(idx) = compact.find("derive(") else {
         return false;
     };
-    let rest = &compact[idx + 7..];
+    let Some(rest) = compact.get(idx + 7..) else {
+        return false;
+    };
     let inner = rest.split(')').next().unwrap_or(rest);
     inner
         .split(',')

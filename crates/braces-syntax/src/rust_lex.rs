@@ -29,7 +29,9 @@ pub fn strip_rust_comments(raw: &str) -> String {
             continue;
         }
         if let Some((next_i, sep)) = match_rust_comment(bytes, i) {
-            out.push_str(&raw[chunk_start..i]);
+            if let Some(seg) = raw.get(chunk_start..i) {
+                out.push_str(seg);
+            }
             out.push(sep);
             i = next_i;
             chunk_start = i;
@@ -37,7 +39,9 @@ pub fn strip_rust_comments(raw: &str) -> String {
         }
         i += 1;
     }
-    out.push_str(&raw[chunk_start..]);
+    if let Some(tail) = raw.get(chunk_start..) {
+        out.push_str(tail);
+    }
     out
 }
 
@@ -86,8 +90,9 @@ pub fn split_rust_meta_args(body: &str) -> Vec<&str> {
             b'(' | b'[' | b'{' => depth += 1,
             b')' | b']' | b'}' => depth = depth.saturating_sub(1),
             b',' if depth == 0 => {
-                let seg = body[start..i].trim();
-                if !seg.is_empty() {
+                if let Some(seg) = body.get(start..i).map(str::trim)
+                    && !seg.is_empty()
+                {
                     out.push(seg);
                 }
                 start = i + 1;
@@ -96,8 +101,9 @@ pub fn split_rust_meta_args(body: &str) -> Vec<&str> {
         }
         i += 1;
     }
-    let tail = body[start..].trim();
-    if !tail.is_empty() {
+    if let Some(tail) = body.get(start..).map(str::trim)
+        && !tail.is_empty()
+    {
         out.push(tail);
     }
     out
@@ -137,27 +143,13 @@ fn match_rust_comment(bytes: &[u8], i: usize) -> Option<(usize, char)> {
     }
 }
 
-fn skip_line_comment(bytes: &[u8], mut i: usize) -> usize {
-    while i < bytes.len() && bytes[i] != b'\n' {
-        i += 1;
-    }
-    if i < bytes.len() { i + 1 } else { i }
+fn skip_line_comment(bytes: &[u8], i: usize) -> usize {
+    let end = crate::ast_utils::skip_line_comment_bytes(bytes, i);
+    if end < bytes.len() { end + 1 } else { end }
 }
 
-fn skip_nested_block_comment(bytes: &[u8], mut i: usize) -> usize {
-    let mut depth = 1usize;
-    while i + 1 < bytes.len() && depth > 0 {
-        if bytes[i] == b'/' && bytes[i + 1] == b'*' {
-            depth += 1;
-            i += 2;
-        } else if bytes[i] == b'*' && bytes[i + 1] == b'/' {
-            depth -= 1;
-            i += 2;
-        } else {
-            i += 1;
-        }
-    }
-    if depth == 0 { i } else { bytes.len() }
+fn skip_nested_block_comment(bytes: &[u8], i: usize) -> usize {
+    crate::ast_utils::skip_block_comment_bytes(bytes, i, true).unwrap_or(bytes.len())
 }
 
 fn skip_quoted(bytes: &[u8], start: usize) -> usize {
@@ -184,7 +176,7 @@ fn skip_char_or_lifetime(raw: &str, bytes: &[u8], start: usize) -> usize {
         }
         return (i + 1).min(bytes.len());
     }
-    if let Some(ch) = raw[next_idx..].chars().next() {
+    if let Some(ch) = raw.get(next_idx..).and_then(|s| s.chars().next()) {
         let after = next_idx + ch.len_utf8();
         if bytes.get(after) == Some(&b'\'') {
             return after + 1;

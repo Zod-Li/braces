@@ -8,11 +8,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ast_grep_core::AstGrep;
 use ast_grep_core::tree_sitter::StrDoc;
-use braces_ir::{DagConfig, ImportEdge, ImportSymbolBinding};
+use braces_ir::{DagConfig, ImportEdge, ImportSymbolBinding, WildcardReexport};
 use braces_syntax::BracesLang;
 
 use crate::extractor::resolve_package;
-use crate::pkg_registry::WorkspacePackageRegistry;
+use braces_syntax::WorkspacePackageRegistry;
 use crate::rust_imports::collect_rust_import;
 
 use self::go_imports::collect_go_import;
@@ -24,6 +24,7 @@ use self::ts_jvm::collect_ts_import;
 pub struct ExtractedImports {
     pub edges: Vec<ImportEdge>,
     pub reexports: Vec<String>,
+    pub wildcard_reexports: Vec<WildcardReexport>,
     pub bindings: Vec<ImportSymbolBinding>,
 }
 
@@ -39,6 +40,7 @@ pub(crate) struct PyDynImportAliases {
 pub(crate) struct ImportSink {
     pub edges: Vec<ImportEdge>,
     pub reexports: BTreeSet<String>,
+    pub wildcard_reexports: Vec<WildcardReexport>,
     pub bindings: Vec<ImportSymbolBinding>,
     pub rust_extern_aliases: BTreeMap<String, String>,
     pub py_dyn: PyDynImportAliases,
@@ -144,6 +146,7 @@ pub fn extract_imports_and_reexports_with_registry(
     ExtractedImports {
         edges: sink.edges,
         reexports: sink.reexports.into_iter().collect(),
+        wildcard_reexports: sink.wildcard_reexports,
         bindings: sink.bindings,
     }
 }

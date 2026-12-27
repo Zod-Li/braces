@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 use std::str::FromStr;
 
-use braces_ir::{BracesManifest, Severity};
+use braces_ir::{AgentKind, BracesManifest, Severity, SkillKind};
 use braces_ratchet::init_baseline;
 use braces_sandbox::{SyncWriteMode, sync_agent_configs};
 use braces_syntax::{BracesLang, RuleSummary, collect_target_files, load_rule_suite, verify_rule_suite};
@@ -16,11 +16,35 @@ use crate::commands::{
 };
 use crate::pipeline::run_full_pipeline_with_suite;
 
+const BUILTIN_PACK_LANGS: &[&str] = &[
+    "rust",
+    "python",
+    "go",
+    "java",
+    "kotlin",
+    "typescript",
+    "tsx",
+    "javascript",
+    "bash",
+    "sql",
+];
+
 /// CLI arguments for `braces onboard`.
 pub struct OnboardCliArgs<'a> {
     pub repo_root: &'a Path,
     pub force: bool,
     pub dry_run: bool,
+    pub agents: Option<&'a str>,
+    pub skills: Option<&'a str>,
+    pub languages: Option<&'a str>,
+}
+
+#[derive(Default)]
+struct OnboardSelection {
+    agents: Option<Vec<AgentKind>>,
+    skip_agents: bool,
+    skills: Option<Vec<SkillKind>>,
+    languages: Option<BTreeSet<String>>,
 }
 
 pub fn cmd_list_rules(
@@ -73,7 +97,7 @@ pub fn cmd_init(repo_root: &Path, force: bool) -> u8 {
     }
     let detected = detect_repo_languages(repo_root);
     let project_name = infer_project_name(repo_root);
-    let content = render_starter_manifest(&project_name, &detected);
+    let content = render_starter_manifest(&project_name, &detected, &OnboardSelection::default());
     if let Err(err) = fs::write(&target, content) {
         eprintln!("[braces init] failed to write {}: {err}", target.display());
         return EXIT_ERROR;
@@ -93,12 +117,19 @@ pub fn cmd_init(repo_root: &Path, force: bool) -> u8 {
 
 /// Turnkey one-command onboarding: `braces.toml` + monotonic baseline + 5-agent zero-trust runtime + live gate verification.
 pub fn cmd_onboard(args: &OnboardCliArgs<'_>) -> u8 {
+    let selection = match parse_onboard_selection(args) {
+        Ok(sel) => sel,
+        Err(msg) => {
+            eprintln!("[braces onboard] {msg}");
+            return EXIT_ERROR;
+        }
+    };
     let manifest_path = args.repo_root.join("braces.toml");
     let detected = detect_repo_languages(args.repo_root);
     if args.dry_run {
-        return run_onboard_dry_run(args.repo_root, &manifest_path, &detected, args.force);
+        return run_onboard_dry_run(args, &manifest_path, &detected, &selection);
     }
-    if let Err(code) = ensure_onboard_manifest(args.repo_root, &manifest_path, &detected, args.force) {
+    if let Err(code) = ensure_onboard_manifest(args, &manifest_path, &detected, &selection) {
         return code;
     }
     let Ok((manifest, base_dir)) = load_manifest_ok(args.repo_root, None) else {
@@ -113,12 +144,17 @@ pub fn cmd_onboard(args: &OnboardCliArgs<'_>) -> u8 {
     {
         return code;
     }
-    let Ok(synced) = sync_agent_configs(args.repo_root, &manifest, SyncWriteMode::Apply)
-        .map_err(|e| eprintln!("[braces onboard] sync-agents failed: {e}"))
-    else {
-        return EXIT_ERROR;
+    let synced_count = if selection.skip_agents {
+        0
+    } else {
+        let Ok(synced) = sync_agent_configs(args.repo_root, &manifest, SyncWriteMode::Apply)
+            .map_err(|e| eprintln!("[braces onboard] sync-agents failed: {e}"))
+        else {
+            return EXIT_ERROR;
+        };
+        synced.len()
     };
-    finalize_onboard_gate(args.repo_root, &manifest, &base_dir, synced.len())
+    finalize_onboard_gate(args.repo_root, &manifest, &base_dir, synced_count)
 }
 
 fn load_and_verify_onboard_rules(
@@ -176,36 +212,45 @@ fn finalize_onboard_gate(
 }
 
 fn run_onboard_dry_run(
-    repo_root: &Path,
+    args: &OnboardCliArgs<'_>,
     manifest_path: &Path,
     detected: &BTreeSet<String>,
-    force: bool,
+    selection: &OnboardSelection,
 ) -> u8 {
-    let manifest_action = if !manifest_path.is_file() || force {
-        "write"
-    } else {
-        "keep"
-    };
-    let manifest = if manifest_path.is_file() {
-        load_manifest_ok(repo_root, None).map_or_else(|_| BracesManifest::default(), |(m, _)| m)
-    } else {
-        let project_name = infer_project_name(repo_root);
-        let raw = render_starter_manifest(&project_name, detected);
-        BracesManifest::parse_toml(&raw).unwrap_or_default()
-    };
-    let baseline_path = resolve_baseline_path(repo_root, &manifest);
-    let baseline_action = if !baseline_path.is_file() || force {
-        "init"
-    } else {
-        "keep"
-    };
+    let manifest_action = if !manifest_path.is_file() || args.force { "write" } else { "keep" };
+    let manifest = load_dry_run_manifest(args, manifest_path, detected, selection);
+    let baseline_path = resolve_baseline_path(args.repo_root, &manifest);
+    let baseline_action = if !baseline_path.is_file() || args.force { "init" } else { "keep" };
     println!(
         "[braces onboard --dry-run] manifest={} ({manifest_action}), baseline={} ({baseline_action}), detected_languages={:?}",
         manifest_path.display(),
         baseline_path.display(),
         detected
     );
-    match sync_agent_configs(repo_root, &manifest, SyncWriteMode::DryRun) {
+    if selection.skip_agents {
+        println!("[braces onboard --dry-run] agent runtime sync skipped (--agents none)");
+        return EXIT_OK;
+    }
+    print_dry_run_agent_files(args.repo_root, &manifest)
+}
+
+fn load_dry_run_manifest(
+    args: &OnboardCliArgs<'_>,
+    manifest_path: &Path,
+    detected: &BTreeSet<String>,
+    selection: &OnboardSelection,
+) -> BracesManifest {
+    if manifest_path.is_file() && !args.force {
+        return load_manifest_ok(args.repo_root, None)
+            .map_or_else(|_| BracesManifest::default(), |(m, _)| m);
+    }
+    let project_name = infer_project_name(args.repo_root);
+    let raw = render_starter_manifest(&project_name, detected, selection);
+    BracesManifest::parse_toml(&raw).unwrap_or_default()
+}
+
+fn print_dry_run_agent_files(repo_root: &Path, manifest: &BracesManifest) -> u8 {
+    match sync_agent_configs(repo_root, manifest, SyncWriteMode::DryRun) {
         Ok(files) => {
             for item in &files {
                 println!("[braces onboard --dry-run] {} -> {}", item.agent, item.rel_path);
@@ -220,21 +265,21 @@ fn run_onboard_dry_run(
 }
 
 fn ensure_onboard_manifest(
-    repo_root: &Path,
+    args: &OnboardCliArgs<'_>,
     target: &Path,
     detected: &BTreeSet<String>,
-    force: bool,
+    selection: &OnboardSelection,
 ) -> Result<(), u8> {
-    if target.is_file() && !force {
+    if target.is_file() && !args.force {
         println!("[braces onboard] keeping existing {}", target.display());
         return Ok(());
     }
-    fs::create_dir_all(repo_root).map_err(|err| {
-        eprintln!("[braces onboard] failed to prepare {}: {err}", repo_root.display());
+    fs::create_dir_all(args.repo_root).map_err(|err| {
+        eprintln!("[braces onboard] failed to prepare {}: {err}", args.repo_root.display());
         EXIT_ERROR
     })?;
-    let project_name = infer_project_name(repo_root);
-    let content = render_starter_manifest(&project_name, detected);
+    let project_name = infer_project_name(args.repo_root);
+    let content = render_starter_manifest(&project_name, detected, selection);
     fs::write(target, content).map_err(|err| {
         eprintln!("[braces onboard] failed to write {}: {err}", target.display());
         EXIT_ERROR
@@ -326,15 +371,102 @@ fn infer_project_name(repo_root: &Path) -> String {
         .to_string()
 }
 
-fn render_starter_manifest(project_name: &str, detected: &BTreeSet<String>) -> String {
-    let lang_hints = render_language_hints(detected);
+fn parse_onboard_selection(args: &OnboardCliArgs<'_>) -> Result<OnboardSelection, String> {
+    let (agents, skip_agents) = parse_agents_arg(args.agents)?;
+    let skills = parse_skills_arg(args.skills)?;
+    let languages = parse_languages_arg(args.languages)?;
+    Ok(OnboardSelection {
+        agents,
+        skip_agents,
+        skills,
+        languages,
+    })
+}
+
+fn parse_agents_arg(raw_opt: Option<&str>) -> Result<(Option<Vec<AgentKind>>, bool), String> {
+    let Some(raw) = raw_opt else {
+        return Ok((None, false));
+    };
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("none") {
+        return Ok((Some(Vec::new()), true));
+    }
+    let parsed = parse_csv_items(trimmed, "--agents", AgentKind::from_str)?;
+    Ok((Some(parsed), false))
+}
+
+fn parse_skills_arg(raw_opt: Option<&str>) -> Result<Option<Vec<SkillKind>>, String> {
+    let Some(raw) = raw_opt else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("none") {
+        return Ok(Some(Vec::new()));
+    }
+    parse_csv_items(trimmed, "--skills", SkillKind::from_str).map(Some)
+}
+
+fn parse_languages_arg(raw_opt: Option<&str>) -> Result<Option<BTreeSet<String>>, String> {
+    let Some(raw) = raw_opt else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("none") {
+        return Ok(Some(BTreeSet::new()));
+    }
+    let parsed = parse_csv_items(trimmed, "--languages", parse_builtin_pack_lang)?;
+    Ok(Some(parsed.into_iter().collect()))
+}
+
+fn parse_builtin_pack_lang(tok: &str) -> Result<String, String> {
+    let lang = BracesLang::from_str(tok)?;
+    let canon = lang.canonical_name();
+    if BUILTIN_PACK_LANGS.contains(&canon) {
+        return Ok(canon.to_string());
+    }
+    Err(format!(
+        "language `{tok}` has no built-in rule pack (expected: {})",
+        BUILTIN_PACK_LANGS.join(", ")
+    ))
+}
+
+fn parse_csv_items<T: Eq, F: Fn(&str) -> Result<T, String>>(
+    raw: &str,
+    flag: &str,
+    parse: F,
+) -> Result<Vec<T>, String> {
+    if raw.is_empty() {
+        return Err(format!("{flag} must not be empty (pass `none` to disable)"));
+    }
+    let mut out = Vec::new();
+    for part in raw.split(',') {
+        let tok = part.trim();
+        if tok.is_empty() {
+            return Err(format!("{flag} contains an empty item in `{raw}`"));
+        }
+        let item = parse(tok)?;
+        if !out.contains(&item) {
+            out.push(item);
+        }
+    }
+    Ok(out)
+}
+
+fn render_starter_manifest(
+    project_name: &str,
+    detected: &BTreeSet<String>,
+    selection: &OnboardSelection,
+) -> String {
+    let project_select = render_project_selection_lines(selection);
+    let use_builtin = selection.languages.as_ref().is_none_or(|langs| !langs.is_empty());
+    let lang_section = render_language_section(detected, selection.languages.as_ref());
     format!(
         r#"schema_version = "2.0"
 
 [project]
 name = {project_name:?}
 profiles = ["starter"]
-prompt_max_lines = {{ "AGENTS.md" = 80 }}
+{project_select}prompt_max_lines = {{ "AGENTS.md" = 80 }}
 ignores = [
     ".git/**",
     ".githooks/**",
@@ -372,10 +504,43 @@ max_assertion_net_drop = 0
 [rules]
 dirs = ["lint/rules"]
 test_dirs = ["lint/rule-tests"]
-use_builtin_packs = true
+use_builtin_packs = {use_builtin}
 disabled_rules = []
-{lang_hints}"#
+{lang_section}"#
     )
+}
+
+fn render_project_selection_lines(selection: &OnboardSelection) -> String {
+    let mut out = String::new();
+    if let Some(agents) = &selection.agents
+        && !agents.is_empty()
+    {
+        let items: Vec<String> = agents.iter().map(|a| format!("{:?}", a.as_str())).collect();
+        let _ = writeln!(out, "agents = [{}]", items.join(", "));
+    }
+    if let Some(skills) = &selection.skills {
+        let items: Vec<String> = skills.iter().map(|s| format!("{:?}", s.as_str())).collect();
+        let _ = writeln!(out, "skills = [{}]", items.join(", "));
+    }
+    out
+}
+
+fn render_language_section(
+    detected: &BTreeSet<String>,
+    selected_opt: Option<&BTreeSet<String>>,
+) -> String {
+    let Some(selected) = selected_opt else {
+        return render_language_hints(detected);
+    };
+    if selected.is_empty() {
+        return String::new();
+    }
+    let mut out = String::new();
+    for lang in BUILTIN_PACK_LANGS {
+        let enabled = selected.contains(*lang);
+        let _ = writeln!(out, "\n[languages.{lang}]\nenabled = {enabled}");
+    }
+    out
 }
 
 fn render_language_hints(detected: &BTreeSet<String>) -> String {

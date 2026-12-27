@@ -16,7 +16,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.1.0"
+version = "2.0.0"
 edition = "2024"
 rust-version = "1.90"
 license = "MIT"
@@ -32,16 +32,21 @@ expect_used = "deny"
 dbg_macro = "deny"
 todo = "deny"
 unimplemented = "deny"
+string_slice = "deny"
 pedantic = { level = "warn", priority = -1 }
 module_name_repetitions = "allow"
 missing_errors_doc = "allow"
 missing_panics_doc = "allow"
+
+[profile.dev.package.blake3]
+opt-level = 3
 
 [profile.release]
 strip = "symbols"
 lto = "thin"
 
 [workspace.dependencies]
+agent-client-protocol = { version = "5.10.0", features = ["process"] }
 ast-grep-config = "0.51.4"
 ast-grep-core = "0.51.4"
 ast-grep-language = { version = "0.51.4", default-features = false, features = [
@@ -58,13 +63,16 @@ ast-grep-language = { version = "0.51.4", default-features = false, features = [
 ] }
 blake3 = "1.8.9"
 clap = { version = "4.6", features = ["derive"] }
+futures = "0.3"
 globset = "0.4"
 ignore = "0.4"
+landlock = "0.4.8"
 petgraph = "0.8"
 proptest = "1.12"
 rayon = "1.12"
 redb = "5.0"
 regex = "1.11"
+rmcp = { version = "3.17.0", default-features = false, features = ["server", "transport-io"] }
 schemars = "1.2"
 serde = { version = "1.0", features = ["derive"] }
 serde-saphyr = { version = "3.0", default-features = false, features = ["serialize", "deserialize"] }
@@ -73,8 +81,10 @@ sha2 = "0.11.3"
 sqlparser = "0.64"
 tempfile = "3.27"
 thiserror = "2.0"
+tokio = { version = "1.55", features = ["rt", "io-std", "io-util"] }
 toml = "1.2"
 tree-sitter = "0.27.2"
 tree-sitter-sequel = "0.3.13"
+tree-sitter-tlaplus = "1.5.0"
 wasmi = "2.0.6"
 wat = "1.264.0"

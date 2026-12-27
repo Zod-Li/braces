@@ -107,7 +107,8 @@ pub fn record_human_accept(
     };
     let out_dir = resolve_path(repo_root, Path::new(&cfg.store_dir));
     fs::create_dir_all(&out_dir)?;
-    let out_file = out_dir.join(format!("accept_{}.json", &spec_sha256[..16]));
+    let sha_short = spec_sha256.get(..16).unwrap_or(&spec_sha256);
+    let out_file = out_dir.join(format!("accept_{sha_short}.json"));
     fs::write(&out_file, format!("{}\n", serde_json::to_string_pretty(&receipt)?))?;
     Ok((receipt, out_file))
 }
@@ -160,7 +161,7 @@ pub fn lock_stage2_contracts(
         contracts.insert(rel.replace('\\', "/"), digest);
     }
     let lock = ContractLockFile { contracts };
-    let abs_lock = resolve_path(repo_root, lock_out);
+    let abs_lock = resolve_git_aware_path(repo_root, lock_out);
     if let Some(parent) = abs_lock.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -172,7 +173,7 @@ pub fn lock_stage2_contracts(
 
 /// Verifies every Stage-2 locked contract file still matches its pinned `SHA-256`.
 pub fn verify_stage3_integrity(repo_root: &Path, lock_path: &Path) -> Result<ContractLockFile, AttestError> {
-    let abs_lock = resolve_path(repo_root, lock_path);
+    let abs_lock = resolve_git_aware_path(repo_root, lock_path);
     if !abs_lock.is_file() {
         return Err(AttestError::SpecNotFound(abs_lock.display().to_string()));
     }
@@ -225,6 +226,16 @@ fn resolve_path(repo_root: &Path, p: &Path) -> PathBuf {
     } else {
         repo_root.join(p)
     }
+}
+
+fn resolve_git_aware_path(repo_root: &Path, p: &Path) -> PathBuf {
+    if !p.is_absolute()
+        && let Ok(rest) = p.strip_prefix(".git")
+        && let Some(git_dir) = braces_ir::resolve_git_dir_for_repo(repo_root)
+    {
+        return git_dir.join(rest);
+    }
+    resolve_path(repo_root, p)
 }
 
 fn normalize_rel(repo_root: &Path, p: &Path) -> String {

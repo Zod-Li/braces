@@ -13,6 +13,7 @@ struct PackageModuleInfo {
     submodules: BTreeSet<String>,
     root_barrel_exports: BTreeSet<String>,
     public_seam_prefixes: BTreeSet<Vec<String>>,
+    pkg_dirs: BTreeSet<String>,
     has_explicit_seam: bool,
     has_root_barrel: bool,
     has_private_submodule: bool,
@@ -82,12 +83,7 @@ impl PackageModuleTree {
         }
         let dst = norm_pkg(&edge.target_package);
         if let Some(explicit) = self.explicit_pkg_public.get(&dst) {
-            let joined = eff_segs
-                .iter()
-                .map(|s| strip_code_ext(s))
-                .collect::<Vec<_>>()
-                .join("/");
-            return !explicit.is_match(&joined);
+            return !self.matches_explicit_public(&dst, explicit, eff_segs);
         }
         let seg0 = strip_code_ext(first);
         if seams.contains(seg0) {
@@ -112,7 +108,12 @@ impl PackageModuleTree {
         if clean.is_empty() || clean == "*" || seams.contains(clean) {
             return false;
         }
-        if let Some(info) = self.packages.get(&norm_pkg(dst_pkg)) {
+        let dst = norm_pkg(dst_pkg);
+        if let Some(explicit) = self.explicit_pkg_public.get(&dst) {
+            let segs = [clean.to_string()];
+            return !self.matches_explicit_public(&dst, explicit, &segs);
+        }
+        if let Some(info) = self.packages.get(&dst) {
             if info.root_barrel_exports.contains(clean) {
                 return false;
             }
@@ -120,6 +121,31 @@ impl PackageModuleTree {
                 && info.enforces_seam_boundary();
         }
         is_explicit_private_name(clean)
+    }
+
+    fn matches_explicit_public(
+        &self,
+        dst: &str,
+        explicit: &GlobSet,
+        eff_segs: &[String],
+    ) -> bool {
+        let raw_joined = eff_segs.join("/");
+        let stripped_joined = eff_segs
+            .iter()
+            .map(|s| strip_code_ext(s))
+            .collect::<Vec<_>>()
+            .join("/");
+        if explicit.is_match(&raw_joined) || explicit.is_match(&stripped_joined) {
+            return true;
+        }
+        let Some(info) = self.packages.get(dst) else {
+            return false;
+        };
+        info.pkg_dirs.iter().any(|dir| {
+            let pref_raw = format!("{dir}/{raw_joined}");
+            let pref_stripped = format!("{dir}/{stripped_joined}");
+            explicit.is_match(&pref_raw) || explicit.is_match(&pref_stripped)
+        })
     }
 
     pub(super) fn has_non_seam_submodule(&self, pkg: &str, seg: &str, seams: &BTreeSet<&str>) -> bool {
@@ -214,6 +240,7 @@ fn register_file_in_pkg(
     if rel_segs.is_empty() {
         return;
     }
+    record_pkg_dir_prefix(&f.file_path, &rel_segs, info);
     if ctx.public_root_globs.is_match(&f.file_path)
         && !has_explicit_private_segment(&rel_segs, ctx.seams)
     {
@@ -235,14 +262,27 @@ fn register_root_level_file(
     let stem = strip_code_ext(file_seg);
     if ROOT_BARREL_STEMS.contains(&stem) {
         info.has_root_barrel = true;
-        for sym in f.symbols.iter().filter(|s| s.is_public && s.name != "*") {
-            info.root_barrel_exports.insert(sym.name.clone());
+        for name in f.declared_types.iter().chain(&f.reexports) {
+            if name != "*" {
+                info.root_barrel_exports.insert(name.clone());
+            }
         }
         return;
     }
     let is_dir_scoped_lang = matches!(f.language.as_str(), "java" | "kotlin" | "go");
     if !is_dir_scoped_lang && stem != "main" && !stem.is_empty() {
         record_submod(stem, seams, info);
+    }
+}
+
+fn record_pkg_dir_prefix(file_path: &str, rel_segs: &[String], info: &mut PackageModuleInfo) {
+    let norm = file_path.replace('\\', "/");
+    let suffix = rel_segs.join("/");
+    if let Some(prefix) = norm.strip_suffix(&suffix) {
+        let trimmed = prefix.trim_end_matches('/').trim_start_matches("./");
+        if !trimmed.is_empty() {
+            info.pkg_dirs.insert(trimmed.to_string());
+        }
     }
 }
 
@@ -310,6 +350,13 @@ fn relative_segments_inside_pkg(
     for (idx, seg) in segs.iter().enumerate() {
         let norm_seg = seg.replace('_', "-");
         if norm_seg == norm_pkg_name || norm_seg == pkg_tail {
+            if start > 0
+                && segs[start..idx]
+                    .iter()
+                    .any(|s| is_explicit_private_name(strip_code_ext(s)))
+            {
+                break;
+            }
             start = idx + 1;
         }
     }

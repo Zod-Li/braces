@@ -219,7 +219,8 @@ fn scan_ident_token(body: &str, bytes: &[u8], i: usize, out: &mut Vec<CfgTok>) -
     while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
         end += 1;
     }
-    out.push(CfgTok::Ident(body[i..end].to_string()));
+    let ident = body.get(i..end)?;
+    out.push(CfgTok::Ident(ident.to_string()));
     Some(end)
 }
 
@@ -237,27 +238,12 @@ fn skip_ws_and_comments(bytes: &[u8], mut i: usize) -> Option<usize> {
     }
 }
 
-fn skip_line_comment(bytes: &[u8], mut i: usize) -> usize {
-    while i < bytes.len() && bytes[i] != b'\n' {
-        i += 1;
-    }
-    i
+fn skip_line_comment(bytes: &[u8], i: usize) -> usize {
+    crate::ast_utils::skip_line_comment_bytes(bytes, i)
 }
 
-fn skip_block_comment(bytes: &[u8], mut i: usize) -> Option<usize> {
-    let mut depth = 1usize;
-    while i + 1 < bytes.len() && depth > 0 {
-        if bytes[i] == b'/' && bytes[i + 1] == b'*' {
-            depth += 1;
-            i += 2;
-        } else if bytes[i] == b'*' && bytes[i + 1] == b'/' {
-            depth -= 1;
-            i += 2;
-        } else {
-            i += 1;
-        }
-    }
-    (depth == 0).then_some(i)
+fn skip_block_comment(bytes: &[u8], i: usize) -> Option<usize> {
+    crate::ast_utils::skip_block_comment_bytes(bytes, i, true)
 }
 
 fn scan_quoted_string(bytes: &[u8], start: usize) -> Option<usize> {

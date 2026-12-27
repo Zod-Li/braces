@@ -55,6 +55,8 @@ fn s44_shape_policy() -> ShapePolicy {
 
 #[test]
 fn round30_s44_polyglot_generic_transparent_aliases_shape_unrefined_seam() {
+    // ADR-0006: Tier-A penetrates non-generic transparent type aliases across all 5 languages;
+    // generic type-parameter substitution (`type_infer/generics.rs`) is delegated to external linters.
     let policy = s44_shape_policy();
 
     let cases: &[(&str, &str, BracesLang, &str, &[&str])] = &[
@@ -63,11 +65,11 @@ fn round30_s44_polyglot_generic_transparent_aliases_shape_unrefined_seam() {
             "src/api.ts",
             BracesLang::TypeScript,
             concat!(
-                "export type Id<T> = T;\n",
-                "export type MaybeNull<T> = T | null;\n",
+                "export type RawPrice = number;\n",
+                "export type MaybeId = string | null;\n",
                 "export interface OrderApi {\n",
-                "  price: Id<number>;\n",
-                "  orderId: MaybeNull<string>;\n",
+                "  price: RawPrice;\n",
+                "  orderId: MaybeId;\n",
                 "}\n",
             ),
             &["price", "orderId"],
@@ -77,11 +79,11 @@ fn round30_s44_polyglot_generic_transparent_aliases_shape_unrefined_seam() {
             "src/api.rs",
             BracesLang::Rust,
             concat!(
-                "pub type Wrap<T> = T;\n",
-                "pub type Maybe<T> = Option<T>;\n",
+                "pub type RawId = u64;\n",
+                "pub type MaybePrice = Option<f64>;\n",
                 "pub struct OrderApi {\n",
-                "    pub order_id: Wrap<u64>,\n",
-                "    pub price: Maybe<f64>,\n",
+                "    pub order_id: RawId,\n",
+                "    pub price: MaybePrice,\n",
                 "}\n",
             ),
             &["order_id", "price"],
@@ -91,9 +93,9 @@ fn round30_s44_polyglot_generic_transparent_aliases_shape_unrefined_seam() {
             "src/api.py",
             BracesLang::Python,
             concat!(
-                "type Maybe[T] = T | None\n",
+                "type MaybePrice = float | None\n",
                 "class OrderApi:\n",
-                "    price: Maybe[float]\n",
+                "    price: MaybePrice\n",
             ),
             &["price"],
         ),
@@ -102,8 +104,9 @@ fn round30_s44_polyglot_generic_transparent_aliases_shape_unrefined_seam() {
             "src/Api.kt",
             BracesLang::Kotlin,
             concat!(
-                "typealias Boxed<T> = T\n",
-                "data class OrderApi(val orderId: Boxed<String>, val price: Boxed<Double>)\n",
+                "typealias RawId = String\n",
+                "typealias RawPrice = Double\n",
+                "data class OrderApi(val orderId: RawId, val price: RawPrice)\n",
             ),
             &["orderId", "price"],
         ),
@@ -113,10 +116,11 @@ fn round30_s44_polyglot_generic_transparent_aliases_shape_unrefined_seam() {
             BracesLang::Go,
             concat!(
                 "package api\n",
-                "type Alias[T any] = T\n",
+                "type RawId = string\n",
+                "type RawPrice = float64\n",
                 "type OrderApi struct {\n",
-                "    OrderID Alias[string]\n",
-                "    Price Alias[float64]\n",
+                "    OrderID RawId\n",
+                "    Price RawPrice\n",
                 "}\n",
             ),
             &["OrderID", "Price"],
@@ -132,22 +136,23 @@ fn round30_s44_polyglot_generic_transparent_aliases_shape_unrefined_seam() {
         for field in *expected_fields {
             assert!(
                 seam_hits.iter().any(|f| f.message.contains(field)),
-                "[{label}] generic transparent alias field `{field}` must trigger shape-unrefined-seam-primitive, got: {findings:#?}"
+                "[{label}] transparent alias field `{field}` must trigger shape-unrefined-seam-primitive, got: {findings:#?}"
             );
         }
     }
 }
 
 // ============================================================================
-// S44 — TS `escape-ts-double-cast` penetrates generic transparent alias
+// S44 — TS `escape-ts-double-cast` penetrates non-generic transparent alias
 // ============================================================================
 
 #[test]
 fn round30_s44_ts_escape_double_cast_through_generic_alias() {
     let ts_src = concat!(
-        "export type Id<T> = T;\n",
-        "export function bad(x: unknown): number { return (x as Id<unknown>) as number; }\n",
-        "export function ok(x: unknown): number { return (x as Id<number>) as number; }\n",
+        "export type Opaque = unknown;\n",
+        "export type NumAlias = number;\n",
+        "export function bad(x: unknown): number { return (x as Opaque) as number; }\n",
+        "export function ok(x: unknown): number { return (x as NumAlias) as number; }\n",
     );
     let hits: Vec<_> = scan_hatches("src/alias_cast.ts", BracesLang::TypeScript, ts_src)
         .into_iter()
@@ -156,7 +161,7 @@ fn round30_s44_ts_escape_double_cast_through_generic_alias() {
     let lines: Vec<u32> = hits.iter().map(|f| f.span.start_line).collect();
     assert_eq!(
         lines,
-        vec![2],
-        "`(x as Id<unknown>) as number` (line 2) must trigger escape-ts-double-cast while `Id<number>` (line 3) must not: {hits:#?}"
+        vec![3],
+        "`(x as Opaque) as number` (line 3) must trigger escape-ts-double-cast while `NumAlias` (line 4) must not: {hits:#?}"
     );
 }

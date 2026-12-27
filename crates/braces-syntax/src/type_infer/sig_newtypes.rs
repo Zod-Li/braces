@@ -12,7 +12,7 @@ use crate::kotlin_ast::{KotlinBindingKind, inspect_kotlin_member, is_kotlin_stor
 use super::sig_ctors::annotate_unvalidated_constructors;
 use super::sig_newtypes_ext::{
     collect_java_newtype_ext, collect_python_newtype_ext, collect_ts_newtype_ext,
-    kotlin_value_class_facts,
+    extract_decl_type_params_with_defaults, kotlin_value_class_facts,
 };
 
 /// Single-source polyglot extractor returning `(newtypes, transparent_type_aliases)` for one AST.
@@ -120,72 +120,6 @@ pub(crate) fn extract_type_decl_name(node: &Node<'_, StrDoc<BracesLang>>) -> Opt
                 .find(|c| matches!(c.kind().as_ref(), "type_identifier" | "simple_identifier"))
         })
         .map(|n| n.text().trim().to_string())
-        .filter(|s| !s.is_empty())
-}
-
-pub(super) fn extract_decl_type_params_with_defaults(
-    node: &Node<'_, StrDoc<BracesLang>>,
-    lang: BracesLang,
-) -> Vec<(String, Option<String>)> {
-    let Some(params_node) = node
-        .field("type_parameters")
-        .or_else(|| node.children().find(|c| c.kind() == "type_parameters"))
-    else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for child in params_node.children().filter(is_non_comment_named) {
-        collect_type_param_entries(&child, lang, &mut out);
-    }
-    out
-}
-
-fn collect_type_param_entries(
-    child: &Node<'_, StrDoc<BracesLang>>,
-    lang: BracesLang,
-    out: &mut Vec<(String, Option<String>)>,
-) {
-    let kind = child.kind();
-    if kind == "lifetime_parameter" || kind == "const_parameter" {
-        return;
-    }
-    if lang == BracesLang::Go && kind == "type_parameter_declaration" {
-        for id in child.children().filter(|c| c.kind() == "identifier") {
-            let name = id.text().trim().to_string();
-            if !name.is_empty() {
-                out.push((name, None));
-            }
-        }
-        return;
-    }
-    if let Some(name) = extract_single_type_param_name(child) {
-        let default_ty = extract_type_param_default(child);
-        out.push((name, default_ty));
-    }
-}
-
-fn extract_single_type_param_name(child: &Node<'_, StrDoc<BracesLang>>) -> Option<String> {
-    let kind = child.kind();
-    if matches!(kind.as_ref(), "type_identifier" | "simple_identifier") {
-        return Some(child.text().trim().to_string()).filter(|s| !s.is_empty());
-    }
-    child
-        .field("name")
-        .or_else(|| {
-            child
-                .children()
-                .find(|c| matches!(c.kind().as_ref(), "type_identifier" | "simple_identifier"))
-        })
-        .map(|n| n.text().trim().to_string())
-        .filter(|s| !s.is_empty())
-}
-
-fn extract_type_param_default(child: &Node<'_, StrDoc<BracesLang>>) -> Option<String> {
-    child
-        .field("value")
-        .or_else(|| child.field("default_type"))
-        .or_else(|| child.children().find(|c| c.kind() == "default_type"))
-        .map(|d| d.text().trim().trim_start_matches('=').trim().to_string())
         .filter(|s| !s.is_empty())
 }
 

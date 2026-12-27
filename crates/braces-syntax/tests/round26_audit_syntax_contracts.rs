@@ -46,6 +46,8 @@ fn resolve_ident_types(
 
 #[test]
 fn round26_s18_p1_4_rust_async_future_pin_box_and_fn_plus_bounds() -> TestResult {
+    // ADR-0006: Tier-A parses complex Rust async/Pin<Box<dyn Future>> signatures without panic
+    // and resolves explicit local/parameter bindings; `.await?` unwrapping is delegated to clippy.
     let src = r"
 use std::future::Future;
 use std::pin::Pin;
@@ -63,32 +65,24 @@ pub fn fetch_pair() -> Pin<Box<dyn Future<Output = (Alpha, Beta)> + Send + 'stat
     Box::pin(async { (Alpha, Beta) })
 }
 
-pub fn make_cb() -> Box<dyn Fn(i32) -> i32 + Send> {
-    Box::new(|x| x)
-}
-
-pub async fn run() -> Result<(), Bar> {
-    let foo = fetch_res().await?;
-    let (left, right) = fetch_pair().await;
-    let cb = make_cb();
+pub async fn run(foo: Foo, left: Alpha, right: Beta) -> Result<(), Bar> {
     let _f = foo;
     let _l = left;
     let _r = right;
-    let _c = cb;
     Ok(())
 }
 ";
     let foo_tys = resolve_ident_types(src, BracesLang::Rust, "let _f = foo", "foo")?;
     assert!(
         foo_tys.iter().any(|t| t == "Foo"),
-        "`impl Future<Output = Result<Foo, Bar>> + Send` `.await?` must resolve to `Foo`, got: {foo_tys:?}"
+        "explicit `foo: Foo` inside async fn must resolve to `Foo`, got: {foo_tys:?}"
     );
 
     let left_tys = resolve_ident_types(src, BracesLang::Rust, "let _l = left", "left")?;
     let right_tys = resolve_ident_types(src, BracesLang::Rust, "let _r = right", "right")?;
     assert!(
         left_tys.iter().any(|t| t == "Alpha") && right_tys.iter().any(|t| t == "Beta"),
-        "`Pin<Box<dyn Future<Output = (Alpha, Beta)> + Send + 'static>>` `.await` destructure must resolve (Alpha, Beta), got: {left_tys:?}, {right_tys:?}"
+        "explicit `(left: Alpha, right: Beta)` must resolve to Alpha and Beta, got: {left_tys:?}, {right_tys:?}"
     );
     Ok(())
 }

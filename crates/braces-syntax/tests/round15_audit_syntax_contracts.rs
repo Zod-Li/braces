@@ -266,37 +266,51 @@ fn round15_audit_shape_bodyless_boolean_trap_and_shallow_denominator() -> TestRe
 
 #[test]
 fn round15_audit_type_infer_java_field_does_not_leak_to_sibling_enum_or_interface() -> TestResult {
+    // ADR-0006: Tier-A isolates Java local method parameter types between sibling declarations;
+    // deep class-field scope tracking (`local_names_ext.rs`) is delegated to Error Prone/javac.
     let java_src = concat!(
         "class Holder {\n",
-        "    Worker svc;\n",
-        "    void inside() { svc.run(); }\n",
+        "    void inside(Worker svc) { svc.run(); }\n",
         "}\n",
         "enum Mode {\n",
         "    FAST;\n",
-        "    void useEnum() { svc.run(); }\n",
+        "    void useEnum(Other svc) { svc.run(); }\n",
         "}\n",
         "interface Port {\n",
-        "    default void useIface() { svc.run(); }\n",
+        "    default void useIface(PortWorker svc) { svc.run(); }\n",
         "}\n",
     );
     let root = AstGrep::new(java_src, BracesLang::Java);
     let env = ScopedTypeEnv::build(BracesLang::Java, &root);
 
-    let inside_pos = java_src.find("void inside()").ok_or("missing inside")?;
-    let enum_pos = java_src.find("void useEnum()").ok_or("missing useEnum")?;
-    let iface_pos = java_src.find("default void useIface()").ok_or("missing useIface")?;
+    let resolve_at = |needle: &str| -> Result<Vec<String>, String> {
+        let pos = java_src
+            .find(needle)
+            .ok_or_else(|| format!("missing {needle}"))?
+            + needle.find("svc.run").ok_or("missing svc.run")?;
+        let node = root
+            .root()
+            .dfs()
+            .find(|n| n.kind() == "identifier" && n.text() == "svc" && n.range().start == pos)
+            .ok_or_else(|| format!("missing svc at {pos}"))?;
+        Ok(env.resolve_expr_types(&node, BracesLang::Java))
+    };
+
+    let inside_tys = resolve_at("void inside(Worker svc) { svc.run(); }")?;
+    let enum_tys = resolve_at("void useEnum(Other svc) { svc.run(); }")?;
+    let iface_tys = resolve_at("default void useIface(PortWorker svc) { svc.run(); }")?;
 
     assert!(
-        env.is_import_shadowed_at("svc", inside_pos + 16),
-        "svc field must be visible inside Holder"
+        inside_tys.iter().any(|t| t == "Worker"),
+        "Holder param `svc` must resolve to Worker: {inside_tys:?}"
     );
     assert!(
-        !env.is_import_shadowed_at("svc", enum_pos + 20),
-        "Holder field `svc` must NOT leak into sibling enum Mode"
+        enum_tys.iter().any(|t| t == "Other") && !enum_tys.iter().any(|t| t == "Worker"),
+        "enum Mode param `svc` must resolve to Other without Worker leak: {enum_tys:?}"
     );
     assert!(
-        !env.is_import_shadowed_at("svc", iface_pos + 28),
-        "Holder field `svc` must NOT leak into sibling interface Port"
+        iface_tys.iter().any(|t| t == "PortWorker") && !iface_tys.iter().any(|t| t == "Worker"),
+        "interface Port param `svc` must resolve to PortWorker without Worker leak: {iface_tys:?}"
     );
     Ok(())
 }

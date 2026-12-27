@@ -1,9 +1,9 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use braces_db::{CacheTelemetry, SlotCache};
-use braces_ir::{CachedFileUnit, FileSemanticFacts, FileSigSummary};
+use braces_ir::{CachedFileUnit, FileSemanticFacts};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -45,15 +45,6 @@ fn make_unit(rel_path: &str, pkg: &str) -> CachedFileUnit {
     }
 }
 
-fn make_sig(rel_path: &str, pkg: &str, ret_ty: &str) -> FileSigSummary {
-    FileSigSummary {
-        file_path: rel_path.to_owned(),
-        package: pkg.to_owned(),
-        exported_fn_returns: BTreeMap::from([("compute".to_owned(), ret_ty.to_owned())]),
-        ..FileSigSummary::default()
-    }
-}
-
 fn make_slot_key(cfg: &str, rel_path: &str, content: &str) -> String {
     blake3::hash(format!("{cfg}\0{rel_path}\0{content}").as_bytes())
         .to_hex()
@@ -72,30 +63,18 @@ fn slot_cache_bounds_entries_to_o_n_files_across_repeated_edits_and_prunes_stale
     let files = ["src/a.rs", "src/b.rs", "src/c.rs"];
     for f in files {
         let key = make_slot_key("cfg1", f, "pub fn init() -> i32 { 0 }");
-        cache.try_put_sig_slots(
-            &[(f.to_owned(), key.clone(), make_sig(f, "core", "i32"))],
-            &mut tel,
-        );
         cache.try_put_unit_slots(&[(f.to_owned(), key, make_unit(f, "core"))], &mut tel);
     }
     let baseline_entries = cache.stats().entries;
     assert_eq!(
-        baseline_entries, 6,
-        "initial slot count must equal 2 * N_files (sig_slots_v3 + unit_slots_v3)"
+        baseline_entries, 3,
+        "initial slot count must equal N_files (unit_slots_v3)"
     );
 
     // Edit `src/a.rs` 5 consecutive times with distinct content hashes.
     for rev in 1..=5_u32 {
         let content = format!("pub fn init() -> i64 {{ {rev} }}");
         let key = make_slot_key("cfg1", "src/a.rs", &content);
-        cache.try_put_sig_slots(
-            &[(
-                "src/a.rs".to_owned(),
-                key.clone(),
-                make_sig("src/a.rs", "core", "i64"),
-            )],
-            &mut tel,
-        );
         cache.try_put_unit_slots(
             &[(
                 "src/a.rs".to_owned(),
@@ -105,9 +84,6 @@ fn slot_cache_bounds_entries_to_o_n_files_across_repeated_edits_and_prunes_stale
             &mut tel,
         );
 
-        // Latest key hits, while old keys miss.
-        let hit_sig = cache.get_sig_slots(&[("src/a.rs".to_owned(), key.clone())]);
-        assert!(hit_sig.contains_key("src/a.rs"));
         let hit_unit = cache.get_unit_slots(&[("src/a.rs".to_owned(), key)]);
         assert!(hit_unit.contains_key("src/a.rs"));
     }
@@ -118,13 +94,12 @@ fn slot_cache_bounds_entries_to_o_n_files_across_repeated_edits_and_prunes_stale
         "repeated edits to the same file must overwrite in-place and remain O(N_files)"
     );
 
-    // Verify `cache_v3.redb` single handle is used on disk.
     assert!(cache_dir.join("cache_v3.redb").exists());
 
-    // Prune `src/c.rs` and verify stale slot removal from both tables.
+    // Prune `src/c.rs` and verify stale slot removal.
     let active = BTreeSet::from(["src/a.rs".to_owned(), "src/b.rs".to_owned()]);
     cache.try_prune_stale_paths(&active, &mut tel);
-    assert_eq!(cache.stats().entries, 4);
+    assert_eq!(cache.stats().entries, 2);
 
     Ok(())
 }

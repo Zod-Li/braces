@@ -73,15 +73,23 @@ fn mcp_braces_formal_test_succeeds_for_normal_role_and_is_denied_for_blind_tdd()
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
-    let blind_req = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"braces_formal_test","arguments":{"spec":"Counter"}}}"#;
+    let blind_req = concat!(
+        r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"braces-test","version":"1.0.0"}}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"braces_formal_test","arguments":{"spec":"Counter"}}}"#,
+        "\n",
+    );
     if let Some(mut stdin) = blind_child.stdin.take() {
         stdin.write_all(blind_req.as_bytes())?;
-        stdin.write_all(b"\n")?;
     }
     let blind_out = blind_child.wait_with_output()?;
     assert!(blind_out.status.success());
     let blind_stdout = String::from_utf8(blind_out.stdout)?;
-    let blind_resp: serde_json::Value = serde_json::from_str(blind_stdout.trim())?;
+    let blind_lines: Vec<&str> = blind_stdout.lines().collect();
+    assert_eq!(blind_lines.len(), 2, "got: {blind_stdout}");
+    let blind_resp: serde_json::Value = serde_json::from_str(blind_lines[1])?;
     let denied = blind_resp.get("error").is_some()
         || blind_resp
             .pointer("/result/isError")
@@ -106,6 +114,10 @@ fn mcp_braces_formal_test_succeeds_for_normal_role_and_is_denied_for_blind_tdd()
         .stderr(Stdio::piped())
         .spawn()?;
     let normal_reqs = concat!(
+        r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"braces-test","version":"1.0.0"}}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        "\n",
         r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
         "\n",
         r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"braces_formal_test","arguments":{"spec":"Counter","no_cache":true}}}"#,
@@ -118,12 +130,12 @@ fn mcp_braces_formal_test_succeeds_for_normal_role_and_is_denied_for_blind_tdd()
     assert!(normal_out.status.success());
     let normal_stdout = String::from_utf8(normal_out.stdout)?;
     let lines: Vec<&str> = normal_stdout.lines().collect();
-    assert_eq!(lines.len(), 2, "got: {normal_stdout}");
-    assert!(lines[0].contains("braces_formal_test"));
+    assert_eq!(lines.len(), 3, "got: {normal_stdout}");
+    assert!(lines[1].contains("braces_formal_test"));
     assert!(
-        lines[1].contains("Counter") && lines[1].contains("passed"),
+        lines[2].contains("Counter") && lines[2].contains("passed"),
         "expected formal test verdict in MCP response: {}",
-        lines[1]
+        lines[2]
     );
     Ok(())
 }

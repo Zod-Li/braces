@@ -28,13 +28,20 @@ fn find_fn_body<'a>(
     None
 }
 
+fn is_skipped_nested_function(node: &Node<'_, StrDoc<BracesLang>>, lang: BracesLang) -> bool {
+    if !is_measured_function_node(node, lang) {
+        return false;
+    }
+    !matches!(node.kind().as_ref(), "arrow_function" | "function_expression")
+}
+
 fn count_cyclomatic_recursive(
     node: &Node<'_, StrDoc<BracesLang>>,
     lang: BracesLang,
     edges: &mut u32,
 ) {
     for child in node.children() {
-        if is_measured_function_node(&child, lang) {
+        if is_skipped_nested_function(&child, lang) {
             continue;
         }
         if is_branch_node(&child) {
@@ -108,7 +115,7 @@ fn score_cognitive_children(
 ) -> u32 {
     let mut total = 0u32;
     for child in node.children() {
-        if is_measured_function_node(&child, lang) {
+        if is_skipped_nested_function(&child, lang) {
             continue;
         }
         total = total.saturating_add(score_cognitive_node(&child, lang, depth, prev_logic));

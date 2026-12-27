@@ -15,28 +15,13 @@ pub(super) fn check_ts_escape(node: &Node<'_, StrDoc<BracesLang>>, ctx: &mut Esc
         && node.text().trim() == "any"
         && !is_inner_any_of_double_cast(node, ctx.type_env)
     {
-        Some(EscapeSpec {
-            rule_id: "escape-ts-any-type",
-            kind: EscapeHatchKind::DynamicAny,
-            message: "Disallow `any` type annotation bypassing TypeScript type constraints",
-            reason: None,
-        })
+        Some(EscapeSpec::new("escape-ts-any-type", EscapeHatchKind::DynamicAny, "Disallow `any` type annotation bypassing TypeScript type constraints"))
     } else if matches!(kind.as_ref(), "as_expression" | "type_assertion")
         && is_ts_double_cast_escape(node, ctx.type_env)
     {
-        Some(EscapeSpec {
-            rule_id: "escape-ts-double-cast",
-            kind: EscapeHatchKind::DynamicAny,
-            message: "Disallow double-cast (`as unknown/never/any as T` or `<T><unknown>x`) bypassing TypeScript type safety",
-            reason: None,
-        })
+        Some(EscapeSpec::new("escape-ts-double-cast", EscapeHatchKind::DynamicAny, "Disallow double-cast (`as unknown/never/any as T` or `<T><unknown>x`) bypassing TypeScript type safety"))
     } else if kind == "catch_clause" && is_empty_brace_block_child(node) {
-        Some(EscapeSpec {
-            rule_id: "escape-ts-empty-catch",
-            kind: EscapeHatchKind::SilentExceptionSwallow,
-            message: "Disallow empty `catch` blocks silently swallowing exceptions",
-            reason: None,
-        })
+        Some(EscapeSpec::new("escape-ts-empty-catch", EscapeHatchKind::SilentExceptionSwallow, "Disallow empty `catch` blocks silently swallowing exceptions"))
     } else {
         None
     };
@@ -403,7 +388,9 @@ fn strip_js_comments(raw: &str) -> String {
             continue;
         }
         if let Some((next_i, sep)) = match_js_comment(bytes, i) {
-            out.push_str(&raw[chunk_start..i]);
+            if let Some(seg) = raw.get(chunk_start..i) {
+                out.push_str(seg);
+            }
             out.push(sep);
             i = next_i;
             chunk_start = i;
@@ -411,7 +398,9 @@ fn strip_js_comments(raw: &str) -> String {
         }
         i += 1;
     }
-    out.push_str(&raw[chunk_start..]);
+    if let Some(tail) = raw.get(chunk_start..) {
+        out.push_str(tail);
+    }
     out
 }
 

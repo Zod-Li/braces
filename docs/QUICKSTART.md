@@ -6,7 +6,27 @@
 
 ## 1. 安装 `braces`
 
-前置条件：Rust 工具链（`rustc >= 1.90`，[Cargo.toml](../Cargo.toml)）。
+### 方式一：零前置交互式安装（`pnpm dlx` / `npx`，推荐）
+
+无需安装 Rust 工具链，自动下载经 `SHA-256` 校验的预编译原生二进制，并弹出交互式搜索多选 TUI（支持关键词搜索过滤、`Space` 勾选、`Ctrl+A` 全选），一步勾选 **AI Agents / Skills / 语言规则包** 并完成 `braces onboard`：
+
+```bash
+# pnpm
+pnpm dlx braces-cli
+
+# npm / npx
+npx braces-cli
+
+# 非交互模式（CI / 自动化脚本）
+pnpm dlx braces-cli --yes --agents claude-code,antigravity,cursor --skills blind-tdd,code-review --languages rust,typescript
+
+# 仅预览将生成的文件，不落盘
+pnpm dlx braces-cli --yes --dry-run
+```
+
+> 也可以用 `pnpm dlx braces-cli gate` / `pnpm dlx braces-cli list-rules` 直接透传任意原生 `braces` 子命令；本地开发时可通过 `BRACES_BIN=./target/release/braces` 指定本地二进制。
+
+### 方式二：从源码编译安装（`cargo`，`rustc >= 1.90`）
 
 ```bash
 # 方式 A：从当前本地源码安装到 ~/.cargo/bin/braces（推荐本地开发试用）

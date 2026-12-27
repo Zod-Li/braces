@@ -52,3 +52,33 @@ fn collect_python_dotted_expr<D: Doc>(node: &Node<'_, D>) -> Option<String> {
         _ => None,
     }
 }
+
+pub(crate) fn skip_line_comment_bytes(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() && bytes[i] != b'\n' {
+        i += 1;
+    }
+    i
+}
+
+pub(crate) fn skip_block_comment_bytes(
+    bytes: &[u8],
+    mut i: usize,
+    nested: bool,
+) -> Option<usize> {
+    let mut depth = 1usize;
+    while i + 1 < bytes.len() {
+        if nested && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            depth += 1;
+            i += 2;
+        } else if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+            depth -= 1;
+            i += 2;
+            if depth == 0 {
+                return Some(i);
+            }
+        } else {
+            i += 1;
+        }
+    }
+    None
+}

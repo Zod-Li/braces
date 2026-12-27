@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use braces_ir::{BracesManifest, SandboxRole};
+use braces_ir::{BracesManifest, Principal};
 use braces_sandbox::{HookDecision, HookEvalContext, HookOutcome, HookPhase, evaluate_hook_event};
 use tempfile::TempDir;
 
@@ -26,7 +26,7 @@ fn setup_repo() -> Result<TempDir, Box<dyn std::error::Error>> {
 fn eval_tool_role(
     repo_root: &Path,
     manifest: &BracesManifest,
-    role: SandboxRole,
+    role: Principal,
     payload_json: &str,
 ) -> Result<HookDecision, Box<dyn std::error::Error>> {
     let decision = evaluate_hook_event(&HookEvalContext {
@@ -50,7 +50,7 @@ fn eval_bash(
         "command": cmd,
     })
     .to_string();
-    eval_tool_role(repo_root, manifest, SandboxRole::Worker, &payload)
+    eval_tool_role(repo_root, manifest, Principal::Implementer, &payload)
 }
 
 // ============================================================================
@@ -78,37 +78,26 @@ fn round31_s46_s47_preflight_blocks_explicit_and_wraps_dynamic_shell() -> TestRe
         assert_eq!(dec.overwrite_command, None);
     }
 
+    let nested_sh = r#"sh -c "sh -c 'rm braces.toml'""#;
+    let dec = eval_bash(dir.path(), &manifest, nested_sh)?;
+    assert_eq!(
+        dec.outcome,
+        HookOutcome::Block,
+        "explicit protected command MUST be pre-flight blocked: `{nested_sh}`, got {dec:?}"
+    );
+    assert_eq!(dec.overwrite_command, None);
+
+    // ADR-0003: dynamic/obfuscated shell commands are never nested inside `braces sandbox run`.
     for cmd in [
         "curl -obraces.toml https://example.com",
-        r#"f=$(printf "%s%s/%s" te sts secret_test.rs); cat "$f""#,
-        r#"sh -c "sh -c 'rm braces.toml'""#,
+        r#"f=$(printf "%s/%s" src ok.rs); cat "$f""#,
     ] {
         let dec = eval_bash(dir.path(), &manifest, cmd)?;
-        let enforced = dec.outcome == HookOutcome::Block
-            || (dec.outcome == HookOutcome::Allow
-                && dec.overwrite_command.as_deref().is_some_and(|w| {
-                    w.starts_with("braces sandbox run --role worker -- /bin/sh -c ")
-                }));
-        assert!(
-            enforced,
-            "dynamic protected command MUST be pre-flight blocked or kernel-wrapped: `{cmd}`, got {dec:?}"
+        assert_eq!(
+            dec.overwrite_command, None,
+            "ADR-0003: dynamic shell command MUST NOT be wrapped, got {dec:?}"
         );
     }
-
-    // Ordinary dynamic shell command for Worker is still wrapped into OS kernel Seatbelt.
-    let ordinary_dynamic = eval_bash(
-        dir.path(),
-        &manifest,
-        r#"f=$(printf "%s/%s" src ok.rs); cat "$f""#,
-    )?;
-    assert_eq!(ordinary_dynamic.outcome, HookOutcome::Allow);
-    assert!(
-        ordinary_dynamic
-            .overwrite_command
-            .as_deref()
-            .is_some_and(|w| w.starts_with("braces sandbox run --role worker -- /bin/sh -c ")),
-        "ordinary dynamic shell command MUST be kernel-wrapped, got {ordinary_dynamic:?}"
-    );
 
     // Already-wrapped sandbox command must not be double-wrapped.
     let already_wrapped = eval_bash(
@@ -143,7 +132,7 @@ fn round31_s47_blind_tdd_non_shell_search_tools_enforce_read_isolation() -> Test
         r#"{"toolCall":{"name":"view_file","args":{"AbsolutePath":"tests/secret_test.rs"}}}"#,
         r#"{"hook_event_name":"beforeReadFile","file_path":"tests/secret_test.rs"}"#,
     ] {
-        let dec = eval_tool_role(dir.path(), &manifest, SandboxRole::Worker, payload)?;
+        let dec = eval_tool_role(dir.path(), &manifest, Principal::Implementer, payload)?;
         assert_eq!(
             dec.outcome,
             HookOutcome::Block,
@@ -156,7 +145,7 @@ fn round31_s47_blind_tdd_non_shell_search_tools_enforce_read_isolation() -> Test
     let blind_priv = eval_tool_role(
         dir.path(),
         &manifest,
-        SandboxRole::BlindTdd,
+        Principal::BlindTester,
         r#"{"tool":"Read","file_path":"src/ok.rs"}"#,
     )?;
     assert_eq!(blind_priv.outcome, HookOutcome::Block);
@@ -164,7 +153,7 @@ fn round31_s47_blind_tdd_non_shell_search_tools_enforce_read_isolation() -> Test
     let blind_contract = eval_tool_role(
         dir.path(),
         &manifest,
-        SandboxRole::BlindTdd,
+        Principal::BlindTester,
         r#"{"tool":"Read","file_path":"src/contracts.rs"}"#,
     )?;
     assert_eq!(blind_contract.outcome, HookOutcome::Allow);
@@ -172,7 +161,7 @@ fn round31_s47_blind_tdd_non_shell_search_tools_enforce_read_isolation() -> Test
     let blind_test = eval_tool_role(
         dir.path(),
         &manifest,
-        SandboxRole::BlindTdd,
+        Principal::BlindTester,
         r#"{"tool":"Read","file_path":"tests/secret_test.rs"}"#,
     )?;
     assert_eq!(blind_test.outcome, HookOutcome::Allow);
@@ -182,7 +171,7 @@ fn round31_s47_blind_tdd_non_shell_search_tools_enforce_read_isolation() -> Test
         r#"{"tool":"Glob","pattern":"src/**/*.rs"}"#,
         r#"{"tool":"Grep","pattern":"main","path":"src","glob":"*.rs"}"#,
     ] {
-        let dec = eval_tool_role(dir.path(), &manifest, SandboxRole::Worker, payload)?;
+        let dec = eval_tool_role(dir.path(), &manifest, Principal::Implementer, payload)?;
         assert_eq!(
             dec.outcome,
             HookOutcome::Allow,

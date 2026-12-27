@@ -7,7 +7,7 @@ use braces_ir::{
 };
 use braces_syntax::entropy::analyze_file_entropy;
 use braces_syntax::{
-    BracesLang, ParsedSourceUnit, ScopedTypeEnv, WorkspaceTypeIndex,
+    BracesLang, ParsedSourceUnit, ScopedTypeEnv,
     load_rule_suite, scan_codebase_shape_with_env, scan_parsed_unit,
 };
 
@@ -393,109 +393,6 @@ export class MoneyValue {
     );
 }
 
-#[test]
-fn m3_scoped_type_env_infers_binary_ops_destruct_iter_sum_endomorphic_and_isolates_nested_classes()
--> TestResult {
-    let tmp = TempDir::new("m3-infer")?;
-    tmp.write(
-        "rules/float_eq.yml",
-        r#"id: rs-float-eq
-language: rust
-severity: error
-message: "Disallow direct float equality"
-rule:
-  pattern: $A == $B
-semantic:
-  A:
-    type_matches: [f32, f64]
-"#,
-    )?;
-
-    let mut manifest = BracesManifest::default();
-    manifest.rules.dirs = vec!["rules".to_owned()];
-    let suite = load_rule_suite(&tmp.path, &manifest)?;
-
-    let rust_src = r"
-fn pair() -> (f64, f64) { (1.0, 2.0) }
-fn opt_pair() -> Option<(f64, f64)> { Some((1.0, 2.0)) }
-fn opt_f64() -> Option<f64> { Some(1.0) }
-
-pub fn check_all(x: f64, y: f64, vals: Vec<f64>) -> bool {
-    let zero = 0.0_f64;
-    let diff = x - y;
-    let c1 = diff == zero;
-
-    let (a, _b) = pair();
-    let c2 = a == 0.0;
-
-    let mut c3 = false;
-    if let Some((p, q)) = opt_pair() {
-        c3 = p == q;
-    }
-
-    let mut c3b = false;
-    if let (Some(u), Some(v)) = (opt_f64(), opt_f64()) {
-        c3b = u == v;
-    }
-
-    let total = vals.iter().sum();
-    let c4 = total == 0.0;
-
-    let c5 = 0.0_f64.abs() == 0.0;
-
-    c1 && c2 && c3 && c3b && c4 && c5
-}
-";
-    let root = AstGrep::new(rust_src, BracesLang::Rust);
-    let mut idx = WorkspaceTypeIndex::default();
-    idx.extend_from_ast_with_module(None, BracesLang::Rust, &root);
-    let env = ScopedTypeEnv::build_with_index(BracesLang::Rust, &root, Some(&idx));
-    let unit = ParsedSourceUnit {
-        rel_path: "src/math.rs",
-        lang: BracesLang::Rust,
-        source: rust_src,
-        root: &root,
-        type_env: &env,
-    };
-    let out = scan_parsed_unit(&unit, &manifest, &suite);
-    let float_hits: Vec<_> = out
-        .findings
-        .iter()
-        .filter(|f| f.rule_id == "rs-float-eq")
-        .collect();
-    assert_eq!(
-        float_hits.len(),
-        6,
-        "expected all 6 inferred float comparisons (binary op, tuple let, if-let Some tuple, if-let tuple of Some, Iterator::sum, 0.0_f64.abs()) to fire, got: {float_hits:#?}"
-    );
-
-    // Nested class fields must NOT pollute outer class type_fields.
-    let java_src = r"
-public class Outer {
-    public int outerVal;
-    public static class Inner {
-        public double innerSecret;
-    }
-}
-";
-    let jroot = AstGrep::new(java_src, BracesLang::Java);
-    let mut jidx = WorkspaceTypeIndex::default();
-    jidx.extend_from_ast_with_module(None, BracesLang::Java, &jroot);
-    let outer_fields = jidx.type_fields.get("Outer");
-    assert!(
-        outer_fields.is_some_and(|m| m.contains_key("outerVal") && !m.contains_key("innerSecret")),
-        "nested Inner class field must not pollute Outer class fields: {:#?}",
-        jidx.type_fields
-    );
-    let inner_fields = jidx.type_fields.get("Inner");
-    assert!(
-        inner_fields.is_some_and(|m| m.contains_key("innerSecret")),
-        "Inner class must retain its own field: {:#?}",
-        jidx.type_fields
-    );
-
-    Ok(())
-}
 
 #[test]
 fn m6_imported_from_predicate_avoids_cross_module_false_positives() -> TestResult {

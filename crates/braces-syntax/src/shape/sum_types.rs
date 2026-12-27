@@ -5,7 +5,9 @@ use crate::BracesLang;
 use crate::ast_utils::is_non_comment_named;
 use crate::type_infer::ScopedTypeEnv;
 
-use super::extract::{ExtractedRecord, TypeFieldMeta, collect_ts_properties_from_container};
+use super::ts_fields::{
+    ExtractedRecord, TypeFieldMeta, collect_ts_properties_from_container,
+};
 use super::ts_inherit::{collect_ts_type_expr_fields, is_ts_utility_generic};
 
 pub(super) fn extract_rust_enum_variant_records(
@@ -159,22 +161,4 @@ fn extract_ts_branch_fields(
     let mut fields = Vec::new();
     collect_ts_type_expr_fields(branch, type_env, &mut fields);
     fields
-}
-
-pub(super) fn append_named_type_fields(
-    raw_name: &str,
-    type_env: &ScopedTypeEnv,
-    out: &mut Vec<TypeFieldMeta>,
-) {
-    let Some(fields) = type_env.lookup_type_fields_map(raw_name) else {
-        return;
-    };
-    for (name, raw_type) in fields {
-        if !out.iter().any(|existing| existing.name == *name) {
-            out.push(TypeFieldMeta {
-                name: name.clone(),
-                raw_type: raw_type.clone(),
-            });
-        }
-    }
 }

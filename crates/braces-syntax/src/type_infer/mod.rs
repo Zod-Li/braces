@@ -1,17 +1,9 @@
 pub(crate) mod async_types;
 mod bindings;
-mod bindings_ext;
-mod destruct;
-mod field_lookup;
-mod generics;
 mod imports_collect;
 pub mod index;
-mod intrinsics;
 mod local_names;
-mod local_names_ext;
 mod lookup;
-pub(crate) mod pkg_scope;
-mod resolve;
 mod sig_ctors;
 mod sig_newtypes;
 mod sig_newtypes_ext;
@@ -28,23 +20,17 @@ use crate::BracesLang;
 use crate::expr_infer::infer_expr_type;
 use crate::pkg_registry::WorkspacePackageRegistry;
 
-use self::bindings::{BindingEntry, apply_bindings, collect_scope_bindings};
-use self::generics::extract_closure_inferred_binding;
+use self::bindings::{SigMaps, collect_node_bindings};
 use self::imports_collect::{
     CollectedImports, GoUnaliasedImport, collect_file_imported_modules, go_heuristic_candidates,
 };
-pub use self::index::{WorkspaceTypeIndex, module_stem_from_path};
-use self::local_names::{DeclaredLocal, LocalNameCtx, collect_local_declared_names};
-use self::lookup::merge_workspace_and_local;
-use self::resolve::{
-    MemberResolveCtx, resolve_compound_expr, resolve_member_chain, resolve_qualified_call,
-};
+pub(crate) use self::index::WorkspaceTypeIndex;
+pub use self::index::module_stem_from_path;
+use self::local_names::record_node_declared_name;
+use self::lookup::short_type_name;
 pub use self::sig_newtypes::extract_file_newtypes_and_aliases;
 pub(crate) use self::sig_newtypes::is_rust_phantom_data_type;
-use self::sig_walk::extract_owner_type_name;
-use self::span::{ActiveSpan, is_bodyless_type_signature, scope_bounds_for_node};
-
-const MAX_RESOLVE_DEPTH: u8 = 16;
+use self::span::{ActiveSpan, scope_bounds_for_node};
 
 /// Single lexical scope spanning a byte range in a source file.
 #[derive(Debug, Clone)]
@@ -52,33 +38,22 @@ pub(crate) struct LexicalScope {
     pub start_byte: usize,
     pub end_byte: usize,
     pub parent: Option<usize>,
-    pub owner_type: Option<String>,
-    pub is_comprehension: bool,
-    pub is_py_class: bool,
-    pub is_js_var_barrier: bool,
-    pub outer_eval_range: Option<std::ops::Range<usize>>,
     pub bindings: BTreeMap<String, Vec<(ActiveSpan, Option<String>)>>,
     pub declared_locals: BTreeMap<String, Vec<ActiveSpan>>,
 }
 
-/// Lexically scoped per-file AST type environment with optional cross-file workspace index.
+/// Lean lexically scoped per-file AST type environment (`ADR-0006`: expression guessing frozen).
 #[derive(Debug, Clone, Default)]
 pub struct ScopedTypeEnv {
     pub(crate) scopes: Vec<LexicalScope>,
     pub(crate) type_fields: BTreeMap<String, BTreeMap<String, String>>,
     pub(crate) fn_returns: BTreeMap<String, String>,
-    pub(crate) fn_return_candidates: BTreeMap<String, BTreeSet<String>>,
-    pub(crate) module_fn_returns: BTreeMap<(String, String), String>,
     pub(crate) method_returns: BTreeMap<(String, String), String>,
     pub(crate) type_aliases: BTreeMap<String, String>,
-    pub(crate) declared_types: BTreeSet<String>,
     pub(crate) newtypes: BTreeMap<String, NewtypeFacts>,
     pub(crate) pkg_type_fields: BTreeMap<(String, String), BTreeMap<String, String>>,
     pub(crate) pkg_newtypes: BTreeMap<(String, String), NewtypeFacts>,
     pub(crate) pkg_type_aliases: BTreeMap<(String, String), String>,
-    pub(crate) pkg_method_returns: BTreeMap<(String, String, String), String>,
-    pub(crate) pkg_declared_types: BTreeMap<String, BTreeSet<String>>,
-    pub(crate) imported_fn_modules: BTreeMap<String, String>,
     pub(crate) imported_fn_sources: BTreeMap<String, String>,
     pub(crate) imported_originals: BTreeMap<String, String>,
     pub(crate) imported_end_bytes: BTreeMap<String, Vec<usize>>,
@@ -87,8 +62,8 @@ pub struct ScopedTypeEnv {
     pub(crate) local_fn_returns: BTreeMap<String, String>,
     pub(super) local_method_returns: BTreeMap<(String, String), String>,
     pub(super) local_type_fields: BTreeMap<String, BTreeMap<String, String>>,
-    pub(super) local_type_aliases: BTreeMap<String, String>,
-    pub(super) local_declared_types: BTreeSet<String>,
+    pub(crate) local_type_aliases: BTreeMap<String, String>,
+    pub(crate) local_declared_types: BTreeSet<String>,
     pub(super) local_newtypes: BTreeMap<String, NewtypeFacts>,
     pub(super) local_unvalidated_ctors: BTreeMap<String, BTreeSet<String>>,
     pub(crate) current_pkg: Option<String>,
@@ -98,7 +73,7 @@ pub struct ScopedTypeEnv {
 pub type ImportSpecResolver<'a> = &'a dyn Fn(&str) -> Option<String>;
 
 /// Algebraic mode controlling cross-file import/package resolution for [`ScopedTypeEnv`].
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub enum TypeEnvImportMode<'a> {
     #[default]
     LocalOnly,
@@ -109,487 +84,455 @@ pub enum TypeEnvImportMode<'a> {
     CustomResolver(ImportSpecResolver<'a>),
 }
 
-/// Cross-file context for constructing a [`ScopedTypeEnv`].
-#[derive(Default)]
+/// Intra-file context for constructing a [`ScopedTypeEnv`].
+#[derive(Clone, Copy, Default)]
 pub struct TypeEnvContext<'a> {
-    pub workspace_index: Option<&'a WorkspaceTypeIndex>,
     pub current_pkg: Option<&'a str>,
     pub import_mode: TypeEnvImportMode<'a>,
 }
 
 impl ScopedTypeEnv {
-    /// Builds a lexically scoped type environment from a single parsed file AST.
+    /// Builds a local per-file [`ScopedTypeEnv`] from `root`.
     #[must_use]
     pub fn build(lang: BracesLang, root: &AstGrep<StrDoc<BracesLang>>) -> Self {
-        let root_node = root.root();
-        let mut local_idx = WorkspaceTypeIndex::default();
-        local_idx.extend_from_ast_with_module(None, lang, root);
-        let imported = collect_file_imported_modules(&root_node, lang);
-        let mut env = Self::from_indices(&root_node, local_idx.clone(), local_idx, imported, None);
-        if lang == BracesLang::Go {
-            env.finalize_go_unaliased_imports(None);
-        }
-        env.walk_scope(&root_node, lang, 0);
-        env
+        Self::build_with_context(lang, root, &TypeEnvContext::default())
     }
 
-    /// Builds a lexically scoped type environment enriched with cross-file workspace signatures.
-    #[must_use]
-    pub fn build_with_index(
-        lang: BracesLang,
-        root: &AstGrep<StrDoc<BracesLang>>,
-        workspace_index: Option<&WorkspaceTypeIndex>,
-    ) -> Self {
-        let root_node = root.root();
-        let mut env = Self::init_with_index(lang, root, workspace_index);
-        if lang == BracesLang::Go {
-            env.finalize_go_unaliased_imports(None);
-        }
-        env.walk_scope(&root_node, lang, 0);
-        env
-    }
-
-    /// Builds a lexically scoped type environment using cross-file workspace signatures,
-    /// package scope, TS `paths` import resolution, and Go directory `package` header resolution.
+    /// Builds a [`ScopedTypeEnv`] with intra-file AST and package import context.
     #[must_use]
     pub fn build_with_context(
         lang: BracesLang,
         root: &AstGrep<StrDoc<BracesLang>>,
         ctx: &TypeEnvContext<'_>,
     ) -> Self {
-        let root_node = root.root();
-        let mut env = Self::init_with_index(lang, root, ctx.workspace_index);
-        let mut go_registry = None;
-        match ctx.import_mode {
-            TypeEnvImportMode::LocalOnly => {}
-            TypeEnvImportMode::CustomResolver(resolver) => {
-                env.apply_import_spec_resolver(resolver);
-            }
-            TypeEnvImportMode::Workspace {
-                registry,
-                resolve_spec,
-            } => {
-                if let Some(resolver) = resolve_spec {
-                    env.apply_import_spec_resolver(resolver);
-                }
-                go_registry = Some(registry);
-            }
-        }
-        if lang == BracesLang::Go {
-            env.finalize_go_unaliased_imports(go_registry);
-        }
-        if let Some(pkg) = ctx.current_pkg {
-            env.set_current_package(pkg);
-        }
-        env.walk_scope(&root_node, lang, 0);
+        let mut local_idx = WorkspaceTypeIndex::default();
+        local_idx.extend_from_ast_with_module(None, lang, root);
+        let merged = local_idx.clone();
+        let imports = collect_file_imported_modules(&root.root(), lang);
+        let mut env = Self::from_parts(merged, local_idx, imports, ctx.current_pkg);
+        env.apply_import_mode(ctx.import_mode);
+        env.build_scopes(&root.root(), lang);
         env
     }
 
-    fn finalize_go_unaliased_imports(&mut self, registry: Option<&WorkspacePackageRegistry>) {
-        let entries = std::mem::take(&mut self.go_unaliased_imports);
-        let mut unresolved = Vec::new();
-        for entry in entries {
-            if let Some(declared) =
-                registry.and_then(|r| r.resolve_go_import_local_name(&entry.full_src))
-            {
-                self.insert_go_import_if_absent(declared, declared, &entry.full_src, entry.end_byte);
-            } else {
-                unresolved.push(entry);
-            }
-        }
-        for entry in unresolved {
-            let candidates = go_heuristic_candidates(&entry.full_src, &entry.default_stem);
-            for cand in candidates {
-                self.insert_go_import_if_absent(
-                    &cand,
-                    &entry.default_stem,
-                    &entry.full_src,
-                    entry.end_byte,
-                );
-            }
-        }
-    }
-
-    fn insert_go_import_if_absent(
-        &mut self,
-        local: &str,
-        stem: &str,
-        full_src: &str,
-        end_byte: usize,
-    ) {
-        if self.imported_fn_sources.contains_key(local) {
+    fn apply_import_mode(&mut self, mode: TypeEnvImportMode<'_>) {
+        let resolver = match mode {
+            TypeEnvImportMode::LocalOnly => return,
+            TypeEnvImportMode::Workspace { resolve_spec, .. } => resolve_spec,
+            TypeEnvImportMode::CustomResolver(f) => Some(f),
+        };
+        let Some(resolve) = resolver else {
             return;
-        }
-        self.imported_fn_modules
-            .insert(local.to_string(), stem.to_string());
-        self.imported_fn_sources
-            .insert(local.to_string(), full_src.to_string());
-        self.imported_end_bytes
-            .entry(local.to_string())
-            .or_default()
-            .push(end_byte);
-    }
-
-    fn apply_import_spec_resolver(&mut self, resolve_spec: &dyn Fn(&str) -> Option<String>) {
-        let mut updated_stems = Vec::new();
-        for (sym, src) in &mut self.imported_fn_sources {
-            if let Some(rewritten) = resolve_spec(src) {
-                if let Some(stem) = module_stem_from_path(&rewritten) {
-                    updated_stems.push((sym.clone(), stem));
-                }
-                *src = rewritten;
-            }
-        }
-        for (sym, stem) in updated_stems {
-            self.imported_fn_modules.insert(sym, stem);
-        }
-        for wsrc in &mut self.wildcard_import_sources {
-            if let Some(rewritten) = resolve_spec(wsrc) {
-                *wsrc = rewritten;
+        };
+        for src in self.imported_fn_sources.values_mut() {
+            if let Some(mapped) = resolve(src) {
+                *src = mapped;
             }
         }
     }
 
-    fn init_with_index(
-        lang: BracesLang,
-        root: &AstGrep<StrDoc<BracesLang>>,
-        workspace_index: Option<&WorkspaceTypeIndex>,
-    ) -> Self {
-        let root_node = root.root();
-        let mut local_idx = WorkspaceTypeIndex::default();
-        local_idx.extend_from_ast_with_module(None, lang, root);
-        let merged = merge_workspace_and_local(workspace_index, &local_idx);
-        if merged.pkg_newtypes.is_empty() {
-            for (name, local_facts) in &mut local_idx.newtypes {
-                if let Some(ws) = merged.newtypes.get(name)
-                    && ws.inner_type == local_facts.inner_type
-                    && ws.has_unvalidated_constructor
-                {
-                    local_facts.has_unvalidated_constructor = true;
-                }
-            }
-        }
-        let imported = collect_file_imported_modules(&root_node, lang);
-        Self::from_indices(&root_node, merged, local_idx, imported, None)
-    }
-
-    fn from_indices(
-        root_node: &Node<'_, StrDoc<BracesLang>>,
+    fn from_parts(
         merged: WorkspaceTypeIndex,
         local_idx: WorkspaceTypeIndex,
-        imported: CollectedImports,
-        current_pkg: Option<String>,
+        imports: CollectedImports,
+        current_pkg: Option<&str>,
     ) -> Self {
-        let range = root_node.range();
         Self {
-            scopes: vec![LexicalScope {
-                start_byte: range.start, end_byte: range.end, parent: None, owner_type: None,
-                is_comprehension: false, is_py_class: false, is_js_var_barrier: true,
-                outer_eval_range: None,
-                bindings: BTreeMap::new(), declared_locals: BTreeMap::new(),
-            }],
-            type_fields: merged.type_fields, fn_returns: merged.fn_returns,
-            fn_return_candidates: merged.fn_return_candidates,
-            module_fn_returns: merged.module_fn_returns, method_returns: merged.method_returns,
-            type_aliases: merged.type_aliases, declared_types: merged.declared_types,
-            newtypes: merged.newtypes, pkg_type_fields: merged.pkg_type_fields,
-            pkg_newtypes: merged.pkg_newtypes, pkg_type_aliases: merged.pkg_type_aliases,
-            pkg_method_returns: merged.pkg_method_returns,
-            pkg_declared_types: merged.pkg_declared_types,
-            imported_fn_modules: imported.stems, imported_fn_sources: imported.sources,
-            imported_originals: imported.originals,
-            imported_end_bytes: imported.end_bytes,
-            wildcard_import_sources: imported.wildcard_sources,
-            go_unaliased_imports: imported.go_unaliased,
-            local_fn_returns: local_idx.fn_returns, local_method_returns: local_idx.method_returns,
-            local_type_fields: local_idx.type_fields, local_type_aliases: local_idx.type_aliases,
-            local_declared_types: local_idx.declared_types, local_newtypes: local_idx.newtypes,
-            local_unvalidated_ctors: local_idx.unvalidated_ctor_inputs, current_pkg,
+            scopes: Vec::new(),
+            type_fields: merged.type_fields,
+            fn_returns: merged.fn_returns,
+            method_returns: merged.method_returns,
+            type_aliases: merged.type_aliases,
+            newtypes: merged.newtypes,
+            pkg_type_fields: merged.pkg_type_fields,
+            pkg_newtypes: merged.pkg_newtypes,
+            pkg_type_aliases: merged.pkg_type_aliases,
+            imported_fn_sources: imports.sources,
+            imported_originals: imports.originals,
+            imported_end_bytes: imports.end_bytes,
+            wildcard_import_sources: imports.wildcard_sources,
+            go_unaliased_imports: imports.go_unaliased,
+            local_fn_returns: local_idx.fn_returns,
+            local_method_returns: local_idx.method_returns,
+            local_type_fields: local_idx.type_fields,
+            local_type_aliases: local_idx.type_aliases,
+            local_declared_types: local_idx.declared_types,
+            local_newtypes: local_idx.newtypes,
+            local_unvalidated_ctors: local_idx.unvalidated_ctor_inputs,
+            current_pkg: current_pkg.map(ToString::to_string),
         }
     }
 
-    /// Produces a deterministic flat summary map of discovered bindings (outermost/first-seen priority).
-    #[must_use]
-    pub fn flat_summary(&self) -> BTreeMap<String, String> {
-        let mut out = BTreeMap::new();
-        for scope in &self.scopes {
-            for (name, entries) in &scope.bindings {
-                if let Some(ty) = entries.iter().rev().find_map(|(_, t)| t.as_ref()) {
-                    out.entry(name.clone()).or_insert_with(|| ty.clone());
-                }
+    fn build_scopes(&mut self, root: &Node<'_, StrDoc<BracesLang>>, lang: BracesLang) {
+        let r = root.range();
+        self.scopes.push(LexicalScope {
+            start_byte: r.start,
+            end_byte: r.end,
+            parent: None,
+            bindings: BTreeMap::new(),
+            declared_locals: BTreeMap::new(),
+        });
+        let mut stack: Vec<(usize, usize)> = vec![(0, r.end)];
+        let mut buf = Vec::new();
+        for node in root.dfs() {
+            let nr = node.range();
+            while stack.len() > 1 && stack.last().is_some_and(|&(_, end)| nr.start >= end) {
+                stack.pop();
             }
+            let parent_idx = stack.last().map_or(0, |&(idx, _)| idx);
+            let mut active_idx = parent_idx;
+            if nr != r
+                && let Some((start, end)) = scope_bounds_for_node(&node, lang)
+            {
+                let new_idx = self.scopes.len();
+                self.scopes.push(LexicalScope {
+                    start_byte: start,
+                    end_byte: end,
+                    parent: Some(parent_idx),
+                    bindings: BTreeMap::new(),
+                    declared_locals: BTreeMap::new(),
+                });
+                stack.push((new_idx, end));
+                active_idx = new_idx;
+            }
+            let scope_end = self.scopes[active_idx].end_byte;
+            let sigs = SigMaps {
+                fns: &self.fn_returns,
+                methods: &self.method_returns,
+            };
+            buf.clear();
+            collect_node_bindings(&node, lang, scope_end, sigs, &mut buf);
+            for entry in buf.drain(..) {
+                self.insert_scope_binding(active_idx, entry);
+            }
+            let decl_end = self.scopes[parent_idx].end_byte;
+            record_node_declared_name(
+                &node,
+                decl_end,
+                &mut self.scopes[parent_idx].declared_locals,
+            );
         }
-        out
     }
 
-    /// Returns all known concrete struct/enum/trait/class/type names declared locally or in workspace index.
-    #[must_use]
-    pub fn known_type_names(&self) -> BTreeSet<String> {
-        let mut names = self.declared_types.clone();
-        names.extend(self.type_fields.keys().cloned());
-        for (owner, _) in self.method_returns.keys() {
-            names.insert(owner.clone());
-        }
-        names
+    fn insert_scope_binding(&mut self, active_idx: usize, entry: bindings::BindingEntry) {
+        let target_idx = if entry.hoist_to_parent {
+            self.scopes[active_idx].parent.unwrap_or(active_idx)
+        } else {
+            active_idx
+        };
+        let eff_span = if entry.hoist_to_parent {
+            ActiveSpan::new(0, self.scopes[target_idx].end_byte)
+        } else {
+            entry.span
+        };
+        self.scopes[target_idx]
+            .bindings
+            .entry(entry.name)
+            .or_default()
+            .push((eff_span, entry.ty));
     }
 
-    /// Resolves candidate type names for an expression `node` at its lexical position.
+    fn enclosing_scope_at(&self, byte_pos: usize) -> Option<usize> {
+        self.scopes
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| byte_pos >= s.start_byte && byte_pos <= s.end_byte)
+            .min_by_key(|(_, s)| s.end_byte.saturating_sub(s.start_byte))
+            .map(|(i, _)| i)
+    }
+
+    /// Resolves known candidate types for `node` from literals and explicit local annotations.
     #[must_use]
     pub fn resolve_expr_types(
         &self,
         node: &Node<'_, StrDoc<BracesLang>>,
         lang: BracesLang,
     ) -> Vec<String> {
-        let raw = self.resolve_raw_expr_types(node, lang, 0);
-        self.expand_aliases(raw)
+        if node.kind() == "parenthesized_expression"
+            && let Some(inner) = node.children().find(crate::ast_utils::is_non_comment_named)
+        {
+            return self.resolve_expr_types(&inner, lang);
+        }
+        if node.kind() == "cast_expression"
+            && let Some(ty) = node.field("type")
+        {
+            return vec![self.resolve_type_alias_chain(ty.text().trim())];
+        }
+        if let Some(inferred) = infer_expr_type(node, lang, &self.fn_returns)
+            && !inferred.is_empty()
+        {
+            return inferred
+                .into_iter()
+                .map(|t| self.resolve_type_alias_chain(&t))
+                .collect();
+        }
+        let raw = node.text();
+        let ident = raw
+            .trim()
+            .trim_start_matches('&')
+            .trim_start_matches("this.")
+            .trim_start_matches("self.")
+            .trim();
+        if let Some(ty) = self.lookup_binding_at(ident, node.range().start) {
+            return vec![self.resolve_type_alias_chain(&ty)];
+        }
+        if let Some(call_ret) = self.resolve_simple_call_return(node, lang) {
+            return vec![self.resolve_type_alias_chain(&call_ret)];
+        }
+        if let Some(field_ty) = self.resolve_simple_field_access(node, lang) {
+            return vec![self.resolve_type_alias_chain(&field_ty)];
+        }
+        if let Some(elem_ty) = self.resolve_simple_index_access(node, lang) {
+            return vec![self.resolve_type_alias_chain(&elem_ty)];
+        }
+        Vec::new()
     }
 
-    /// Depth-bounded expression type resolver (`depth <= 16`) unified across compound, unary, binary, call, and member forms.
-    #[must_use]
-    pub fn resolve_expr_types_bounded(
+    fn resolve_simple_index_access(
         &self,
         node: &Node<'_, StrDoc<BracesLang>>,
         lang: BracesLang,
-        depth: u8,
-    ) -> Vec<String> {
-        if depth >= MAX_RESOLVE_DEPTH {
-            return Vec::new();
-        }
-        let raw = self.resolve_raw_expr_types(node, lang, depth);
-        self.expand_aliases(raw)
-    }
-
-    fn resolve_raw_expr_types(
-        &self,
-        node: &Node<'_, StrDoc<BracesLang>>,
-        lang: BracesLang,
-        depth: u8,
-    ) -> Vec<String> {
-        if let Some(compound) = resolve_compound_expr(self, node, lang, depth) {
-            return compound;
-        }
-        if let Some(call_types) = resolve_qualified_call(self, node, lang, depth) {
-            return call_types;
-        }
-        if let Some(inferred) = infer_expr_type(node, lang, &self.fn_returns) {
-            return inferred;
-        }
-        let use_byte = node.range().start;
-        let scope_id = self.innermost_scope(use_byte);
-        let ctx = MemberResolveCtx {
-            scope_id,
-            use_byte,
-            depth,
-        };
-        if let Some(field_ty) = resolve_member_chain(self, node, lang, ctx) {
-            return vec![field_ty];
-        }
-        let ident = node.text().trim().to_string();
-        if let Some(bound) = self.lookup_ident(&ident, scope_id, use_byte) {
-            return vec![bound];
-        }
-        self.resolve_unit_type_expr(node, &ident).into_iter().collect()
-    }
-
-    pub(super) fn innermost_scope(&self, byte_pos: usize) -> usize {
-        let mut best = 0usize;
-        let mut best_span = usize::MAX;
-        for (idx, sc) in self.scopes.iter().enumerate() {
-            if byte_pos >= sc.start_byte
-                && byte_pos <= sc.end_byte
-                && !sc
-                    .outer_eval_range
-                    .as_ref()
-                    .is_some_and(|r| byte_pos >= r.start && byte_pos < r.end)
-            {
-                let span = sc.end_byte.saturating_sub(sc.start_byte);
-                if span <= best_span {
-                    best_span = span;
-                    best = idx;
-                }
-            }
-        }
-        best
-    }
-
-    pub(super) fn lookup_ident(
-        &self,
-        name: &str,
-        start_scope: usize,
-        use_byte: usize,
     ) -> Option<String> {
-        let mut cur = Some(start_scope);
+        let target = node
+            .field("array")
+            .or_else(|| node.field("operand"))
+            .or_else(|| node.field("object"))?;
+        if !matches!(
+            node.kind().as_ref(),
+            "array_access" | "subscript" | "index_expression" | "subscript_expression"
+        ) {
+            return None;
+        }
+        let ty = self.resolve_expr_types(&target, lang).into_iter().next()?;
+        braces_ir::unwrap_map_kv_types(&ty)
+            .map(|(_, v)| v)
+            .or_else(|| braces_ir::unwrap_sequence_elem_type(&ty))
+    }
+
+    fn resolve_simple_field_access(
+        &self,
+        node: &Node<'_, StrDoc<BracesLang>>,
+        lang: BracesLang,
+    ) -> Option<String> {
+        let obj = node
+            .field("object")
+            .or_else(|| node.field("value"))
+            .or_else(|| node.field("operand"))?;
+        let fld = node
+            .field("field")
+            .or_else(|| node.field("property"))
+            .or_else(|| node.field("attribute"))?;
+        let fld_name = fld.text();
+        let obj_ty = self.resolve_expr_types(&obj, lang).into_iter().next()?;
+        self.lookup_type_fields_map(&obj_ty)?
+            .get(fld_name.trim())
+            .cloned()
+    }
+
+    fn lookup_binding_at(&self, name: &str, byte_pos: usize) -> Option<String> {
+        let mut cur = self.enclosing_scope_at(byte_pos);
         while let Some(idx) = cur {
             let scope = &self.scopes[idx];
-            let visible = idx == start_scope || !scope.is_py_class;
-            if visible {
-                match lookup_scope_binding(scope, name, use_byte, idx == 0 && start_scope != 0) {
-                    ScopeBindingHit::Typed(ty) => return Some(ty),
-                    ScopeBindingHit::ShadowedUnknown => return None,
-                    ScopeBindingHit::Absent => {}
-                }
+            if let Some(entries) = scope.bindings.get(name)
+                && let Some((_, ty_opt)) = entries
+                    .iter()
+                    .rev()
+                    .find(|(span, _)| span.contains(byte_pos))
+            {
+                return ty_opt.clone();
             }
             cur = scope.parent;
         }
         None
     }
 
-    pub(super) fn enclosing_owner_type(&self, start_scope: usize) -> Option<&str> {
-        let mut cur = Some(start_scope);
-        while let Some(idx) = cur {
-            if let Some(owner) = self.scopes[idx].owner_type.as_deref() {
-                return Some(owner);
-            }
-            cur = self.scopes[idx].parent;
+    fn resolve_simple_call_return(
+        &self,
+        node: &Node<'_, StrDoc<BracesLang>>,
+        lang: BracesLang,
+    ) -> Option<String> {
+        let fn_node = node.field("function").or_else(|| node.field("name"))?;
+        let text = fn_node.text();
+        let name = short_type_name(&text);
+        if let Some(ret) = self.fn_returns.get(name) {
+            return Some(ret.clone());
+        }
+        if let Some(obj) = node.field("object") {
+            return self.resolve_receiver_method_return(&obj, name, lang);
         }
         None
     }
 
-    fn walk_scope(
-        &mut self,
-        node: &Node<'_, StrDoc<BracesLang>>,
+    fn resolve_receiver_method_return(
+        &self,
+        obj: &Node<'_, StrDoc<BracesLang>>,
+        name: &str,
         lang: BracesLang,
-        cur_scope: usize,
-    ) {
-        if is_bodyless_type_signature(node, lang) {
-            return;
+    ) -> Option<String> {
+        let obj_txt = obj.text();
+        let owner = short_type_name(&obj_txt);
+        if name == "valueOf" && is_java_boxed_owner(owner) {
+            return Some(owner.to_string());
         }
-        let closure_binding = extract_closure_inferred_binding(self, node, lang);
-        let next_scope = if let Some(bounds) = scope_bounds_for_node(node, lang) {
-            let owner_type = extract_owner_type_name(node, lang);
-            let id = self.scopes.len();
-            self.scopes.push(LexicalScope {
-                start_byte: bounds.start_byte,
-                end_byte: bounds.end_byte,
-                parent: Some(cur_scope),
-                owner_type: owner_type.clone(),
-                is_comprehension: bounds.is_comprehension,
-                is_py_class: bounds.is_py_class,
-                is_js_var_barrier: bounds.is_js_var_barrier,
-                outer_eval_range: bounds.outer_eval_range,
-                bindings: BTreeMap::new(),
-                declared_locals: BTreeMap::new(),
-            });
-            if matches!(lang, BracesLang::Java | BracesLang::Kotlin)
-                && let Some(owner) = owner_type
+        if let Some(ret) = self.method_returns.get(&(owner.to_string(), name.to_string())) {
+            return Some(ret.clone());
+        }
+        let recv_ty = self.resolve_expr_types(obj, lang).into_iter().next()?;
+        if matches!(name, "get" | "orElse" | "orElseThrow" | "first" | "last")
+            && let Some(elem) = unwrap_container_elem(&recv_ty)
+        {
+            return Some(elem);
+        }
+        let recv_owner = short_type_name(&recv_ty);
+        self.method_returns
+            .get(&(recv_owner.to_string(), name.to_string()))
+            .cloned()
+    }
+
+    /// Returns `true` if `name` is shadowed by a local declaration at `byte_pos`.
+    #[must_use]
+    pub fn is_import_shadowed_at(&self, name: &str, byte_pos: usize) -> bool {
+        let import_end = self
+            .imported_end_bytes
+            .get(name)
+            .and_then(|v| v.iter().copied().max())
+            .unwrap_or(0);
+        let mut cur = self.enclosing_scope_at(byte_pos);
+        while let Some(idx) = cur {
+            let scope = &self.scopes[idx];
+            if let Some(spans) = scope.declared_locals.get(name)
+                && spans
+                    .iter()
+                    .any(|sp| sp.contains(byte_pos) && sp.start >= import_end)
             {
-                self.prepopulate_owner_fields(id, &owner);
+                return true;
             }
-            id
-        } else {
-            cur_scope
-        };
-
-        if let Some((pname, pty)) = closure_binding {
-            apply_bindings(
-                &mut self.scopes[next_scope],
-                vec![BindingEntry::new(pname, pty, ActiveSpan::WHOLE_SCOPE)],
-            );
+            cur = scope.parent;
         }
-        let new_entries = collect_scope_bindings(self, node, lang);
-        apply_bindings(&mut self.scopes[next_scope], new_entries);
-        let ln_ctx = LocalNameCtx {
-            cur_scope,
-            next_scope,
-            in_py_fn: lang == BracesLang::Python
-                && next_scope > 0
-                && !self.scopes[next_scope].is_py_class
-                && !self.scopes[next_scope].is_comprehension,
-        };
-        let declared = collect_local_declared_names(node, lang, ln_ctx);
-        apply_declared_locals(&mut self.scopes[cur_scope], declared.outer);
-        apply_declared_locals(&mut self.scopes[next_scope], declared.inner);
-        apply_hoisted_py_comp(&mut self.scopes, next_scope, declared.hoist_py_comp);
-        apply_hoisted_js_vars(&mut self.scopes, next_scope, declared.hoist_js_var);
+        false
+    }
 
-        for child in node.children() {
-            self.walk_scope(&child, lang, next_scope);
+    /// Resolves a locally imported alias back to its original symbol name.
+    #[must_use]
+    pub fn dealias_symbol<'a>(&'a self, local_name: &'a str) -> &'a str {
+        self.imported_originals
+            .get(local_name)
+            .map_or(local_name, String::as_str)
+    }
+
+    /// Returns candidate import module sources for `local_name`.
+    #[must_use]
+    pub fn imported_sources_for(&self, local_name: &str) -> Vec<&str> {
+        let mut out = Vec::new();
+        if let Some(src) = self.imported_fn_sources.get(local_name) {
+            out.push(src.as_str());
         }
-    }
-
-    fn prepopulate_owner_fields(&mut self, scope_id: usize, owner: &str) {
-        let Some(fields) = self.type_fields.get(owner).cloned() else {
-            return;
-        };
-        let entries: Vec<BindingEntry> = fields
-            .into_iter()
-            .map(|(fname, fty)| BindingEntry::new(fname, fty, ActiveSpan::WHOLE_SCOPE))
-            .collect();
-        apply_bindings(&mut self.scopes[scope_id], entries);
-    }
-}
-
-enum ScopeBindingHit {
-    Typed(String),
-    ShadowedUnknown,
-    Absent,
-}
-
-fn lookup_scope_binding(
-    scope: &LexicalScope,
-    name: &str,
-    use_byte: usize,
-    allow_root_first: bool,
-) -> ScopeBindingHit {
-    let Some(entries) = scope.bindings.get(name) else {
-        return ScopeBindingHit::Absent;
-    };
-    if let Some((_, opt_ty)) = entries.iter().rev().find(|(sp, _)| sp.contains(use_byte)) {
-        return match opt_ty {
-            Some(ty) => ScopeBindingHit::Typed(ty.clone()),
-            None => ScopeBindingHit::ShadowedUnknown,
-        };
-    }
-    if allow_root_first && let Some((_, opt_ty)) = entries.first() {
-        return match opt_ty {
-            Some(ty) => ScopeBindingHit::Typed(ty.clone()),
-            None => ScopeBindingHit::ShadowedUnknown,
-        };
-    }
-    ScopeBindingHit::Absent
-}
-
-fn apply_declared_locals(scope: &mut LexicalScope, names: Vec<DeclaredLocal>) {
-    for entry in names {
-        scope
-            .declared_locals
-            .entry(entry.name)
-            .or_default()
-            .push(entry.span);
-    }
-}
-
-fn apply_hoisted_py_comp(scopes: &mut [LexicalScope], start: usize, names: Vec<DeclaredLocal>) {
-    if names.is_empty() {
-        return;
-    }
-    let mut target = start;
-    while scopes[target].is_comprehension {
-        let Some(parent) = scopes[target].parent else {
-            break;
-        };
-        target = parent;
-    }
-    if target != start {
-        apply_declared_locals(&mut scopes[target], names);
-    }
-}
-
-fn apply_hoisted_js_vars(scopes: &mut [LexicalScope], start: usize, mut names: Vec<DeclaredLocal>) {
-    if names.is_empty() {
-        return;
-    }
-    let mut target = start;
-    while target > 0 && !scopes[target].is_js_var_barrier {
-        let Some(parent) = scopes[target].parent else {
-            break;
-        };
-        target = parent;
-    }
-    if target > 0 {
-        for entry in &mut names {
-            entry.span = ActiveSpan::WHOLE_SCOPE;
+        for gu in &self.go_unaliased_imports {
+            if go_heuristic_candidates(&gu.full_src, &gu.default_stem)
+                .iter()
+                .any(|cand| cand == local_name)
+                && !out.contains(&gu.full_src.as_str())
+            {
+                out.push(gu.full_src.as_str());
+            }
         }
+        for wc in &self.wildcard_import_sources {
+            if !out.contains(&wc.as_str()) {
+                out.push(wc.as_str());
+            }
+        }
+        out
     }
-    apply_declared_locals(&mut scopes[target], names);
+
+    /// Returns this file's exported function, method, and alias signatures.
+    #[must_use]
+    pub fn exported_fn_returns(&self) -> BTreeMap<String, String> {
+        let mut out = self.local_fn_returns.clone();
+        for ((owner, method), ret) in &self.local_method_returns {
+            out.insert(format!("{owner}::{method}"), ret.clone());
+        }
+        for (alias, target) in &self.local_type_aliases {
+            out.insert(format!("alias:{alias}"), target.clone());
+        }
+        for (target, srcs) in &self.local_unvalidated_ctors {
+            if !srcs.is_empty() {
+                let joined = srcs.iter().cloned().collect::<Vec<_>>().join(",");
+                out.insert(format!("unval_ctor:{target}"), joined);
+            }
+        }
+        out
+    }
+
+    /// Returns exported signatures enriched with module-qualified `"mod:<stem>::<fn>"` entries.
+    #[must_use]
+    pub fn exported_fn_returns_for_path(&self, rel_path: &str) -> BTreeMap<String, String> {
+        let mut out = self.exported_fn_returns();
+        if let Some(stem) = module_stem_from_path(rel_path) {
+            for (fn_name, ret) in &self.local_fn_returns {
+                out.insert(format!("mod:{stem}::{fn_name}"), ret.clone());
+            }
+        }
+        out
+    }
+
+    /// Returns this file's locally declared type field maps.
+    #[must_use]
+    pub fn exported_type_fields(&self) -> BTreeMap<String, BTreeMap<String, String>> {
+        self.local_type_fields.clone()
+    }
+
+    /// Returns this file's locally declared nominal type names.
+    #[must_use]
+    pub fn exported_declared_types(&self) -> Vec<String> {
+        self.local_declared_types.iter().cloned().collect()
+    }
+
+    /// Returns this file's locally declared newtype facts.
+    #[must_use]
+    pub fn exported_newtypes(&self) -> BTreeMap<String, NewtypeFacts> {
+        self.local_newtypes.clone()
+    }
+
+    /// Returns a flat map of local variable bindings to their inferred/annotated types.
+    #[must_use]
+    pub fn flat_summary(&self) -> BTreeMap<String, String> {
+        let mut out = BTreeMap::new();
+        for scope in &self.scopes {
+            for (name, entries) in &scope.bindings {
+                if let Some((_, Some(ty))) = entries.last() {
+                    out.insert(name.clone(), ty.clone());
+                }
+            }
+        }
+        out
+    }
+
+    /// Returns all known nominal type names declared or indexed in this environment.
+    #[must_use]
+    pub fn known_type_names(&self) -> BTreeSet<String> {
+        let mut out = self.local_declared_types.clone();
+        out.extend(self.type_fields.keys().cloned());
+        out.extend(self.type_aliases.keys().cloned());
+        out.extend(self.newtypes.keys().cloned());
+        out
+    }
+
+    /// Returns `true` if `name` was imported in this file.
+    #[must_use]
+    pub fn is_imported_symbol(&self, name: &str) -> bool {
+        self.imported_fn_sources.contains_key(name)
+    }
+}
+
+fn is_java_boxed_owner(owner: &str) -> bool {
+    matches!(
+        owner,
+        "Integer" | "Long" | "Double" | "Float" | "Short" | "Byte" | "Boolean" | "BigDecimal"
+    )
+}
+
+fn unwrap_container_elem(raw_ty: &str) -> Option<String> {
+    braces_ir::unwrap_strict_nullable_type(raw_ty, false)
+        .or_else(|| braces_ir::unwrap_map_kv_types(raw_ty).map(|(_, v)| v))
+        .or_else(|| braces_ir::unwrap_sequence_elem_type(raw_ty))
 }

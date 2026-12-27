@@ -66,20 +66,22 @@ pub fn run_tlc_model_check(
     cfg_path: &Path,
 ) -> Result<TlcRunVerdict, FormalError> {
     let closure = scan_spec_closure(&spec.tla_path, ctx.search_dirs)?;
-    let cfg_bytes = fs::read(cfg_path)?;
-    let cfg_raw = String::from_utf8_lossy(&cfg_bytes);
+    let cfg_raw = braces_ir::read_bounded_regular_file(cfg_path, 2 * 1024 * 1024, "TLA+ cfg")
+        .map_err(|e| FormalError::ConfigPragma(e.to_string()))?;
     let cfg_meta = parse_cfg_metadata(&cfg_raw)?;
     let rel_cfg = rel_display(ctx.repo_root, cfg_path);
-
+    if let Some(vacuous) = check_vacuous_pass_cfg(&spec.module_name, &rel_cfg, &cfg_meta) {
+        return Ok(vacuous);
+    }
+    let cfg_bytes = cfg_raw.as_bytes();
     let cache = open_cache(ctx);
     let slot_id = [FORMAL_CACHE_SLOT_ID, ":", &rel_cfg].concat();
-    let cache_key = compute_tlc_cache_key(ctx, &closure.closure_blake3, &cfg_bytes);
+    let cache_key = compute_tlc_cache_key(ctx, &closure.closure_blake3, cfg_bytes);
     if let Some(c) = cache.as_ref()
         && c.check_toolchain_pass(&slot_id, &cache_key)
     {
         return Ok(cached_pass_verdict(&spec.module_name, rel_cfg));
     }
-
     let raw_out = invoke_tlc_process(ctx, &spec.tla_path, cfg_path, false, &[])?;
     let parsed = parse_tlc_tool_output(&raw_out.stdout, &raw_out.stderr);
     let target = VerdictTarget {
@@ -93,7 +95,6 @@ pub fn run_tlc_model_check(
         &cfg_meta,
         ctx.formal_cfg.require_action_coverage,
     );
-
     if verdict.passed
         && let Some(c) = cache.as_ref()
     {
@@ -101,6 +102,32 @@ pub fn run_tlc_model_check(
         c.try_record_toolchain_pass(&slot_id, &cache_key, &mut tel);
     }
     Ok(verdict)
+}
+
+fn check_vacuous_pass_cfg(
+    module_name: &str,
+    rel_cfg: &str,
+    cfg_meta: &CfgMetadata,
+) -> Option<TlcRunVerdict> {
+    if cfg_meta.expectation != TestExpectation::Pass
+        || !cfg_meta.invariants.is_empty()
+        || !cfg_meta.properties.is_empty()
+    {
+        return None;
+    }
+    Some(TlcRunVerdict {
+        module_name: module_name.to_string(),
+        cfg_path: rel_cfg.to_string(),
+        passed: false,
+        cache_hit: false,
+        exit_code: 1,
+        total_states: 0,
+        distinct_states: 0,
+        violated_targets: Vec::new(),
+        zero_hit_actions: Vec::new(),
+        action_counts: BTreeMap::new(),
+        diagnostic: Some("vacuous `.cfg`: declares 0 INVARIANT and 0 PROPERTY checks".to_string()),
+    })
 }
 
 pub(crate) fn invoke_tlc_process(
@@ -139,6 +166,7 @@ fn build_tlc_command(
     let cp = build_classpath(ctx.toolchain);
     let lib_prop = build_tla_library_prop(work_dir, ctx.search_dirs);
     let mut cmd = Command::new(&ctx.toolchain.java_bin);
+    crate::provers::common::sanitize_prover_env(&mut cmd);
     cmd.args(["-XX:-UsePerfData", "-Duser.language=en", "-Duser.country=US"]);
     if !lib_prop.is_empty() {
         cmd.arg(format!("-DTLA-Library={lib_prop}"));
@@ -168,19 +196,25 @@ pub(crate) fn parse_tlc_tool_output(stdout: &str, stderr: &str) -> ParsedTlcOutp
     let mut cursor = combined.as_str();
     let mut non_trace_text = String::new();
     while let Some(start) = cursor.find("@!@!@STARTMSG ") {
-        non_trace_text.push_str(&cursor[..start]);
-        let after = &cursor[start + "@!@!@STARTMSG ".len()..];
+        if let Some(prefix) = cursor.get(..start) {
+            non_trace_text.push_str(prefix);
+        }
+        let Some(after) = cursor.get(start + "@!@!@STARTMSG ".len()..) else {
+            break;
+        };
         let Some(hdr_end) = after.find("@!@!@") else {
             break;
         };
-        let header = after[..hdr_end].trim();
-        let body_start = &after[hdr_end + "@!@!@".len()..];
+        let header = after.get(..hdr_end).map_or("", str::trim);
+        let Some(body_start) = after.get(hdr_end + "@!@!@".len()..) else {
+            break;
+        };
         let Some(end_rel) = body_start.find("@!@!@ENDMSG ") else {
             break;
         };
-        let body = body_start[..end_rel].trim();
+        let body = body_start.get(..end_rel).map_or("", str::trim);
         process_tlc_message(header, body, &mut parsed);
-        cursor = &body_start[end_rel + "@!@!@ENDMSG ".len()..];
+        cursor = body_start.get(end_rel + "@!@!@ENDMSG ".len()..).unwrap_or("");
     }
     non_trace_text.push_str(cursor);
     if non_trace_text.contains("Semantic errors:")
@@ -488,7 +522,14 @@ fn collect_zero_hit_actions(tlc_out: &ParsedTlcOutput, cfg_meta: &CfgMetadata) -
         let allowed = cfg_meta
             .allow_unreachable_actions
             .iter()
-            .any(|a| a == action_name || loc.contains(&format!("of module {a}")));
+            .any(|a| {
+                a == action_name
+                    || loc
+                        .split("of module ")
+                        .nth(1)
+                        .and_then(|rest| rest.split_whitespace().next())
+                        .is_some_and(|m| m.trim_end_matches([',', '.', ')']) == a)
+            });
         if !allowed {
             zeros.push(action_name.clone());
         }

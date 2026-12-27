@@ -1,35 +1,31 @@
-use std::collections::BTreeMap;
-use std::fs;
+use std::collections::BTreeSet;
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
 use braces_db::{CacheTelemetry, SlotCache};
-use braces_ir::{DaemonConfig, IgnoreMatcher, MutationConfig};
+use braces_ir::{DaemonConfig, IgnoreMatcher, MutationConfig, read_bounded_regular_file};
 use braces_sandbox::run_supervised;
 use braces_syntax::is_test_path;
 use tempfile::TempDir;
 
 use crate::MutateError;
 use crate::diff_scope::{ScopedDiffBundle, build_production_diff_bundle};
-use crate::ingest::{IngestOptions, MutationReport, ingest_mutation_report};
+use crate::ingest::{IngestOptions, MutationReport, evaluate_mutation_report_with_skips};
+use crate::skip_audit::{
+    AuditedSkipContext, load_repo_waivers_opt, load_require_waiver_ids_flag, today_iso_date_utc,
+};
 
-const MUTATE_CACHE_SLOT_ID: &str = "braces-mutate-v2";
+const MUTATE_CACHE_SLOT_ID: &str = "braces-mutate-v4";
+const MAX_REPORT_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_STREAM_HASH_BYTES: u64 = 16 * 1024 * 1024;
 const CONFIG_FINGERPRINT_NAMES: &[&str] = &[
-    "Cargo.toml",
-    "Cargo.lock",
-    "mutants.toml",
-    ".cargo/mutants.toml",
-    "package.json",
-    "pyproject.toml",
-    "pom.xml",
-    "build.gradle",
-    "build.gradle.kts",
-    "stryker.config.json",
-    "stryker.config.mjs",
-    "stryker.config.cjs",
-    "stryker.config.js",
-    "mutmut_config.py",
+    "Cargo.toml", "Cargo.lock", "mutants.toml", ".cargo/mutants.toml",
+    "config/braces_waivers.toml", "package.json", "pyproject.toml", "pom.xml",
+    "build.gradle", "build.gradle.kts", "stryker.config.json", "stryker.config.mjs",
+    "stryker.config.cjs", "stryker.config.js", "mutmut_config.py",
 ];
 
 /// Execution context for running a diff-scoped external mutation gate.
@@ -64,8 +60,10 @@ pub fn run_external_mutation_gate(ctx: &MutationExecCtx<'_>) -> Result<MutationR
     let bin_path = resolve_safe_executable(&ctx.cfg.command[0], &safe_path)?;
     let bin_blake3 = hash_effective_binaries(&bin_path, &ctx.cfg.command, &safe_path)?;
     let extra_merkle = compute_test_and_config_merkle(ctx.repo_root, ctx.ignores);
+    let today_iso = today_iso_date_utc();
     let cache = open_cache(ctx);
-    let merkle_key = compute_mutation_merkle_key(ctx, &bundle, &bin_blake3, &extra_merkle);
+    let merkle_key =
+        compute_mutation_merkle_key(ctx, &bundle, &bin_blake3, &extra_merkle, &today_iso);
 
     if let Some(c) = cache.as_ref()
         && c.check_toolchain_pass(MUTATE_CACHE_SLOT_ID, &merkle_key)
@@ -141,14 +139,86 @@ fn invoke_and_ingest(
         return Err(missing_report_error(ctx, env.out_dir, &output));
     };
 
-    let raw = fs::read_to_string(&path)?;
+    let raw = read_bounded_regular_file(&path, MAX_REPORT_BYTES, "mutation report")
+        .map_err(|e| MutateError::ReportParse(e.to_string()))?;
     let opts = IngestOptions {
         format: ctx.cfg.report_format,
         min_kill_ratio: ctx.cfg.min_kill_ratio,
         hunks: &bundle.hunks,
         require_non_empty_on_mutable_diff: true,
     };
-    ingest_mutation_report(&raw, &opts)
+    let waivers = load_repo_waivers_opt(ctx.repo_root)?;
+    let today_iso = today_iso_date_utc();
+    let require_waiver_ids = load_require_waiver_ids_flag(ctx.repo_root);
+    let skip_ctx = AuditedSkipContext {
+        repo_root: ctx.repo_root,
+        waivers: waivers.as_ref(),
+        today_iso: &today_iso,
+        require_waiver_ids,
+    };
+    evaluate_mutation_report_with_skips(&raw, &opts, &skip_ctx)
+}
+
+/// Appends native diff-scoping CLI flags for known external mutation runners
+/// (`cargo-mutants --in-diff`, Stryker `--mutate`, PIT `scmMutationCoverage`, `mutmut`).
+pub fn augment_native_in_diff_args(
+    program: &str,
+    args: &mut Vec<String>,
+    diff_str: &str,
+    changed_files: &[String],
+) {
+    let prog_leaf = Path::new(program)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(program)
+        .to_ascii_lowercase();
+    if is_cargo_mutants_cmd(&prog_leaf, args) {
+        if !has_cli_flag(args, "--in-diff") {
+            args.push("--in-diff".to_string());
+            args.push(diff_str.to_string());
+        }
+        return;
+    }
+    augment_polyglot_in_diff_args(&prog_leaf, args, changed_files);
+}
+
+fn is_cargo_mutants_cmd(prog_leaf: &str, args: &[String]) -> bool {
+    prog_leaf == "cargo-mutants"
+        || (prog_leaf == "cargo" && args.first().is_some_and(|a| a == "mutants"))
+}
+
+fn has_cli_flag(args: &[String], flag: &str) -> bool {
+    let prefix = format!("{flag}=");
+    args.iter().any(|a| a == flag || a.starts_with(&prefix))
+}
+
+fn augment_polyglot_in_diff_args(prog_leaf: &str, args: &mut Vec<String>, changed_files: &[String]) {
+    if is_stryker_cmd(prog_leaf, args) {
+        if !changed_files.is_empty() && !has_cli_flag(args, "--mutate") {
+            args.push("--mutate".to_string());
+            args.push(changed_files.join(","));
+        }
+        return;
+    }
+    if is_pitest_cmd(prog_leaf, args) {
+        if !args.iter().any(|a| a.contains("scmMutationCoverage")) {
+            args.push("-DscmMutationCoverage=true".to_string());
+        }
+        return;
+    }
+    if prog_leaf == "mutmut" && !changed_files.is_empty() && !has_cli_flag(args, "--paths-to-mutate")
+    {
+        args.push(format!("--paths-to-mutate={}", changed_files.join(",")));
+    }
+}
+
+fn is_stryker_cmd(prog_leaf: &str, args: &[String]) -> bool {
+    prog_leaf.contains("stryker") || args.iter().any(|a| a.to_ascii_lowercase().contains("stryker"))
+}
+
+fn is_pitest_cmd(prog_leaf: &str, args: &[String]) -> bool {
+    matches!(prog_leaf, "mvn" | "mvnw" | "gradle" | "gradlew")
+        && args.iter().any(|a| a.to_ascii_lowercase().contains("pitest"))
 }
 
 fn build_mutation_command(
@@ -158,16 +228,13 @@ fn build_mutation_command(
     diff_str: &str,
     out_str: &str,
 ) -> Command {
-    let changed_csv = bundle
-        .hunks
+    let changed_files: Vec<String> = bundle.hunks.iter().map(|h| h.file_path.clone()).collect();
+    let changed_csv = changed_files.join(",");
+    let mut args: Vec<String> = ctx.cfg.command[1..]
         .iter()
-        .map(|h| h.file_path.as_str())
-        .collect::<Vec<_>>()
-        .join(",");
-    let args: Vec<String> = ctx.cfg.command[1..]
-        .iter()
-        .map(|a| expand_placeholders(a, diff_str, out_str))
+        .map(|a| expand_placeholders(a, diff_str, out_str, &changed_csv))
         .collect();
+    augment_native_in_diff_args(&ctx.cfg.command[0], &mut args, diff_str, &changed_files);
     let mut cmd = Command::new(env.bin_path);
     cmd.args(&args)
         .current_dir(ctx.repo_root)
@@ -209,10 +276,11 @@ fn file_stamp(path: &Path) -> Option<FileStamp> {
     })
 }
 
-fn expand_placeholders(template: &str, diff_str: &str, out_str: &str) -> String {
+fn expand_placeholders(template: &str, diff_str: &str, out_str: &str, changed_csv: &str) -> String {
     template
         .replace("{diff_file}", diff_str)
         .replace("{out_dir}", out_str)
+        .replace("{changed_files}", changed_csv)
 }
 
 fn resolve_configured_report_path(
@@ -225,7 +293,7 @@ fn resolve_configured_report_path(
     if trimmed.is_empty() {
         return None;
     }
-    let expanded = expand_placeholders(trimmed, diff_str, out_str);
+    let expanded = expand_placeholders(trimmed, diff_str, out_str, "");
     let p = PathBuf::from(&expanded);
     Some(if p.is_absolute() { p } else { repo_root.join(p) })
 }
@@ -236,7 +304,7 @@ fn locate_fresh_report_file(
     out_dir: &Path,
 ) -> Option<PathBuf> {
     if let Some(target) = static_target
-        && target.is_file()
+        && fs::symlink_metadata(target).is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
     {
         let post_stamp = file_stamp(target);
         if pre_stamp.is_none() || post_stamp != pre_stamp {
@@ -250,7 +318,9 @@ fn locate_fresh_report_file(
         out_dir.join("mutations.xml"),
         out_dir.join("report.jsonl"),
     ];
-    candidates.into_iter().find(|p| p.is_file())
+    candidates.into_iter().find(|p| {
+        fs::symlink_metadata(p).is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
+    })
 }
 
 fn sanitize_path_env() -> String {
@@ -366,37 +436,55 @@ fn hash_effective_binaries(
 
 fn compute_test_and_config_merkle(repo_root: &Path, ignores: &[String]) -> String {
     let matcher = IgnoreMatcher::compile_lossy(ignores);
-    let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut rel_paths: BTreeSet<String> = BTreeSet::new();
     for rel in CONFIG_FINGERPRINT_NAMES {
         let abs = repo_root.join(rel);
-        if abs.is_file()
-            && let Ok(bytes) = fs::read(&abs)
-        {
-            files.insert((*rel).to_string(), bytes);
+        if fs::symlink_metadata(&abs).is_ok_and(|m| m.is_file() && !m.file_type().is_symlink()) {
+            rel_paths.insert((*rel).to_string());
         }
     }
-    collect_test_files_for_merkle(repo_root, repo_root, &matcher, &mut files);
+    collect_test_files_for_merkle(repo_root, repo_root, &matcher, &mut rel_paths);
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"braces:mutate-aux:v1\0");
-    for (rel, bytes) in files {
-        hasher.update(rel.as_bytes());
-        hasher.update(b"\0");
-        hasher.update(blake3::hash(&bytes).as_bytes());
-        hasher.update(b"\0");
+    hasher.update(b"braces:mutate-aux:v2\0");
+    for rel in rel_paths {
+        let abs = repo_root.join(&rel);
+        if let Some(digest) = hash_regular_file_streaming(&abs) {
+            hasher.update(rel.as_bytes());
+            hasher.update(b"\0");
+            hasher.update(digest.as_bytes());
+            hasher.update(b"\0");
+        }
     }
     hasher.finalize().to_hex().to_string()
+}
+
+fn hash_regular_file_streaming(path: &Path) -> Option<blake3::Hash> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return None;
+    }
+    let file = File::open(path).ok()?;
+    let mut hasher = blake3::Hasher::new();
+    let _ = hasher.update_reader(&mut file.take(MAX_STREAM_HASH_BYTES)).ok()?;
+    Some(hasher.finalize())
 }
 
 fn collect_test_files_for_merkle(
     root: &Path,
     dir: &Path,
     matcher: &IgnoreMatcher,
-    out: &mut BTreeMap<String, Vec<u8>>,
+    out: &mut BTreeSet<String>,
 ) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
         let path = entry.path();
         let Ok(rel) = path.strip_prefix(root) else {
             continue;
@@ -405,12 +493,10 @@ fn collect_test_files_for_merkle(
         if should_skip_walk_entry(&norm, matcher) {
             continue;
         }
-        if path.is_dir() {
+        if ft.is_dir() {
             collect_test_files_for_merkle(root, &path, matcher, out);
-        } else if is_test_path(&norm)
-            && let Ok(bytes) = fs::read(&path)
-        {
-            out.insert(norm, bytes);
+        } else if ft.is_file() && is_test_path(&norm) {
+            out.insert(norm);
         }
     }
 }
@@ -431,9 +517,10 @@ fn compute_mutation_merkle_key(
     bundle: &ScopedDiffBundle,
     bin_blake3: &str,
     extra_merkle: &str,
+    today_iso: &str,
 ) -> String {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"braces:mutate-pass:v3\0");
+    hasher.update(b"braces:mutate-pass:v4\0");
     for arg in &ctx.cfg.command {
         hasher.update(arg.as_bytes());
         hasher.update(b"\x1f");
@@ -450,6 +537,8 @@ fn compute_mutation_merkle_key(
     hasher.update(ctx.sources_merkle.as_bytes());
     hasher.update(b"\0");
     hasher.update(extra_merkle.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(today_iso.as_bytes());
     hasher.update(b"\0");
     hasher.update(&ctx.cfg.min_kill_ratio.to_bits().to_le_bytes());
     hasher.finalize().to_hex().to_string()
@@ -484,6 +573,8 @@ fn skipped_report() -> MutationReport {
         survived: 0,
         no_coverage: 0,
         timed_out: 0,
+        suppressed: 0,
+        waived_skips: 0,
         unviable: 0,
         kill_ratio: 1.0,
         passed: true,
@@ -500,6 +591,8 @@ fn cached_pass_report() -> MutationReport {
         survived: 0,
         no_coverage: 0,
         timed_out: 0,
+        suppressed: 0,
+        waived_skips: 0,
         unviable: 0,
         kill_ratio: 1.0,
         passed: true,

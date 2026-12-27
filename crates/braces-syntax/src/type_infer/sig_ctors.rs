@@ -9,37 +9,17 @@ use crate::ast_utils::is_non_comment_named;
 use crate::escape_hatches::is_rust_cfg_test_item;
 
 const RUST_GUARD_MACROS: &[&str] = &[
-    "assert",
-    "assert_eq",
-    "assert_ne",
-    "debug_assert",
-    "debug_assert_eq",
-    "debug_assert_ne",
-    "panic",
-    "ensure",
-    "bail",
-    "unreachable",
+    "assert", "assert_eq", "assert_ne", "debug_assert", "debug_assert_eq", "debug_assert_ne",
+    "panic", "ensure", "bail", "unreachable",
 ];
 
 const RUST_GUARD_CALLEES: &[&str] = &[
-    "validate",
-    "check",
-    "try_from",
-    "try_into",
-    "clamp",
-    "expect",
-    "new_checked",
+    "validate", "check", "try_from", "try_into", "clamp", "expect", "new_checked",
 ];
 
 const JVM_GUARD_CALLEES: &[&str] = &[
-    "require",
-    "requireNotNull",
-    "check",
-    "checkNotNull",
-    "requireNonNull",
-    "checkArgument",
-    "checkState",
-    "validate",
+    "require", "requireNotNull", "check", "checkNotNull", "requireNonNull", "checkArgument",
+    "checkState", "validate",
 ];
 
 /// Returns `true` when a Java/Kotlin constructor or `init` block contains an AST-level validation guard.

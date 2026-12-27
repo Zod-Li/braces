@@ -1,18 +1,19 @@
-use std::fs;
 use std::path::Path;
 
 use braces_formal::{
-    DiscoveredSpec, TlcExecCtx, TlcRunVerdict, TraceVerifyReport, discover_spec_suite,
-    discover_tlc_toolchain, run_tlc_model_check, scan_spec_closure, verify_spec_trace,
+    ApalacheCheckSpec, DiscoveredSpec, FormalToolStatus, ProverDriver, ProverExecCtx, TlcExecCtx,
+    TlcRunVerdict, TraceVerifyReport, discover_spec_suite, discover_tlc_toolchain,
+    generate_refinement_harnesses, run_apalache_inductive_check, run_prover_driver,
+    run_tlc_model_check, scan_spec_closure, verify_spec_trace,
 };
-use braces_ir::{BracesManifest, FormalProfile, MutationReportFormat, SandboxRole};
+use braces_ir::{BracesManifest, FormalProfile, MutationReportFormat, Principal};
 use serde_json::json;
 use braces_mutate::{
     IngestOptions, MutationExecCtx, MutationReport, ingest_mutation_report,
     project_blind_tdd_summary, run_external_mutation_gate,
 };
 
-use crate::cli_args::{FormalAction, MutateAction};
+use crate::cli_args::{FormalAction, MutateAction, OutputFormat};
 use crate::commands::{EXIT_ERROR, EXIT_GATE_VIOLATION, EXIT_OK, load_manifest_ok};
 use crate::pipeline::run_full_pipeline_default_suite;
 
@@ -37,8 +38,8 @@ pub fn cmd_mutate(action: MutateAction, repo_root: &Path, config_opt: Option<&Pa
 fn is_blind_tdd_env() -> bool {
     std::env::var("BRACES_SANDBOX_ROLE")
         .ok()
-        .and_then(|r| r.parse::<SandboxRole>().ok())
-        == Some(SandboxRole::BlindTdd)
+        .and_then(|r| r.parse::<Principal>().ok())
+        == Some(Principal::BlindTester)
 }
 
 fn print_role_scoped_mutation(
@@ -76,15 +77,23 @@ fn run_mutate_import(
     let Ok((manifest, _)) = load_manifest_ok(repo_root, config_opt) else {
         return EXIT_ERROR;
     };
-    let raw = match fs::read_to_string(report_path) {
+    let raw = match braces_ir::read_bounded_regular_file(
+        report_path,
+        32 * 1024 * 1024,
+        "mutation report",
+    ) {
         Ok(s) => s,
         Err(e) => return report_mutate_error(&e),
     };
+    let min_kill = min_kill_ratio_opt
+        .map_or(manifest.mutation.min_kill_ratio, |v| {
+            v.max(manifest.mutation.min_kill_ratio)
+        });
     let opts = IngestOptions {
         format,
-        min_kill_ratio: min_kill_ratio_opt.unwrap_or(manifest.mutation.min_kill_ratio),
+        min_kill_ratio: min_kill,
         hunks: &[],
-        require_non_empty_on_mutable_diff: false,
+        require_non_empty_on_mutable_diff: true,
     };
     match ingest_mutation_report(&raw, &opts) {
         Ok(rep) => {
@@ -142,53 +151,145 @@ pub fn cmd_formal(action: FormalAction, repo_root: &Path, config_opt: Option<&Pa
     let Ok((manifest, _)) = load_manifest_ok(repo_root, config_opt) else {
         return EXIT_ERROR;
     };
+    dispatch_formal_action(action, repo_root, &manifest)
+}
+
+fn dispatch_formal_action(action: FormalAction, repo_root: &Path, manifest: &BracesManifest) -> u8 {
     match action {
-        FormalAction::Inspect { spec } => run_formal_inspect(repo_root, &manifest, spec.as_deref()),
-        FormalAction::Check {
-            spec,
-            profile,
-            tlc_jar,
-            no_cache,
-        } => run_formal_check(
-            repo_root,
-            &manifest,
-            &FormalRunArgs {
-                spec: spec.as_deref(),
-                profile: profile.map_or(manifest.formal.default_profile, Into::into),
-                tlc_jar: tlc_jar.as_deref(),
-                use_cache: !no_cache,
-            },
-        ),
-        FormalAction::Test {
-            spec,
-            tlc_jar,
-            no_cache,
-        } => run_formal_test(
-            repo_root,
-            &manifest,
-            &FormalRunArgs {
-                spec: spec.as_deref(),
-                profile: manifest.formal.default_profile,
-                tlc_jar: tlc_jar.as_deref(),
-                use_cache: !no_cache,
-            },
-        ),
-        FormalAction::VerifyTraces {
-            spec,
-            traces,
-            tlc_jar,
-            no_cache,
-        } => run_formal_verify_traces(
-            repo_root,
-            &manifest,
-            &FormalRunArgs {
-                spec: spec.as_deref(),
-                profile: FormalProfile::Smoke,
-                tlc_jar: tlc_jar.as_deref(),
-                use_cache: !no_cache,
-            },
-            traces.as_deref(),
-        ),
+        FormalAction::Inspect { spec } => run_formal_inspect(repo_root, manifest, spec.as_deref()),
+        FormalAction::Check { spec, profile, tlc_jar, no_cache } => {
+            let prof = profile.map_or(manifest.formal.default_profile, Into::into);
+            let args = FormalRunArgs { spec: spec.as_deref(), profile: prof, tlc_jar: tlc_jar.as_deref(), use_cache: !no_cache };
+            run_formal_check(repo_root, manifest, &args)
+        }
+        FormalAction::Test { spec, tlc_jar, no_cache } => {
+            let args = FormalRunArgs { spec: spec.as_deref(), profile: manifest.formal.default_profile, tlc_jar: tlc_jar.as_deref(), use_cache: !no_cache };
+            run_formal_test(repo_root, manifest, &args)
+        }
+        FormalAction::VerifyTraces { spec, traces, tlc_jar, no_cache } => {
+            let args = FormalRunArgs { spec: spec.as_deref(), profile: FormalProfile::Smoke, tlc_jar: tlc_jar.as_deref(), use_cache: !no_cache };
+            run_formal_verify_traces(repo_root, manifest, &args, traces.as_deref())
+        }
+        FormalAction::GenHarness { out, format } => run_formal_gen_harness(repo_root, out.as_deref(), format),
+        FormalAction::Apalache { spec, init, next, ind_inv, expected_sha256 } => {
+            let params = ApalacheCliParams { init: &init, next: &next, ind_inv: &ind_inv, expected_sha256: expected_sha256.as_deref() };
+            run_formal_apalache(repo_root, manifest, &spec, &params)
+        }
+        FormalAction::Verify { driver, target, proof, format } => {
+            let ctx = ProverExecCtx { repo_root, formal_cfg: &manifest.formal, target_path: &target, proof_path: proof.as_deref() };
+            run_formal_verify(driver.into(), &ctx, format)
+        }
+    }
+}
+
+fn run_formal_verify(driver: ProverDriver, ctx: &ProverExecCtx<'_>, format: OutputFormat) -> u8 {
+    match run_prover_driver(driver, ctx) {
+        Ok(receipt) => {
+            print_formal_verify_receipt(&receipt, format);
+            match receipt.status.as_str() {
+                "passed" => EXIT_OK,
+                "unavailable" => crate::commands::EXIT_INDETERMINATE,
+                _ => EXIT_GATE_VIOLATION,
+            }
+        }
+        Err(e) => {
+            eprintln!("[braces formal verify] {e}");
+            EXIT_ERROR
+        }
+    }
+}
+
+fn print_formal_verify_receipt(receipt: &braces_ir::FormalProofReceipt, format: OutputFormat) {
+    if format == OutputFormat::Json {
+        if let Ok(json) = serde_json::to_string_pretty(receipt) {
+            println!("{json}");
+        }
+        return;
+    }
+    println!(
+        "[braces formal verify] driver={} target={} status={} assurance={}",
+        receipt.driver,
+        receipt.target_path,
+        receipt.status,
+        receipt.granted_assurance.as_str()
+    );
+    for reason in &receipt.rejection_reasons {
+        eprintln!("[braces formal verify] {reason}");
+    }
+}
+
+struct ApalacheCliParams<'a> {
+    init: &'a str,
+    next: &'a str,
+    ind_inv: &'a str,
+    expected_sha256: Option<&'a str>,
+}
+
+fn run_formal_gen_harness(repo_root: &Path, out_dir: Option<&Path>, format: OutputFormat) -> u8 {
+    match generate_refinement_harnesses(repo_root, out_dir) {
+        Ok(report) => {
+            if format == OutputFormat::Json {
+                if let Ok(json) = serde_json::to_string_pretty(&report) {
+                    println!("{json}");
+                }
+            } else {
+                for h in &report.generated {
+                    println!(
+                        "// === {} ({}, {}) ===\n{}",
+                        h.suggested_filename, h.target_lang, h.source_file, h.content
+                    );
+                }
+                eprintln!(
+                    "[braces formal gen-harness] generated={} written={}",
+                    report.generated.len(),
+                    report.written_files.len()
+                );
+            }
+            EXIT_OK
+        }
+        Err(e) => {
+            eprintln!("[braces formal gen-harness] {e}");
+            EXIT_ERROR
+        }
+    }
+}
+
+fn run_formal_apalache(
+    repo_root: &Path,
+    manifest: &BracesManifest,
+    spec_path: &Path,
+    params: &ApalacheCliParams<'_>,
+) -> u8 {
+    let resolved = match super::codemod_verify::validate_spec_path_inside_repo(repo_root, spec_path) {
+        Ok(p) => p,
+        Err(msg) => {
+            eprintln!("[braces formal apalache] {msg}");
+            return EXIT_ERROR;
+        }
+    };
+    let check_spec = ApalacheCheckSpec {
+        spec_path: &resolved,
+        init: params.init,
+        next: params.next,
+        ind_inv: params.ind_inv,
+        expected_sha256: params.expected_sha256,
+        timeout_secs: manifest.formal.timeout_secs,
+    };
+    match run_apalache_inductive_check(&check_spec) {
+        Ok(report) => {
+            if let Ok(json) = serde_json::to_string_pretty(&report) {
+                println!("{json}");
+            }
+            match report.status {
+                FormalToolStatus::Passed => EXIT_OK,
+                FormalToolStatus::Failed => EXIT_GATE_VIOLATION,
+                FormalToolStatus::Unavailable => crate::commands::EXIT_INDETERMINATE,
+            }
+        }
+        Err(e) => {
+            eprintln!("[braces formal apalache] {e}");
+            EXIT_ERROR
+        }
     }
 }
 
@@ -240,6 +341,10 @@ fn run_formal_inspect(
                 return EXIT_ERROR;
             }
         };
+        if let Err(e) = validate_spec_cfgs(spec) {
+            eprintln!("[braces formal] {e}");
+            return EXIT_ERROR;
+        }
         items.push(json!({
             "module_name": spec.module_name,
             "tla_path": spec.tla_path,
@@ -261,6 +366,19 @@ fn run_formal_inspect(
         println!("{pretty}");
     }
     EXIT_OK
+}
+
+fn validate_spec_cfgs(spec: &braces_formal::DiscoveredSpec) -> Result<(), String> {
+    for cfg_path in [spec.smoke_cfg.as_deref(), spec.deep_cfg.as_deref()]
+        .into_iter()
+        .flatten()
+    {
+        let raw = braces_ir::read_bounded_regular_file(cfg_path, 2 * 1024 * 1024, "TLA+ cfg")
+            .map_err(|e| format!("failed to read `{}`: {e}", cfg_path.display()))?;
+        braces_formal::parse_cfg_metadata(&raw)
+            .map_err(|e| format!("invalid `.cfg` `{}`: {e}", cfg_path.display()))?;
+    }
+    Ok(())
 }
 
 fn run_formal_check(

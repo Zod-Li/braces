@@ -3,8 +3,6 @@ mod commands;
 mod mcp_backend;
 mod pipeline;
 mod provenance;
-mod sig_slice;
-mod sig_sym_deps;
 mod slice_eval;
 mod toolchain;
 mod workspace_root;
@@ -91,11 +89,35 @@ fn dispatch_analysis(cmd: Command) -> u8 {
         Command::Dag { root, path, config, format, no_cache } => {
             commands::core_cmds::cmd_dag(root.as_deref(), &path, config.as_deref(), format, !no_cache)
         }
-        Command::Contracts { root, path, config, format, no_cache } => {
+        Command::Contracts { action: _, root, path, config, format, no_cache } => {
             commands::core_cmds::cmd_contracts(root.as_deref(), &path, config.as_deref(), format, !no_cache)
         }
-        Command::Ratchet { action, path, config, no_cache } => {
-            commands::daemon_ratchet_cmds::cmd_ratchet(action, &path, config.as_deref(), !no_cache)
+        Command::Codemod { action, path, config } => {
+            commands::codemod_cmds::cmd_codemod(action, &path, config.as_deref())
+        }
+        Command::Ratchet {
+            action,
+            suppress_all,
+            prune_suppressions,
+            path,
+            config,
+            no_cache,
+        } => {
+            let resolved_action = if suppress_all {
+                cli_args::RatchetAction::SuppressAll
+            } else if prune_suppressions {
+                cli_args::RatchetAction::PruneSuppressions
+            } else if let Some(act) = action {
+                act
+            } else {
+                cli_args::RatchetAction::Stats
+            };
+            commands::ratchet_cmds::cmd_ratchet(
+                resolved_action,
+                &path,
+                config.as_deref(),
+                !no_cache,
+            )
         }
         other => dispatch_governance(other),
     }
@@ -122,6 +144,24 @@ fn dispatch_governance(cmd: Command) -> u8 {
         Command::Mcp { action, path, config } => {
             commands::sandbox_cmds::cmd_mcp(action, &path, config.as_deref())
         }
+        Command::AgentExec {
+            role,
+            agent,
+            prompt,
+            channel,
+            format,
+            ws,
+            cmd,
+        } => commands::sandbox_cmds::cmd_agent_exec(&commands::sandbox_cmds::AgentExecCliArgs {
+            role,
+            agent: &agent,
+            prompt: &prompt,
+            channel,
+            format,
+            repo_root: &ws.path,
+            config_opt: ws.config.as_deref(),
+            cmd: &cmd,
+        }),
         Command::Guard { action, path, config } => {
             commands::attest_cmds::cmd_guard(action, &path, config.as_deref())
         }
@@ -168,11 +208,14 @@ fn dispatch_packs(cmd: Command) -> u8 {
             commands::pack_cmds::cmd_list_rules(&path, config.as_deref(), lang.as_deref(), format)
         }
         Command::Init { path, force } => commands::pack_cmds::cmd_init(&path, force),
-        Command::Onboard { path, force, dry_run } => {
+        Command::Onboard { path, force, dry_run, select } => {
             commands::pack_cmds::cmd_onboard(&commands::pack_cmds::OnboardCliArgs {
                 repo_root: &path,
                 force,
                 dry_run,
+                agents: select.agents.as_deref(),
+                skills: select.skills.as_deref(),
+                languages: select.languages.as_deref(),
             })
         }
         _ => commands::EXIT_ERROR,

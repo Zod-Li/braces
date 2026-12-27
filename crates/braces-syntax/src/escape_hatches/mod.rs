@@ -54,6 +54,12 @@ pub(super) struct EscapeSpec<'a> {
     pub reason: Option<String>,
 }
 
+impl<'a> EscapeSpec<'a> {
+    pub(super) const fn new(rule_id: &'a str, kind: EscapeHatchKind, message: &'a str) -> Self {
+        Self { rule_id, kind, message, reason: None }
+    }
+}
+
 /// Scans a production source file for escape hatches across all supported languages.
 #[must_use]
 pub fn scan_escape_hatches(
@@ -117,12 +123,7 @@ fn emit_rust_cfg_test_if_forbidden(
     ctx: &mut EscapeScanCtx<'_>,
 ) {
     if ctx.policy.should_forbid_inline_tests_and_mocks() {
-        let spec = EscapeSpec {
-            rule_id: "escape-prod-inline-test",
-            kind: EscapeHatchKind::TestPollution,
-            message: "Disallow inline `#[cfg(test)]` / `#![cfg(test)]` items in production source files; move tests into isolated `tests/` suites",
-            reason: None,
-        };
+        let spec = EscapeSpec::new("escape-prod-inline-test", EscapeHatchKind::TestPollution, "Disallow inline `#[cfg(test)]` / `#![cfg(test)]` items in production source files; move tests into isolated `tests/` suites");
         let finding = build_escape_finding_cached(ctx.rel_path, ctx.lang, node, &spec, &mut ctx.alpha_cache);
         ctx.out.push(finding);
     }
@@ -161,12 +162,7 @@ fn check_node_escape(node: &Node<'_, StrDoc<BracesLang>>, ctx: &mut EscapeScanCt
 
 fn check_js_escape(node: &Node<'_, StrDoc<BracesLang>>, ctx: &mut EscapeScanCtx<'_>) {
     if node.kind() == "catch_clause" && lang_checks::is_empty_brace_block_child(node) {
-        let spec = EscapeSpec {
-            rule_id: "escape-js-empty-catch",
-            kind: EscapeHatchKind::SilentExceptionSwallow,
-            message: "Disallow empty `catch` blocks silently swallowing exceptions",
-            reason: None,
-        };
+        let spec = EscapeSpec::new("escape-js-empty-catch", EscapeHatchKind::SilentExceptionSwallow, "Disallow empty `catch` blocks silently swallowing exceptions");
         let finding = build_escape_finding_cached(ctx.rel_path, ctx.lang, node, &spec, &mut ctx.alpha_cache);
         ctx.out.push(finding);
     }
@@ -362,12 +358,7 @@ fn emit_suppression_hit(
 
 fn check_inline_test_pollution(node: &Node<'_, StrDoc<BracesLang>>, ctx: &mut EscapeScanCtx<'_>) {
     if ctx.lang == BracesLang::Rust && is_rust_test_fn(node) {
-        let spec = EscapeSpec {
-            rule_id: "escape-prod-inline-test",
-            kind: EscapeHatchKind::TestPollution,
-            message: "Disallow `#[test]` functions in production source files; move tests into isolated `tests/` suites",
-            reason: None,
-        };
+        let spec = EscapeSpec::new("escape-prod-inline-test", EscapeHatchKind::TestPollution, "Disallow `#[test]` functions in production source files; move tests into isolated `tests/` suites");
         let finding = build_escape_finding_cached(ctx.rel_path, ctx.lang, node, &spec, &mut ctx.alpha_cache);
         ctx.out.push(finding);
     }

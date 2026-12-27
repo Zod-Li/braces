@@ -2,11 +2,11 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-use braces_ir::{AgentKind, BracesManifest};
-use serde::{Deserialize, Serialize};
+use braces_ir::{AgentKind, BracesManifest, SkillKind};
 use serde_json::json;
 
 use crate::SandboxError;
+pub use crate::agent_merge::GeneratedAgentFile;
 use crate::agent_merge::reconcile_with_existing;
 use crate::embedded_skills::BUILTIN_SKILLS;
 
@@ -18,16 +18,6 @@ const PRE_COMMIT_SCRIPT: &str = "#!/usr/bin/env bash\n# Managed by braces — de
 pub enum SyncWriteMode {
     Apply,
     DryRun,
-}
-
-/// Generated native hook, MCP, skill, or Git hook artifact for a coding agent runtime.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GeneratedAgentFile {
-    pub agent: String,
-    pub rel_path: String,
-    pub content: String,
-    #[serde(default)]
-    pub executable: bool,
 }
 
 /// Generates zero-trust native hook, MCP, embedded skill, and Git pre-commit artifacts from `braces.toml`.
@@ -44,8 +34,9 @@ pub fn sync_agent_configs(
 
     let mut generated = Vec::new();
     let mut seen_paths = BTreeSet::new();
+    let selected_skills = manifest.project.skills.as_deref();
     for agent in agents {
-        for item in render_agent_files(agent)? {
+        for item in render_agent_files(agent, selected_skills)? {
             if seen_paths.insert(item.rel_path.clone())
                 && let Some(merged) = reconcile_with_existing(repo_root, item)?
             {
@@ -85,11 +76,10 @@ fn write_generated_files(
 }
 
 fn install_live_git_pre_commit(repo_root: &Path) -> Result<(), SandboxError> {
-    let git_dir = repo_root.join(".git");
-    if !git_dir.is_dir() {
+    let Some(dirs) = crate::session::resolve_git_dirs(repo_root) else {
         return Ok(());
-    }
-    let hook_path = git_dir.join("hooks").join("pre-commit");
+    };
+    let hook_path = dirs.common_dir.join("hooks").join("pre-commit");
     if hook_path.exists() {
         let existing = fs::read_to_string(&hook_path).unwrap_or_default();
         if !existing.contains(MANAGED_GIT_HOOK_MARKER) {
@@ -118,18 +108,24 @@ fn mark_executable(_path: &Path) -> Result<(), SandboxError> {
     Ok(())
 }
 
-fn render_agent_files(agent: AgentKind) -> Result<Vec<GeneratedAgentFile>, SandboxError> {
+fn render_agent_files(
+    agent: AgentKind,
+    selected_skills: Option<&[SkillKind]>,
+) -> Result<Vec<GeneratedAgentFile>, SandboxError> {
     let label = agent.as_str();
     match agent {
-        AgentKind::ClaudeCode => render_claude_files(label),
-        AgentKind::Antigravity => render_antigravity_files(label),
+        AgentKind::ClaudeCode => render_claude_files(label, selected_skills),
+        AgentKind::Antigravity => render_antigravity_files(label, selected_skills),
         AgentKind::Cursor => render_cursor_files(label),
-        AgentKind::OpenCode => render_opencode_files(label),
-        AgentKind::Codex => Ok(render_codex_files(label)),
+        AgentKind::OpenCode => render_opencode_files(label, selected_skills),
+        AgentKind::Codex => Ok(render_codex_files(label, selected_skills)),
     }
 }
 
-fn render_claude_files(agent: &str) -> Result<Vec<GeneratedAgentFile>, SandboxError> {
+fn render_claude_files(
+    agent: &str,
+    selected_skills: Option<&[SkillKind]>,
+) -> Result<Vec<GeneratedAgentFile>, SandboxError> {
     let mut out = vec![GeneratedAgentFile {
         agent: agent.to_string(),
         rel_path: ".claude/settings.json".to_string(),
@@ -145,11 +141,14 @@ fn render_claude_files(agent: &str) -> Result<Vec<GeneratedAgentFile>, SandboxEr
         }))?,
         executable: false,
     }];
-    out.extend(render_skills_under(agent, ".claude/skills"));
+    out.extend(render_skills_under(agent, ".claude/skills", selected_skills));
     Ok(out)
 }
 
-fn render_antigravity_files(agent: &str) -> Result<Vec<GeneratedAgentFile>, SandboxError> {
+fn render_antigravity_files(
+    agent: &str,
+    selected_skills: Option<&[SkillKind]>,
+) -> Result<Vec<GeneratedAgentFile>, SandboxError> {
     let mut out = vec![
         GeneratedAgentFile {
             agent: agent.to_string(),
@@ -192,7 +191,7 @@ fn render_antigravity_files(agent: &str) -> Result<Vec<GeneratedAgentFile>, Sand
             executable: false,
         },
     ];
-    out.extend(render_skills_under(agent, ".agents/skills"));
+    out.extend(render_skills_under(agent, ".agents/skills", selected_skills));
     Ok(out)
 }
 
@@ -226,7 +225,10 @@ fn render_cursor_files(agent: &str) -> Result<Vec<GeneratedAgentFile>, SandboxEr
     ])
 }
 
-fn render_opencode_files(agent: &str) -> Result<Vec<GeneratedAgentFile>, SandboxError> {
+fn render_opencode_files(
+    agent: &str,
+    selected_skills: Option<&[SkillKind]>,
+) -> Result<Vec<GeneratedAgentFile>, SandboxError> {
     let mut out = vec![GeneratedAgentFile {
         agent: agent.to_string(),
         rel_path: "opencode.json".to_string(),
@@ -238,11 +240,14 @@ fn render_opencode_files(agent: &str) -> Result<Vec<GeneratedAgentFile>, Sandbox
         }))?,
         executable: false,
     }];
-    out.extend(render_skills_under(agent, ".agents/skills"));
+    out.extend(render_skills_under(agent, ".agents/skills", selected_skills));
     Ok(out)
 }
 
-fn render_codex_files(agent: &str) -> Vec<GeneratedAgentFile> {
+fn render_codex_files(
+    agent: &str,
+    selected_skills: Option<&[SkillKind]>,
+) -> Vec<GeneratedAgentFile> {
     let mut out = vec![GeneratedAgentFile {
         agent: agent.to_string(),
         rel_path: ".codex/config.toml".to_string(),
@@ -257,13 +262,18 @@ fn render_codex_files(agent: &str) -> Vec<GeneratedAgentFile> {
         .join("\n"),
         executable: false,
     }];
-    out.extend(render_skills_under(agent, ".agents/skills"));
+    out.extend(render_skills_under(agent, ".agents/skills", selected_skills));
     out
 }
 
-fn render_skills_under(agent: &str, base_dir: &str) -> Vec<GeneratedAgentFile> {
+fn render_skills_under(
+    agent: &str,
+    base_dir: &str,
+    selected_skills: Option<&[SkillKind]>,
+) -> Vec<GeneratedAgentFile> {
     BUILTIN_SKILLS
         .iter()
+        .filter(|skill| is_skill_selected(skill.name, selected_skills))
         .map(|skill| GeneratedAgentFile {
             agent: agent.to_string(),
             rel_path: format!("{base_dir}/{}/SKILL.md", skill.name),
@@ -271,6 +281,13 @@ fn render_skills_under(agent: &str, base_dir: &str) -> Vec<GeneratedAgentFile> {
             executable: false,
         })
         .collect()
+}
+
+fn is_skill_selected(name: &str, selected_skills: Option<&[SkillKind]>) -> bool {
+    match selected_skills {
+        None => true,
+        Some(list) => list.iter().any(|kind| kind.as_str() == name),
+    }
 }
 
 fn render_git_pre_commit_file() -> GeneratedAgentFile {

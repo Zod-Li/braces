@@ -130,50 +130,20 @@ pub(super) fn check_python_escape(node: &Node<'_, StrDoc<BracesLang>>, ctx: &mut
             if !should_skip_py_type_node(node)
                 && is_python_any_type(node, &ctx.py_any_aliases, ctx.type_env) =>
         {
-            Some(EscapeSpec {
-                rule_id: "escape-py-dynamic-any",
-                kind: EscapeHatchKind::DynamicAny,
-                message: "Using `Any` type annotation to bypass static type checking",
-                reason: None,
-            })
+            Some(EscapeSpec::new("escape-py-dynamic-any", EscapeHatchKind::DynamicAny, "Using `Any` type annotation to bypass static type checking"))
         }
         "assignment" if is_python_type_alias_with_any(node, &ctx.py_any_aliases, ctx.type_env) => {
-            Some(EscapeSpec {
-                rule_id: "escape-py-dynamic-any",
-                kind: EscapeHatchKind::DynamicAny,
-                message: "Using `Any` in `TypeAlias` definition to bypass static type checking",
-                reason: None,
-            })
+            Some(EscapeSpec::new("escape-py-dynamic-any", EscapeHatchKind::DynamicAny, "Using `Any` in `TypeAlias` definition to bypass static type checking"))
         }
         "call" if is_python_cast_to_any(node, &ctx.py_any_aliases, ctx.type_env) => {
-            Some(EscapeSpec {
-                rule_id: "escape-py-dynamic-any",
-                kind: EscapeHatchKind::DynamicAny,
-                message: "Using `typing.cast(Any, ...)` to bypass static type checking",
-                reason: None,
-            })
+            Some(EscapeSpec::new("escape-py-dynamic-any", EscapeHatchKind::DynamicAny, "Using `typing.cast(Any, ...)` to bypass static type checking"))
         }
-        "except_clause" if is_python_silent_pass(node) => Some(EscapeSpec {
-            rule_id: "escape-py-silent-swallow",
-            kind: EscapeHatchKind::SilentExceptionSwallow,
-            message: "Found `except ...: pass` silently swallowing exceptions",
-            reason: None,
-        }),
+        "except_clause" if is_python_silent_pass(node) => Some(EscapeSpec::new("escape-py-silent-swallow", EscapeHatchKind::SilentExceptionSwallow, "Found `except ...: pass` silently swallowing exceptions")),
         "call" if is_python_fabricated_domain_default(node, &ctx.policy.domain_default_fields) => {
-            Some(EscapeSpec {
-                rule_id: "escape-py-fabricated-domain-default",
-                kind: EscapeHatchKind::FabricatedDomainDefault,
-                message: "Disallow fabricating domain field defaults via `getattr(..., literal_default)`",
-                reason: None,
-            })
+            Some(EscapeSpec::new("escape-py-fabricated-domain-default", EscapeHatchKind::FabricatedDomainDefault, "Disallow fabricating domain field defaults via `getattr(..., literal_default)`"))
         }
         "call" if is_python_signature_sniffing(node, &ctx.py_any_aliases, ctx.type_env) => {
-            Some(EscapeSpec {
-                rule_id: "escape-py-signature-sniffing",
-                kind: EscapeHatchKind::SignatureSniffing,
-                message: "Disallow runtime `inspect.signature` / `getargspec` compatibility sniffing in production code",
-                reason: None,
-            })
+            Some(EscapeSpec::new("escape-py-signature-sniffing", EscapeHatchKind::SignatureSniffing, "Disallow runtime `inspect.signature` / `getargspec` compatibility sniffing in production code"))
         }
         _ => None,
     };

@@ -82,11 +82,9 @@ pub(super) fn restore_aliased_jvm_subpkg_segments(
     if let Some(root) = ctx
         .registry
         .and_then(|reg| reg.jvm_root_for_package(resolved_pkg))
-        && raw_pkg.len() > root.len()
-        && raw_pkg.starts_with(root)
-        && raw_pkg.as_bytes()[root.len()] == b'.'
+        && let Some(suffix) = raw_pkg.strip_prefix(root).and_then(|s| s.strip_prefix('.'))
     {
-        let mut out: Vec<String> = raw_pkg[root.len() + 1..]
+        let mut out: Vec<String> = suffix
             .split('.')
             .filter(|s| !s.is_empty())
             .map(ToString::to_string)

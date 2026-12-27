@@ -11,15 +11,11 @@ pub(super) use super::visibility::{
 };
 
 pub(super) const RAW_PRIMITIVE_TYPES: &[&str] = &[
-    "string", "String", "&str", "&'static str", "str",
-    "i8", "i16", "i32", "i64", "i128", "isize",
-    "u8", "u16", "u32", "u64", "u128", "usize",
-    "int", "int8", "int16", "int32", "int64",
-    "uint", "uint8", "uint16", "uint32", "uint64",
-    "short", "long", "Byte", "Short", "Int", "Integer", "Long",
-    "UByte", "UShort", "UInt", "ULong", "bigint",
-    "f32", "f64", "float", "double", "Float", "Double", "float32", "float64", "number",
-    "bool", "boolean", "Boolean",
+    "string", "String", "&str", "&'static str", "str", "i8", "i16", "i32", "i64", "i128", "isize",
+    "u8", "u16", "u32", "u64", "u128", "usize", "int", "int8", "int16", "int32", "int64", "uint",
+    "uint8", "uint16", "uint32", "uint64", "short", "long", "Byte", "Short", "Int", "Integer",
+    "Long", "UByte", "UShort", "UInt", "ULong", "bigint", "f32", "f64", "float", "double",
+    "Float", "Double", "float32", "float64", "number", "bool", "boolean", "Boolean",
 ];
 
 pub(crate) fn peel_non_tuple_parens(raw: &str) -> &str {

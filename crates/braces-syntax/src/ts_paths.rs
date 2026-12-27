@@ -340,7 +340,9 @@ fn strip_jsonc_comments(raw: &str) -> String {
         if bytes[i] == b'"' {
             i = skip_json_string(bytes, i);
         } else if let Some((next_i, pad_space)) = skip_jsonc_comment(bytes, i) {
-            out.push_str(&raw[chunk_start..i]);
+            if let Some(seg) = raw.get(chunk_start..i) {
+                out.push_str(seg);
+            }
             if pad_space { out.push(' '); }
             i = next_i;
             chunk_start = i;
@@ -348,7 +350,9 @@ fn strip_jsonc_comments(raw: &str) -> String {
             i += 1;
         }
     }
-    out.push_str(&raw[chunk_start..]);
+    if let Some(tail) = raw.get(chunk_start..) {
+        out.push_str(tail);
+    }
     out
 }
 
@@ -359,14 +363,18 @@ fn strip_jsonc_trailing_commas(src: &str) -> String {
         if bytes[i] == b'"' {
             i = skip_json_string(bytes, i);
         } else if bytes[i] == b',' && next_non_ws_is_closer(bytes, i + 1) {
-            out.push_str(&src[chunk_start..i]);
+            if let Some(seg) = src.get(chunk_start..i) {
+                out.push_str(seg);
+            }
             i += 1;
             chunk_start = i;
         } else {
             i += 1;
         }
     }
-    out.push_str(&src[chunk_start..]);
+    if let Some(tail) = src.get(chunk_start..) {
+        out.push_str(tail);
+    }
     out
 }
 

@@ -1,7 +1,6 @@
 use braces_ir::{
     extract_tuple_element_types, peel_transparent_type, peel_type_modifiers, strip_outer_parens,
-    unwrap_go_chan_elem_type, unwrap_index_output_type, unwrap_map_kv_types, unwrap_map_value_type,
-    unwrap_option_or_result_ok_type, unwrap_sequence_elem_type,
+    unwrap_map_kv_types, unwrap_sequence_elem_type, unwrap_strict_nullable_type,
 };
 
 // ============================================================================
@@ -24,7 +23,7 @@ fn round24_s7_peel_modifiers_transparent_and_no_space_rust_lifetimes() {
 }
 
 // ============================================================================
-// Seam S7 — Sequences, Go channels, Kotlin primitive arrays/ranges, JS TypedArrays
+// Seam S7 — Sequences, Kotlin primitive arrays/ranges, JS TypedArrays, Maps, Nullable
 // ============================================================================
 
 #[test]
@@ -44,11 +43,6 @@ fn round24_s7_sequence_map_option_go_chan_kotlin_and_js_typed_arrays() {
         Some("Order")
     );
 
-    // Go channels
-    assert_eq!(unwrap_go_chan_elem_type("<-chan Price").as_deref(), Some("Price"));
-    assert_eq!(unwrap_go_chan_elem_type("chan<- Price").as_deref(), Some("Price"));
-    assert_eq!(unwrap_go_chan_elem_type("chan Price").as_deref(), Some("Price"));
-
     // Kotlin primitive arrays & ranges
     assert_eq!(unwrap_sequence_elem_type("DoubleArray").as_deref(), Some("Double"));
     assert_eq!(unwrap_sequence_elem_type("IntRange").as_deref(), Some("Int"));
@@ -58,31 +52,52 @@ fn round24_s7_sequence_map_option_go_chan_kotlin_and_js_typed_arrays() {
     assert_eq!(unwrap_sequence_elem_type("Float64Array").as_deref(), Some("number"));
     assert_eq!(unwrap_sequence_elem_type("BigInt64Array").as_deref(), Some("bigint"));
 
-    // Maps & Option/Result
+    // Maps & Strict Nullable (ADR-0006 trimmed single-use expression unwrappers)
     assert_eq!(
         unwrap_map_kv_types("map[string]Price"),
         Some(("string".to_string(), "Price".to_string()))
     );
     assert_eq!(
-        unwrap_map_value_type("HashMap<String, Vec<Order>>").as_deref(),
-        Some("Vec<Order>")
+        unwrap_map_kv_types("HashMap<String, Vec<Order>>"),
+        Some(("String".to_string(), "Vec<Order>".to_string()))
     );
     assert_eq!(
         unwrap_map_kv_types("Record<string, number>"),
         Some(("string".to_string(), "number".to_string()))
     );
-    assert_eq!(unwrap_option_or_result_ok_type("Option<Price>").as_deref(), Some("Price"));
     assert_eq!(
-        unwrap_option_or_result_ok_type("Result<Order, Error>").as_deref(),
+        unwrap_strict_nullable_type("Option<Price>", false).as_deref(),
+        Some("Price")
+    );
+    assert_eq!(
+        unwrap_strict_nullable_type("Price?", false).as_deref(),
+        Some("Price")
+    );
+    assert_eq!(
+        unwrap_strict_nullable_type("Price | null", false).as_deref(),
+        Some("Price")
+    );
+    assert_eq!(
+        unwrap_strict_nullable_type("Optional<Order>", false).as_deref(),
         Some("Order")
     );
-    assert_eq!(unwrap_option_or_result_ok_type("Price?").as_deref(), Some("Price"));
-    assert_eq!(unwrap_option_or_result_ok_type("Price | null").as_deref(), Some("Price"));
-    assert_eq!(unwrap_option_or_result_ok_type("OptionalDouble").as_deref(), Some("double"));
+    assert_eq!(
+        unwrap_strict_nullable_type("OptionalDouble", false).as_deref(),
+        Some("double")
+    );
+    assert_eq!(
+        unwrap_strict_nullable_type("Price | undefined", false).as_deref(),
+        Some("Price")
+    );
+    assert_eq!(
+        unwrap_strict_nullable_type("Price | None", false).as_deref(),
+        Some("Price")
+    );
+    assert_eq!(unwrap_strict_nullable_type("Price", false), None);
 }
 
 // ============================================================================
-// Seam S7 — Tuples & indexed output types
+// Seam S7 — Tuples & sequence/map extraction
 // ============================================================================
 
 #[test]
@@ -99,31 +114,19 @@ fn round24_s7_tuples_and_index_output_type() {
         extract_tuple_element_types("tuple[int, str]"),
         Some(vec!["int".to_string(), "str".to_string()])
     );
-
-    // Heterogeneous tuple: const index picks slot, dynamic index returns None
     assert_eq!(
-        unwrap_index_output_type("(Price, String)", Some(0)).as_deref(),
+        extract_tuple_element_types("(Price, String)"),
+        Some(vec!["Price".to_string(), "String".to_string()])
+    );
+    assert_eq!(
+        extract_tuple_element_types("(Price, Price)"),
+        Some(vec!["Price".to_string(), "Price".to_string()])
+    );
+    assert_eq!(extract_tuple_element_types("Price"), None);
+    assert_eq!(unwrap_sequence_elem_type("Vec<Order>").as_deref(), Some("Order"));
+    assert_eq!(
+        unwrap_map_kv_types("map[string]Price").map(|(_, v)| v).as_deref(),
         Some("Price")
     );
-    assert_eq!(
-        unwrap_index_output_type("(Price, String)", Some(1)).as_deref(),
-        Some("String")
-    );
-    assert_eq!(unwrap_index_output_type("(Price, String)", None), None);
-
-    // Homogeneous tuple: dynamic index resolves to common element type
-    assert_eq!(
-        unwrap_index_output_type("(Price, Price)", None).as_deref(),
-        Some("Price")
-    );
-
-    // Sequence & map indexing
-    assert_eq!(
-        unwrap_index_output_type("Vec<Order>", Some(0)).as_deref(),
-        Some("Order")
-    );
-    assert_eq!(
-        unwrap_index_output_type("map[string]Price", None).as_deref(),
-        Some("Price")
-    );
+    assert_eq!(unwrap_sequence_elem_type("Order"), None);
 }

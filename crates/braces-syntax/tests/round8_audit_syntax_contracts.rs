@@ -3,7 +3,7 @@ use ast_grep_core::AstGrep;
 use braces_ir::{EscapeHatchPolicy, ShapePolicy};
 use braces_syntax::escape_hatches::scan_escape_hatches;
 use braces_syntax::{
-    BracesLang, ParsedSourceUnit, ScopedTypeEnv, WorkspaceTypeIndex,
+    BracesLang, ParsedSourceUnit, ScopedTypeEnv,
     scan_codebase_shape_with_env,
 };
 
@@ -57,55 +57,6 @@ fn round8_audit_p1_5_ts_extends_preserves_optional_and_inline_required_nullable_
 // P1-6: Path-qualified cross-package same-name newtype isolation
 // ============================================================================
 
-#[test]
-fn round8_audit_p1_6_path_qualified_cross_pkg_same_name_newtypes_isolated() {
-    let bad_src = "pub struct Price(pub i64);\n";
-    let good_src = concat!(
-        "pub struct Price(u64);\n",
-        "impl Price {\n",
-        "    pub fn try_new(raw: u64) -> Result<Self, &'static str> {\n",
-        "        if raw == 0 { return Err(\"zero\"); }\n",
-        "        Ok(Self(raw))\n",
-        "    }\n",
-        "}\n",
-    );
-    let app_src = concat!(
-        "pub struct Order {\n",
-        "    pub bad_price: bad::Price,\n",
-        "    pub good_price: good::Price,\n",
-        "}\n",
-    );
-
-    let bad_root = AstGrep::new(bad_src, BracesLang::Rust);
-    let good_root = AstGrep::new(good_src, BracesLang::Rust);
-    let app_root = AstGrep::new(app_src, BracesLang::Rust);
-
-    let mut index = WorkspaceTypeIndex::default();
-    index.extend_from_ast_with_module(Some("bad"), BracesLang::Rust, &bad_root);
-    index.extend_from_ast_with_module(Some("good"), BracesLang::Rust, &good_root);
-
-    let env = ScopedTypeEnv::build_with_index(BracesLang::Rust, &app_root, Some(&index));
-    let unit = ParsedSourceUnit {
-        rel_path: "crates/app/src/api.rs",
-        lang: BracesLang::Rust,
-        source: app_src,
-        root: &app_root,
-        type_env: &env,
-    };
-    let findings =
-        scan_codebase_shape_with_env(&unit, &ShapePolicy::default(), &["api".to_owned()]);
-
-    assert!(
-        findings.iter().any(|f| {
-            f.rule_id == "shape-leaky-unvalidated-newtype" && f.message.contains("bad_price")
-        }),
-        "path-qualified bad::Price must trigger shape-leaky-unvalidated-newtype: {findings:#?}"
-    );
-    assert!(
-        !findings.iter().any(|f| f.message.contains("good_price")),
-        "path-qualified good::Price must produce 0 false positives: {findings:#?}"
-    );
-}
 
 // ============================================================================
 // P1-7: Top-level declaration conflicts (Py/Kt/TS) & Go block-comment dedup

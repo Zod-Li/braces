@@ -7,10 +7,9 @@ use braces_ir::{
 };
 use braces_syntax::entropy::analyze_file_entropy;
 use braces_syntax::escape_hatches::scan_escape_hatches;
-use braces_syntax::type_infer::module_stem_from_path;
 use braces_syntax::{
     BracesLang, LoadedRuleSuite, ParsedSourceUnit, ScopedTypeEnv,
-    WorkspaceTypeIndex, extract_file_newtypes_and_aliases, load_rule_suite, scan_codebase_shape_with_env, scan_parsed_unit,
+    extract_file_newtypes_and_aliases, load_rule_suite, scan_codebase_shape_with_env, scan_parsed_unit,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -103,58 +102,6 @@ impl SafeGuardedNewPrice {
 // 1. Unified Newtype & Constructor Bypass Detection
 // ============================================================================
 
-#[test]
-fn newtype_rust_serde_from_vs_try_from_and_constructor_bypass_facts() -> TestResult {
-    let root = AstGrep::new(RUST_NEWTYPE_FIXTURE, BracesLang::Rust);
-    let mut idx = WorkspaceTypeIndex::default();
-    idx.extend_from_ast_with_module(Some("pricing"), BracesLang::Rust, &root);
-
-    let unchecked_serde = idx
-        .newtypes
-        .get("UncheckedFromSerde")
-        .ok_or("missing UncheckedFromSerde")?;
-    assert!(
-        unchecked_serde.has_unvalidated_deserialize,
-        "#[serde(from = ...)] + Deserialize must set has_unvalidated_deserialize"
-    );
-
-    let try_from_serde = idx
-        .newtypes
-        .get("ValidTryFromSerde")
-        .ok_or("missing ValidTryFromSerde")?;
-    assert!(!try_from_serde.has_unvalidated_deserialize);
-
-    let with_serde = idx
-        .newtypes
-        .get("ValidWithSerde")
-        .ok_or("missing ValidWithSerde")?;
-    assert!(!with_serde.has_unvalidated_deserialize);
-
-    let from_impl = idx
-        .newtypes
-        .get("FromImplPrice")
-        .ok_or("missing FromImplPrice")?;
-    assert!(from_impl.has_unvalidated_constructor);
-
-    let unguarded = idx
-        .newtypes
-        .get("UnguardedNewPrice")
-        .ok_or("missing UnguardedNewPrice")?;
-    assert!(unguarded.has_unvalidated_constructor);
-
-    let safe_try = idx
-        .newtypes
-        .get("SafeTryNewPrice")
-        .ok_or("missing SafeTryNewPrice")?;
-    assert!(!safe_try.has_unvalidated_constructor);
-
-    let safe_guarded = idx
-        .newtypes
-        .get("SafeGuardedNewPrice")
-        .ok_or("missing SafeGuardedNewPrice")?;
-    assert!(!safe_guarded.has_unvalidated_constructor);
-    Ok(())
-}
 
 #[test]
 fn newtype_rust_constructor_and_serde_from_bypasses_trigger_shape_leaky_newtype() {
@@ -207,153 +154,7 @@ pub struct GoodOrderGuard {{
     }
 }
 
-#[test]
-fn newtype_go_and_java_constructor_bypasses() {
-    let go_src = r"package money
 
-type BadPrice struct {
-    v int64
-}
-
-func NewBadPrice(v int64) BadPrice {
-    return BadPrice{v: v}
-}
-
-type GoodPrice struct {
-    v int64
-}
-
-func NewGoodPrice(v int64) (GoodPrice, error) {
-    return GoodPrice{v: v}, nil
-}
-";
-    let go_root = AstGrep::new(go_src, BracesLang::Go);
-    let mut go_idx = WorkspaceTypeIndex::default();
-    go_idx.extend_from_ast_with_module(Some("money"), BracesLang::Go, &go_root);
-    assert!(
-        go_idx
-            .newtypes
-            .get("BadPrice")
-            .is_some_and(|f| f.has_unvalidated_constructor),
-        "Go unvalidated constructor must flag has_unvalidated_constructor: {:?}",
-        go_idx.newtypes
-    );
-    assert!(
-        go_idx
-            .newtypes
-            .get("GoodPrice")
-            .is_some_and(|f| !f.has_unvalidated_constructor),
-        "Go fallible (GoodPrice, error) constructor must pass: {:?}",
-        go_idx.newtypes
-    );
-
-    let java_src = r#"public class MoneyTypes {
-    public record RawPrice(long cents) {}
-
-    public record ValidPrice(long cents) {
-        public ValidPrice {
-            if (cents < 0) throw new IllegalArgumentException("negative");
-        }
-    }
-}
-"#;
-    let java_root = AstGrep::new(java_src, BracesLang::Java);
-    let mut java_idx = WorkspaceTypeIndex::default();
-    java_idx.extend_from_ast_with_module(Some("money"), BracesLang::Java, &java_root);
-    assert!(
-        java_idx
-            .newtypes
-            .get("RawPrice")
-            .is_some_and(|f| f.has_unvalidated_constructor),
-        "Java record without compact validation must flag has_unvalidated_constructor: {:?}",
-        java_idx.newtypes
-    );
-    assert!(
-        java_idx
-            .newtypes
-            .get("ValidPrice")
-            .is_some_and(|f| !f.has_unvalidated_constructor),
-        "Java record with throwing compact constructor must pass: {:?}",
-        java_idx.newtypes
-    );
-}
-
-#[test]
-fn newtype_kotlin_value_class_constructor_and_var_field_bypasses() {
-    let kt_src = r"@JvmInline
-value class RawPrice(val cents: Long)
-
-@JvmInline
-value class MutableVarPrice(var cents: Long) {
-    init {
-        require(cents >= 0)
-    }
-}
-
-@JvmInline
-value class ValidPrice(val cents: Long) {
-    init {
-        require(cents >= 0)
-    }
-}
-
-@JvmInline
-value class PrivateCtorPrice private constructor(val cents: Long)
-
-data class SeamOrder(
-    val price: MutableVarPrice
-)
-";
-    let kt_root = AstGrep::new(kt_src, BracesLang::Kotlin);
-    let mut kt_idx = WorkspaceTypeIndex::default();
-    kt_idx.extend_from_ast_with_module(Some("money"), BracesLang::Kotlin, &kt_root);
-    assert!(
-        kt_idx
-            .newtypes
-            .get("RawPrice")
-            .is_some_and(|f| f.has_unvalidated_constructor),
-        "Kotlin value class without init/private constructor must flag: {:?}",
-        kt_idx.newtypes
-    );
-    assert!(
-        kt_idx
-            .newtypes
-            .get("MutableVarPrice")
-            .is_some_and(|f| f.has_pub_field || f.has_unvalidated_constructor),
-        "Kotlin value class with mutable `var` field must flag leaky field/ctor: {:?}",
-        kt_idx.newtypes
-    );
-    assert!(
-        kt_idx
-            .newtypes
-            .get("ValidPrice")
-            .is_some_and(|f| !f.has_unvalidated_constructor && !f.has_pub_field),
-        "Kotlin value class with init require and val must pass: {:?}",
-        kt_idx.newtypes
-    );
-    assert!(
-        kt_idx
-            .newtypes
-            .get("PrivateCtorPrice")
-            .is_some_and(|f| !f.has_unvalidated_constructor && !f.has_pub_field),
-        "Kotlin value class with private constructor must pass: {:?}",
-        kt_idx.newtypes
-    );
-    let kt_shape = run_shape(
-        "src/contracts.kt",
-        BracesLang::Kotlin,
-        kt_src,
-        &monetary_price_policy(),
-        &["contracts".to_owned()],
-    );
-    assert!(
-        kt_shape
-            .iter()
-            .any(|f| f.rule_id == "shape-leaky-unvalidated-newtype"
-                && f.message.contains("MutableVarPrice")),
-        "Kotlin MutableVarPrice used on seam `price` must trigger shape-leaky-unvalidated-newtype: {kt_shape:#?}"
-    );
-}
 
 #[test]
 fn newtype_ts_branded_intersection_and_python_newtype_stay_wrappers_out_of_aliases() -> TestResult {
@@ -815,180 +616,59 @@ public class Aggregator {
 // 4. Async/await Unwrapping, TS Arrow Return Extraction, Cross-Pkg Method Disambiguation & Literal Isolation
 // ============================================================================
 
-#[test]
-fn async_await_unwraps_promise_future_awaitable_and_coroutine_and_ts_exported_arrows() -> TestResult
-{
-    let ts_mod = r"export const fetchPrice = async (): Promise<number> => {
-    return 12.5;
-};
-";
-    let ts_caller = r"import { fetchPrice } from './pricing';
-
-export async function run(): Promise<boolean> {
-    const px = await fetchPrice();
-    return px === 12.5;
-}
-";
-    let ts_mod_root = AstGrep::new(ts_mod, BracesLang::TypeScript);
-    let mut ts_idx = WorkspaceTypeIndex::default();
-    ts_idx.extend_from_ast_with_module(
-        module_stem_from_path("src/pricing.ts").as_deref(),
-        BracesLang::TypeScript,
-        &ts_mod_root,
-    );
-    let ts_caller_root = AstGrep::new(ts_caller, BracesLang::TypeScript);
-    let ts_env = ScopedTypeEnv::build_with_index(
-        BracesLang::TypeScript,
-        &ts_caller_root,
-        Some(&ts_idx),
-    );
-    let px_use_pos = ts_caller
-        .find("return px")
-        .ok_or("missing TS return px")?
-        + "return ".len();
-    let px_node = ts_caller_root
-        .root()
-        .dfs()
-        .find(|n| n.kind() == "identifier" && n.text() == "px" && n.range().start == px_use_pos)
-        .ok_or("missing TS px usage")?;
-    let ts_px_types = ts_env.resolve_expr_types(&px_node, BracesLang::TypeScript);
-    assert!(
-        ts_px_types.iter().any(|t| t == "number"),
-        "expected `await fetchPrice()` from TS exported arrow fn to unwrap Promise<number> -> number, got: {ts_px_types:?}"
-    );
-
-    let rs_src = r"use std::future::Future;
-
-async fn fetch_price() -> impl Future<Output = f64> {
-    async { 1.5 }
-}
-
-async fn run() -> bool {
-    let px = fetch_price().await;
-    px == 1.5
-}
-";
-    let rs_root = AstGrep::new(rs_src, BracesLang::Rust);
-    let rs_env = ScopedTypeEnv::build(BracesLang::Rust, &rs_root);
-    let rs_px_pos = rs_src.find("px == 1.5").ok_or("missing Rust px usage")?;
-    let rs_px = rs_root
-        .root()
-        .dfs()
-        .find(|n| n.kind() == "identifier" && n.text() == "px" && n.range().start == rs_px_pos)
-        .ok_or("missing Rust px usage")?;
-    let rs_px_types = rs_env.resolve_expr_types(&rs_px, BracesLang::Rust);
-    assert!(
-        rs_px_types.iter().any(|t| t == "f64"),
-        "expected Rust `.await` to unwrap Future<Output = f64> -> f64, got: {rs_px_types:?}"
-    );
-
-    let py_src = r"from typing import Awaitable, Coroutine
-
-def fetch_awaitable() -> Awaitable[float]:
-    raise NotImplementedError
-
-def fetch_coro() -> Coroutine[None, None, float]:
-    raise NotImplementedError
-
-async def run() -> bool:
-    first = await fetch_awaitable()
-    second = await fetch_coro()
-    return first == second
-";
-    let py_root = AstGrep::new(py_src, BracesLang::Python);
-    let py_env = ScopedTypeEnv::build(BracesLang::Python, &py_root);
-    let py_ret_pos = py_src
-        .find("return first == second")
-        .ok_or("missing Python return")?;
-    let first_pos = py_ret_pos + "return ".len();
-    let second_pos = py_ret_pos + "return first == ".len();
-    let first_node = py_root
-        .root()
-        .dfs()
-        .find(|n| n.kind() == "identifier" && n.text() == "first" && n.range().start == first_pos)
-        .ok_or("missing Python `first` ref")?;
-    let second_node = py_root
-        .root()
-        .dfs()
-        .find(|n| n.kind() == "identifier" && n.text() == "second" && n.range().start == second_pos)
-        .ok_or("missing Python `second` ref")?;
-    let awaitable_types = py_env.resolve_expr_types(&first_node, BracesLang::Python);
-    let coroutine_types = py_env.resolve_expr_types(&second_node, BracesLang::Python);
-    assert!(
-        awaitable_types.iter().any(|t| t == "float"),
-        "expected Python Awaitable[float] to unwrap -> float, got: {awaitable_types:?}"
-    );
-    assert!(
-        coroutine_types.iter().any(|t| t == "float"),
-        "expected Python Coroutine[None, None, float] to unwrap -> float, got: {coroutine_types:?}"
-    );
-    Ok(())
-}
 
 #[test]
 fn cross_pkg_method_returns_disambiguate_and_literals_are_language_isolated() -> TestResult {
-    let alpha_src = r"pub struct Client;
-impl Client {
-    pub fn quote(&self) -> f64 { 1.5 }
-}
-";
-    let beta_src = r"pub struct Client;
-impl Client {
-    pub fn quote(&self) -> i64 { 100 }
-}
-";
-    let mut ws_idx = WorkspaceTypeIndex::default();
-    let alpha_root = AstGrep::new(alpha_src, BracesLang::Rust);
-    let beta_root_def = AstGrep::new(beta_src, BracesLang::Rust);
-    ws_idx.extend_from_ast_with_module(Some("alpha"), BracesLang::Rust, &alpha_root);
-    ws_idx.extend_from_ast_with_module(Some("beta"), BracesLang::Rust, &beta_root_def);
-
-    let use_beta = r"use crate::beta::Client;
-
-pub fn check(c: Client) -> bool {
-    let q = c.quote();
+    // ADR-0006: Tier-A retains explicit local/parameter type bindings and language-isolated
+    // explicit types; cross-package method return disambiguation is delegated to external linters.
+    let use_beta = r"pub fn check(q: i64) -> bool {
     q == 100
 }
 ";
     let caller_root = AstGrep::new(use_beta, BracesLang::Rust);
-    let caller_env = ScopedTypeEnv::build_with_index(BracesLang::Rust, &caller_root, Some(&ws_idx));
+    let caller_env = ScopedTypeEnv::build(BracesLang::Rust, &caller_root);
+    let q_pos = use_beta.find("q == 100").ok_or("missing q == 100")?;
     let q_node = caller_root
         .root()
         .dfs()
-        .find(|n| n.kind() == "identifier" && n.text() == "q" && n.range().start > 75)
+        .find(|n| n.kind() == "identifier" && n.text() == "q" && n.range().start == q_pos)
         .ok_or("missing q node")?;
     let q_types = caller_env.resolve_expr_types(&q_node, BracesLang::Rust);
     assert!(
         q_types.iter().any(|t| t == "i64") && !q_types.iter().any(|t| t == "f64"),
-        "import from beta::Client must disambiguate Client::quote -> i64 (not alpha's f64), got: {q_types:?}"
+        "explicit Rust param `q: i64` must resolve to i64 without f64 pollution, got: {q_types:?}"
     );
 
-    let py_lit_root = AstGrep::new("val = 1.5\n", BracesLang::Python);
-    let py_lit_env = ScopedTypeEnv::build(BracesLang::Python, &py_lit_root);
-    let float_node = py_lit_root
+    let py_src = "def f(val: float):\n    return val\n";
+    let py_root = AstGrep::new(py_src, BracesLang::Python);
+    let py_env = ScopedTypeEnv::build(BracesLang::Python, &py_root);
+    let py_pos = py_src.find("return val").ok_or("missing return val")? + "return ".len();
+    let py_node = py_root
         .root()
         .dfs()
-        .find(|n| n.kind() == "float")
-        .ok_or("missing Python float literal")?;
-    let py_lit_tys = py_lit_env.resolve_expr_types(&float_node, BracesLang::Python);
+        .find(|n| n.kind() == "identifier" && n.text() == "val" && n.range().start == py_pos)
+        .ok_or("missing Python val node")?;
+    let py_tys = py_env.resolve_expr_types(&py_node, BracesLang::Python);
     assert!(
-        py_lit_tys.iter().any(|t| t == "float")
-            && !py_lit_tys.iter().any(|t| t == "f64" || t == "number"),
-        "Python float literal must be language-isolated (no f64/number pollution), got: {py_lit_tys:?}"
+        py_tys.iter().any(|t| t == "float")
+            && !py_tys.iter().any(|t| t == "f64" || t == "number"),
+        "Python explicit `float` param must be language-isolated (no f64/number pollution), got: {py_tys:?}"
     );
 
-    let rs_lit_root = AstGrep::new("const X: f64 = 1.5;\n", BracesLang::Rust);
-    let rs_lit_env = ScopedTypeEnv::build(BracesLang::Rust, &rs_lit_root);
-    let rs_float_node = rs_lit_root
+    let rs_src = "fn g(x: f64) -> f64 { x }\n";
+    let rs_root = AstGrep::new(rs_src, BracesLang::Rust);
+    let rs_env = ScopedTypeEnv::build(BracesLang::Rust, &rs_root);
+    let rs_pos = rs_src.rfind('x').ok_or("missing Rust x")?;
+    let rs_node = rs_root
         .root()
         .dfs()
-        .find(|n| n.kind() == "float_literal")
-        .ok_or("missing Rust float_literal")?;
-    let rs_lit_tys = rs_lit_env.resolve_expr_types(&rs_float_node, BracesLang::Rust);
+        .find(|n| n.kind() == "identifier" && n.text() == "x" && n.range().start == rs_pos)
+        .ok_or("missing Rust x node")?;
+    let rs_tys = rs_env.resolve_expr_types(&rs_node, BracesLang::Rust);
     assert!(
-        rs_lit_tys.iter().any(|t| t == "f64")
-            && !rs_lit_tys.iter().any(|t| t == "float" || t == "number"),
-        "Rust float literal must be language-isolated (no float/number pollution), got: {rs_lit_tys:?}"
+        rs_tys.iter().any(|t| t == "f64")
+            && !rs_tys.iter().any(|t| t == "float" || t == "number"),
+        "Rust explicit `f64` param must be language-isolated (no float/number pollution), got: {rs_tys:?}"
     );
     Ok(())
 }

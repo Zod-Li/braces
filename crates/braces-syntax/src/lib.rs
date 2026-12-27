@@ -2,6 +2,7 @@
 
 pub mod ast_utils;
 pub mod builtin_packs;
+pub mod codemod;
 pub mod entropy;
 pub mod error;
 pub mod escape_hatches;
@@ -29,6 +30,12 @@ pub mod ts_paths;
 pub mod type_infer;
 
 pub use ast_utils::{extract_python_callee_parts, is_non_comment_named};
+pub use codemod::{
+    CodemodApplyReport, CodemodFileEdit, CodemodPlan, CodemodPlanOptions, CodemodRejection,
+    LoadedCodemod, count_tree_sitter_comments, load_codemod_spec_yaml, plan_codemod_on_repo,
+    plan_codemod_on_repo_with_options, write_plan_to_overlay,
+};
+pub use entropy::detect_passthrough_chains;
 pub use error::SyntaxError;
 pub use escape_hatches::{is_rust_cfg_test_item, is_test_path, rust_attr_is_cfg_test};
 pub use header_lex::{
@@ -73,9 +80,10 @@ pub use scanner::{
 };
 pub use semantic_rules::{
     ExtractedRuleMetadata, ScopedTypeEnv, SemanticBlock, TypeEnvContext, TypeEnvImportMode,
-    VarSemanticConstraint, WorkspaceTypeIndex, extract_l2_rule_metadata,
-    matches_semantic_constraints,
+    VarSemanticConstraint, extract_l2_rule_metadata, matches_semantic_constraints,
 };
+pub use shape::control_bits::{TypeStateBits, compute_product_bits, compute_sum_bits};
+pub use shape::newtype_bypass::scan_leaky_unvalidated_newtypes;
 pub use shape::scan_codebase_shape_with_env;
 pub use ts_paths::{TsPathResolver, join_lexical};
 pub use type_infer::{extract_file_newtypes_and_aliases, module_stem_from_path};

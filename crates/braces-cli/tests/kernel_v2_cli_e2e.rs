@@ -40,12 +40,12 @@ fn init_git_repo(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
 fn kernel_v2_phase0_version_provenance_exit_codes_and_removed_subcommands() -> TestResult {
     let dir = TempDir::new()?;
 
-    // 1. `braces --version` prints provenance banner: `braces 1.1.0 (<sha>, clean|dirty, rules=<hash>)`.
+    // 1. `braces --version` prints provenance banner: `braces 2.0.0 (<sha>, clean|dirty, rules=<hash>)`.
     let ver = run_braces(dir.path(), &["--version"])?;
     assert_eq!(ver.status.code(), Some(0));
     let banner = String::from_utf8(ver.stdout)?;
     assert!(
-        banner.starts_with("braces 1.1.0 ("),
+        banner.starts_with(concat!("braces ", env!("CARGO_PKG_VERSION"), " (")),
         "expected provenance version banner, got: {banner}"
     );
     assert!(
@@ -188,78 +188,6 @@ fn kernel_v2_phase1_upward_root_discovery_and_repeatable_path_filtering() -> Tes
     Ok(())
 }
 
-#[test]
-fn kernel_v2_phase2_slice_check_and_tracked_waivers_toml() -> TestResult {
-    let dir = TempDir::new()?;
-    let cache_dir = dir.path().join(".braces-cache");
-    let cache_str = cache_dir.to_str().ok_or("non-utf8 cache dir")?;
-
-    write_file(
-        dir.path(),
-        "braces.toml",
-        &format!(
-            r#"schema_version = "2.0"
-[rules]
-use_builtin_packs = true
-[daemon]
-cache_dir = "{cache_str}"
-"#
-        ),
-    )?;
-    write_file(dir.path(), "src/a.rs", "pub fn ok_a() -> i32 { 1 }\n")?;
-    write_file(dir.path(), "src/b.rs", "pub fn ok_b() -> i32 { 2 }\n")?;
-
-    // Warm cache + clean baseline.
-    let init = run_braces(dir.path(), &["ratchet", "init"])?;
-    assert_eq!(init.status.code(), Some(0));
-
-    // Introduce a violation in `src/a.rs` and run `braces check --slice --path src/a.rs`.
-    write_file(
-        dir.path(),
-        "src/a.rs",
-        "pub fn ok_a(x: Option<i32>) -> i32 { x.unwrap() }\n",
-    )?;
-    let slice_fail = run_braces(
-        dir.path(),
-        &["check", "--slice", "--path", "src/a.rs", "--format", "json"],
-    )?;
-    assert_eq!(
-        slice_fail.status.code(),
-        Some(1),
-        "braces check --slice must detect violation in edited file"
-    );
-
-    // Fetch exact fingerprint from `scan --format json` and waive it via `config/braces_waivers.toml`.
-    let scan = run_braces(
-        dir.path(),
-        &["scan", "--path", "src/a.rs", "--format", "json"],
-    )?;
-    assert_eq!(scan.status.code(), Some(0));
-    let scan_json: serde_json::Value = serde_json::from_slice(&scan.stdout)?;
-    let first_fp = scan_json["findings"][0]["fingerprint"]["exact_id"]
-        .as_str()
-        .ok_or("expected finding fingerprint exact_id")?;
-    let first_rule = scan_json["findings"][0]["rule_id"]
-        .as_str()
-        .ok_or("expected finding rule_id")?;
-    write_file(
-        dir.path(),
-        "config/braces_waivers.toml",
-        &format!(
-            "[[waivers]]\nfingerprint_id = \"{first_fp}\"\nrule_id = \"{first_rule}\"\nfile_path = \"src/a.rs\"\nowner = \"boyuli\"\nreason = \"tracked waiver test\"\n"
-        ),
-    )?;
-
-    let check_waived = run_braces(dir.path(), &["check", "--slice", "--path", "src/a.rs"])?;
-    assert_eq!(
-        check_waived.status.code(),
-        Some(0),
-        "tracked waiver in config/braces_waivers.toml must allow waived finding: stderr={}",
-        String::from_utf8_lossy(&check_waived.stderr)
-    );
-
-    Ok(())
-}
 
 #[test]
 fn kernel_v2_phase3_and_phase4_sandbox_exit3_test_broker_and_gate_emit_receipt() -> TestResult {
@@ -293,7 +221,7 @@ echo-runner = ["/bin/sh", "-c", "printf 'File \"src/priv.py\", line 3, in f\\n  
         String::from_utf8_lossy(&unavail.stderr)
     );
 
-    // 2. `braces sandbox test --runner echo-runner` runs whitelisted runner and redacts private frame.
+    // 2. `braces sandbox test --runner echo-runner` runs whitelisted runner and emits structured-only output with zero private source leak.
     let broker_out = run_braces(root, &["sandbox", "test", "--runner", "echo-runner"])?;
     assert_eq!(
         broker_out.status.code(),
@@ -302,8 +230,18 @@ echo-runner = ["/bin/sh", "-c", "printf 'File \"src/priv.py\", line 3, in f\\n  
         String::from_utf8_lossy(&broker_out.stderr)
     );
     let broker_stdout = String::from_utf8(broker_out.stdout)?;
-    assert!(broker_stdout.contains("[REDACTED ProdImpl frame: src/priv.py]"));
-    assert!(!broker_stdout.contains("secret = 1"));
+    assert!(
+        !broker_stdout.contains("secret = 1"),
+        "private source must never leak from sandbox test: {broker_stdout}"
+    );
+    assert!(
+        !broker_stdout.contains("src/priv.py"),
+        "raw ProdImpl path must not leak in structured-only sandbox test output: {broker_stdout}"
+    );
+    assert!(
+        !broker_stdout.trim().is_empty(),
+        "sandbox test must emit structured summary output"
+    );
 
     // 3. `braces gate --emit-receipt` writes keyless receipt `.git/braces/receipts/<tree_oid>.json`.
     let init_r = run_braces(root, &["ratchet", "init", "--no-cache"])?;
@@ -331,6 +269,10 @@ echo-runner = ["/bin/sh", "-c", "printf 'File \"src/priv.py\", line 3, in f\\n  
     assert_eq!(
         receipt_json.get("tree_oid").and_then(serde_json::Value::as_str),
         Some(tree_oid.as_str())
+    );
+    assert_eq!(
+        receipt_json.get("assurance_level").and_then(serde_json::Value::as_str),
+        Some("unverified")
     );
 
     Ok(())

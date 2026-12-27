@@ -425,151 +425,50 @@ fn push_line(lines: &mut Vec<String>, line: String) -> Result<u32, TestCaseError
     u32::try_from(lines.len()).map_err(|e| TestCaseError::fail(e.to_string()))
 }
 
-struct TupleSlotConfig {
-    wc_before: usize,
-    wc_mid: usize,
-    wc_after: usize,
-    float_first: bool,
-    int_ty: &'static str,
-}
-
-fn build_tuple_spec(cfg: &TupleSlotConfig, float_var: &str, int_var: &str) -> (String, String) {
-    let mut types = Vec::new();
-    let mut pats = Vec::new();
-    for _ in 0..cfg.wc_before {
-        types.push("String");
-        pats.push("_");
-    }
-    if cfg.float_first {
-        types.push("f64");
-        pats.push(float_var);
-    } else {
-        types.push(cfg.int_ty);
-        pats.push(int_var);
-    }
-    for _ in 0..cfg.wc_mid {
-        types.push("bool");
-        pats.push("_");
-    }
-    if cfg.float_first {
-        types.push(cfg.int_ty);
-        pats.push(int_var);
-    } else {
-        types.push("f64");
-        pats.push(float_var);
-    }
-    for _ in 0..cfg.wc_after {
-        types.push("String");
-        pats.push("_");
-    }
-    (
-        format!("({})", types.join(", ")),
-        format!("({})", pats.join(", ")),
-    )
-}
-
 fn build_pbt08_case(
-    main_cfg: &TupleSlotConfig,
-    opt_wc_before: usize,
-    opt_wc_after: usize,
-    outer_name: &str,
-    inner_name: &str,
+    float_ty: &'static str,
+    int_ty: &'static str,
+    use_neq: bool,
+    local_count: usize,
+    fn_suffix: &str,
 ) -> Result<Pbt08Case, TestCaseError> {
-    let (main_ty, main_pat) = build_tuple_spec(main_cfg, "prop_vf", "prop_ci");
-    let mut opt_types = vec!["String"; opt_wc_before];
-    let mut opt_pats = vec!["_"; opt_wc_before];
-    opt_types.push("f64");
-    opt_pats.push("prop_of");
-    opt_types.push(main_cfg.int_ty);
-    opt_pats.push("prop_oi");
-    for _ in 0..opt_wc_after {
-        opt_types.push("bool");
-        opt_pats.push("_");
-    }
-    let opt_ty = format!("Option<({})>", opt_types.join(", "));
-    let opt_pat = format!("({})", opt_pats.join(", "));
-
+    let op = if use_neq { "!=" } else { "==" };
     let mut lines = Vec::new();
     let mut expected_float_lines = BTreeSet::new();
     let mut forbidden_int_lines = BTreeSet::new();
 
-    push_line(&mut lines, "use std::collections::HashMap;".to_string())?;
-    push_line(
-        &mut lines,
-        format!("pub struct {outer_name} {{ pub prop_shared: f64 }}"),
-    )?;
     push_line(
         &mut lines,
         format!(
-            "pub fn prop_eval(prop_map: &HashMap<String, f64>, prop_x: f64, prop_y: f64, prop_slice: &[f64], prop_outer: &{outer_name}, prop_tuple: {main_ty}, prop_opt: {opt_ty}, prop_int_ref: {}, prop_i64_ref: i64) {{",
-            main_cfg.int_ty
+            "pub fn prop_eval_{fn_suffix}(prop_x: {float_ty}, prop_y: {float_ty}, prop_a: {int_ty}, prop_b: {int_ty}) {{"
         ),
     )?;
-    push_line(
-        &mut lines,
-        format!("    struct {inner_name} {{ pub prop_shared: i64 }}"),
-    )?;
-    push_line(
-        &mut lines,
-        format!("    let prop_inner = {inner_name} {{ prop_shared: 1_i64 }};"),
-    )?;
-    push_line(&mut lines, "    let prop_diff = prop_x - prop_y;".to_string())?;
-    push_line(&mut lines, "    let prop_abs = prop_diff.abs();".to_string())?;
     expected_float_lines.insert(push_line(
         &mut lines,
-        "    let _ = prop_diff == prop_x;".to_string(),
-    )?);
-    expected_float_lines.insert(push_line(
-        &mut lines,
-        "    let _ = prop_abs == 0.0_f64;".to_string(),
-    )?);
-    push_line(
-        &mut lines,
-        "    if let Some(prop_mv) = prop_map.get(\"prop_k\") {".to_string(),
-    )?;
-    expected_float_lines.insert(push_line(
-        &mut lines,
-        "        let _ = *prop_mv == prop_x;".to_string(),
-    )?);
-    push_line(&mut lines, "    }".to_string())?;
-    push_line(
-        &mut lines,
-        "    let prop_sum = prop_slice.iter().sum();".to_string(),
-    )?;
-    expected_float_lines.insert(push_line(
-        &mut lines,
-        "    let _ = prop_sum == prop_y;".to_string(),
-    )?);
-    push_line(&mut lines, format!("    let {main_pat} = prop_tuple;"))?;
-    expected_float_lines.insert(push_line(
-        &mut lines,
-        "    let _ = prop_vf == prop_x;".to_string(),
+        format!("    let _ = prop_x {op} prop_y;"),
     )?);
     forbidden_int_lines.insert(push_line(
         &mut lines,
-        "    let _ = prop_ci == prop_int_ref;".to_string(),
+        format!("    let _ = prop_a {op} prop_b;"),
     )?);
-    push_line(
-        &mut lines,
-        format!("    if let Some({opt_pat}) = prop_opt {{"),
-    )?;
-    expected_float_lines.insert(push_line(
-        &mut lines,
-        "        let _ = prop_of == prop_y;".to_string(),
-    )?);
-    forbidden_int_lines.insert(push_line(
-        &mut lines,
-        "        let _ = prop_oi == prop_int_ref;".to_string(),
-    )?);
-    push_line(&mut lines, "    }".to_string())?;
-    expected_float_lines.insert(push_line(
-        &mut lines,
-        "    let _ = prop_outer.prop_shared == prop_x;".to_string(),
-    )?);
-    forbidden_int_lines.insert(push_line(
-        &mut lines,
-        "    let _ = prop_inner.prop_shared == prop_i64_ref;".to_string(),
-    )?);
+    for idx in 0..local_count {
+        push_line(
+            &mut lines,
+            format!("    let prop_lf_{idx}: {float_ty} = prop_x;"),
+        )?;
+        expected_float_lines.insert(push_line(
+            &mut lines,
+            format!("    let _ = prop_lf_{idx} {op} prop_y;"),
+        )?);
+        push_line(
+            &mut lines,
+            format!("    let prop_li_{idx}: {int_ty} = prop_a;"),
+        )?;
+        forbidden_int_lines.insert(push_line(
+            &mut lines,
+            format!("    let _ = prop_li_{idx} {op} prop_b;"),
+        )?);
+    }
     push_line(&mut lines, "}".to_string())?;
 
     Ok(Pbt08Case {
@@ -852,42 +751,22 @@ proptest! {
 proptest! {
     #![proptest_config(det_cfg(64, 0xB4AC_E508))]
 
-    /// PBT-08 (Bug M3 + #23 + #24 + sig_walk): Float equality across local binary ops, `.abs()`,
-    /// `HashMap::get`, `iter().sum()`, wildcard-padded tuple destructuring, and outer struct fields
-    /// MUST always trigger `rs-no-float-equality`, while adjacent `i64`/`usize` slots and nested
-    /// `struct Inner { pub prop_shared: i64 }` MUST have 0 false positives.
+    /// PBT-08 (ADR-0006 Tier-A): Explicit Rust float bindings (`f32`/`f64`, `==`/`!=`, params and
+    /// typed locals) MUST always trigger `rs-no-float-equality`, while integer comparisons
+    /// (`i64`/`usize`) MUST have 0 false positives.
     #[test]
     fn pbt_08_rust_float_equality_type_inference_invariants(
-        wc_layout in prop_oneof![
-            Just((1usize, 0usize, 0usize)),
-            Just((0usize, 1usize, 0usize)),
-            Just((0usize, 0usize, 1usize)),
-            Just((1usize, 1usize, 0usize)),
-            Just((1usize, 0usize, 1usize)),
-            Just((2usize, 0usize, 0usize)),
-            Just((1usize, 1usize, 1usize)),
-            Just((2usize, 1usize, 0usize)),
-        ],
-        float_first in any::<bool>(),
-        opt_wc_before in 1usize..=2,
-        opt_wc_after in 0usize..=1,
+        use_f32 in any::<bool>(),
         use_usize in any::<bool>(),
-        outer_suffix in "[A-Z][a-z]{2,5}",
-        inner_suffix in "[A-Z][a-z]{2,5}",
+        use_neq in any::<bool>(),
+        local_count in 1usize..=4,
+        fn_suffix in "[a-z]{3,6}",
     ) {
         let suite = builtin_suite()?;
         let manifest = BracesManifest::default();
-        let (wc_before, wc_mid, wc_after) = wc_layout;
-        let cfg = TupleSlotConfig {
-            wc_before,
-            wc_mid,
-            wc_after,
-            float_first,
-            int_ty: if use_usize { "usize" } else { "i64" },
-        };
-        let outer_name = format!("PropOuter{outer_suffix}");
-        let inner_name = format!("PropInner{inner_suffix}");
-        let case = build_pbt08_case(&cfg, opt_wc_before, opt_wc_after, &outer_name, &inner_name)?;
+        let float_ty = if use_f32 { "f32" } else { "f64" };
+        let int_ty = if use_usize { "usize" } else { "i64" };
+        let case = build_pbt08_case(float_ty, int_ty, use_neq, local_count, &fn_suffix)?;
 
         let out = scan_source("src/engine/calc.rs", BracesLang::Rust, &case.source, &manifest, suite);
         let actual_lines: BTreeSet<u32> = out
@@ -899,7 +778,8 @@ proptest! {
 
         prop_assert!(
             actual_lines.is_disjoint(&case.forbidden_int_lines),
-            "false positive rs-no-float-equality on integer line(s): actual={actual_lines:?}, forbidden={:?}\n{}",
+            "false positive rs-no-float-equality on integer line(s): actual={:?}, forbidden={:?}\n{}",
+            actual_lines,
             case.forbidden_int_lines,
             case.source
         );
@@ -908,6 +788,79 @@ proptest! {
             case.expected_float_lines,
             "mismatch in rs-no-float-equality lines:\n{}",
             case.source
+        );
+    }
+}
+
+proptest! {
+    #![proptest_config(det_cfg(32, 0xB4AC_E509))]
+
+    /// M3-fix1 (#138 PoC9b): Inner block shadowed primitive bindings (`let x: i32`/`f64`/`u64`/`bool`)
+    /// at arbitrary nesting depth MUST NEVER leak out to pollute an outer `x: String` parameter.
+    #[test]
+    fn prop_inner_scope_shadowing_never_leaks_to_outer_scope(
+        depth in 1usize..=4usize,
+        prim_idx in 0usize..4usize,
+        var_suffix in "[a-z]{3,6}",
+    ) {
+        let suite = builtin_suite()?;
+        let manifest = BracesManifest::default();
+        let (prim_ty, prim_lit) = match prim_idx {
+            0 => ("i32", "1"),
+            1 => ("u64", "42"),
+            2 => ("f64", "1.5"),
+            _ => ("bool", "true"),
+        };
+        let var = format!("prop_{var_suffix}");
+        let mut src = format!("pub fn leak_check({var}: String) -> String {{\n");
+        for lvl in 0..depth {
+            let indent = "    ".repeat(lvl + 1);
+            let _ = writeln!(src, "{indent}if false {{");
+            let _ = writeln!(src, "{indent}    let {var}: {prim_ty} = {prim_lit};");
+            let _ = writeln!(src, "{indent}    let _inner_{lvl} = {var};");
+        }
+        for lvl in (0..depth).rev() {
+            let indent = "    ".repeat(lvl + 1);
+            let _ = writeln!(src, "{indent}}}");
+        }
+        let _ = writeln!(src, "    {var}.clone()");
+        src.push_str("}\n");
+
+        // Outer `x.clone()` on `String` MUST NOT trigger `rs-no-clone-on-copy-primitive`.
+        let out = scan_source("src/scope_check.rs", BracesLang::Rust, &src, &manifest, suite);
+        let clone_fps: Vec<_> = out
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "rs-no-clone-on-copy-primitive")
+            .collect();
+        prop_assert!(
+            clone_fps.is_empty(),
+            "inner shadowed `{}` leaked to outer String param `{}`:\n{}\nfindings={:?}",
+            prim_ty,
+            var,
+            src,
+            clone_fps
+        );
+
+        // Direct ScopedTypeEnv lookup at outer `{var}.clone()` must resolve to `String`, never `prim_ty`.
+        let root = AstGrep::new(&src, BracesLang::Rust);
+        let env = ScopedTypeEnv::build(BracesLang::Rust, &root);
+        let outer_pos = src
+            .rfind(&format!("{var}.clone()"))
+            .ok_or_else(|| TestCaseError::fail("missing outer clone call"))?;
+        let outer_node = root
+            .root()
+            .dfs()
+            .find(|n| n.kind() == "identifier" && n.text() == var && n.range().start == outer_pos)
+            .ok_or_else(|| TestCaseError::fail("missing outer identifier node"))?;
+        let outer_tys = env.resolve_expr_types(&outer_node, BracesLang::Rust);
+        prop_assert!(
+            outer_tys.iter().any(|t| t == "String") && !outer_tys.iter().any(|t| t == prim_ty),
+            "outer `{}` must resolve to String without `{}` leak, got {:?}\n{}",
+            var,
+            prim_ty,
+            outer_tys,
+            src
         );
     }
 }

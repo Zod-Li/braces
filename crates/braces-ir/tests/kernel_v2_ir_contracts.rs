@@ -1,9 +1,8 @@
 use braces_ir::{
-    BracesManifest, ContractLang, DiagnosticFinding, Ecosystem, FileClass, FindingCategory,
-    NetworkPolicy, ProofClass, RoleSandboxPolicy, ScanReport, Severity, SourceSpan,
-    StableFingerprint, WaiverEntry, WaiversFile, default_proof_class, from_sarif_json,
-    is_default_secret_path, is_polyglot_test_path, is_tool_cache_path, is_workspace_meta_path,
-    normalize_workspace_rel, to_sarif_json,
+    BracesManifest, DiagnosticFinding, Ecosystem, FileClass, FindingCategory, NetworkPolicy,
+    ProofClass, RoleSandboxPolicy, ScanReport, Severity, SourceSpan, StableFingerprint,
+    default_proof_class, from_sarif_json, is_default_secret_path, is_polyglot_test_path,
+    is_tool_cache_path, is_workspace_meta_path, normalize_workspace_rel, to_sarif_json,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -131,7 +130,7 @@ fn kernel_v2_workspace_model_ecosystems_and_file_classifiers() {
 }
 
 #[test]
-fn kernel_v2_public_surface_network_policy_clickhouse_and_waivers_toml() -> TestResult {
+fn kernel_v2_public_surface_and_network_policy() -> TestResult {
     let raw = r#"
 schema_version = "2.0"
 
@@ -143,14 +142,6 @@ public_roots = ["docs/contracts/**"]
 [[architecture.dag.packages]]
 name = "billing"
 public = ["crates/billing/src/api.rs", "crates/billing/src/types/**"]
-
-[[contracts.bindings]]
-name = "MetricsRow"
-invariants = ["complete_fields"]
-[[contracts.bindings.sources]]
-lang = "clickhouse"
-path = "db/metrics.sql"
-symbol = "metrics"
 "#;
     let manifest = BracesManifest::parse_toml(raw)?;
     let roots = manifest.architecture.dag.effective_public_roots();
@@ -164,10 +155,6 @@ symbol = "metrics"
             "crates/billing/src/api.rs".to_owned(),
             "crates/billing/src/types/**".to_owned(),
         ]
-    );
-    assert_eq!(
-        manifest.contracts.bindings[0].sources[0].lang,
-        ContractLang::ClickHouse
     );
 
     let net_none = RoleSandboxPolicy {
@@ -195,26 +182,6 @@ symbol = "metrics"
     assert_eq!(
         net_legacy_true.effective_network_policy(),
         NetworkPolicy::Full
-    );
-
-    let waivers_toml = r#"
-[[waivers]]
-fingerprint_id = "fp-1234"
-rule_id = "rs-no-unwrap"
-file_path = "src/legacy.rs"
-owner = "boyuli"
-reason = "tracked migration"
-"#;
-    let waivers: WaiversFile = toml::from_str(waivers_toml)?;
-    assert_eq!(
-        waivers.waivers,
-        vec![WaiverEntry {
-            fingerprint_id: "fp-1234".to_owned(),
-            rule_id: "rs-no-unwrap".to_owned(),
-            file_path: "src/legacy.rs".to_owned(),
-            owner: "boyuli".to_owned(),
-            reason: "tracked migration".to_owned(),
-        }]
     );
 
     Ok(())

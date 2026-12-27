@@ -1,0 +1,30 @@
+[workspace]
+resolver = "2"
+members = ["."]
+
+[package]
+name = "braces-fuzz"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+string_slice = "deny"
+
+[dependencies]
+ast-grep-core = "0.51.4"
+braces-formal = { path = "../crates/braces-formal" }
+braces-ir = { path = "../crates/braces-ir" }
+braces-ratchet = { path = "../crates/braces-ratchet" }
+braces-sandbox = { path = "../crates/braces-sandbox" }
+braces-semantic = { path = "../crates/braces-semantic" }
+braces-syntax = { path = "../crates/braces-syntax" }
+braces-wasm-host = { path = "../crates/braces-wasm-host" }
+proptest = "1.12"
+tempfile = "3.27"
+toml = "1.2"

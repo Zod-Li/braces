@@ -8,23 +8,23 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use braces_ir::{
-    BracesManifest, FileClass, ProfileKind, SandboxMode, SandboxRole, classify_workspace_path,
+    BracesManifest, FileClass, Principal, ProfileKind, classify_workspace_path,
 };
 use globset::GlobSet;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::SandboxError;
-use crate::seatbelt::role_label;
 use crate::session::{
-    LatchDelta, SessionSeal, extract_session_id, load_or_init_session_seal, shell_single_quote,
-    update_session_latch,
+    LatchDelta, SessionSeal, extract_session_id, load_or_init_session_seal, update_session_latch,
 };
 use crate::witness::build_glob_set;
 
 pub use self::payload::{extract_edited_rel_path, extract_workspace_root_hint};
 pub use self::stop_breaker::{
-    StopLoopAction, check_and_record_stop_failure, classify_stop_payload, clear_stop_failure_state,
+    QuarantineTombstone, StopLoopAction, check_and_record_stop_failure, classify_stop_payload,
+    clear_quarantine_tombstone, clear_stop_failure_state, current_stop_failure_count,
+    load_quarantine_tombstone, resolve_quarantine_path, write_quarantine_tombstone,
 };
 pub use self::wire::{HookWireFormat, HookWireResponse, render_hook_wire_response};
 
@@ -66,12 +66,12 @@ pub struct HookEvalContext<'a> {
     pub manifest: &'a BracesManifest,
     pub phase: HookPhase,
     pub agent: &'a str,
-    pub role_opt: Option<SandboxRole>,
+    pub role_opt: Option<Principal>,
     pub payload_json: &'a str,
 }
 
 struct CompiledRolePolicy {
-    role: SandboxRole,
+    role: Principal,
     deny_read: GlobSet,
     deny_read_raw: Vec<String>,
     allow_read: GlobSet,
@@ -94,9 +94,17 @@ impl PathPolicySet {
     fn compile(
         repo_root: &Path,
         manifest: &BracesManifest,
-        role: Option<SandboxRole>,
+        role: Option<Principal>,
     ) -> Result<Self, SandboxError> {
-        let control_plane = build_glob_set(&manifest.sandbox.control_plane_paths)?;
+        let mut cp_raw = manifest.sandbox.control_plane_paths.clone();
+        let shard_dir = manifest.ratchet.sharded_baseline_dir.trim_end_matches('/');
+        if !shard_dir.is_empty() {
+            cp_raw.push(format!("{shard_dir}/**"));
+        }
+        if !manifest.ratchet.waivers_file.is_empty() {
+            cp_raw.push(manifest.ratchet.waivers_file.clone());
+        }
+        let control_plane = build_glob_set(&cp_raw)?;
         let l1_paths = build_glob_set(&manifest.attestation.l1_paths)?;
         let role_policy = match role {
             Some(r) => {
@@ -120,7 +128,7 @@ impl PathPolicySet {
             repo_root: repo_root.to_path_buf(),
             role_policy,
             control_plane,
-            control_plane_raw: manifest.sandbox.control_plane_paths.clone(),
+            control_plane_raw: cp_raw,
             l1_paths,
             l1_raw: manifest.attestation.l1_paths.clone(),
             locked_contracts,
@@ -128,7 +136,7 @@ impl PathPolicySet {
         })
     }
 
-    pub(super) fn role(&self) -> Option<SandboxRole> {
+    pub(super) fn role(&self) -> Option<Principal> {
         self.role_policy.as_ref().map(|p| p.role)
     }
 
@@ -165,7 +173,7 @@ impl PathPolicySet {
         }
         let role = self.role();
         if overlaps_locked_contracts(&self.locked_contracts, norm)
-            && !matches!(role, Some(SandboxRole::Architect | SandboxRole::Contract))
+            && !matches!(role, Some(Principal::Orchestrator))
         {
             return Some((
                 HookOutcome::Block,
@@ -178,12 +186,12 @@ impl PathPolicySet {
     fn check_l1_or_role_write_path(
         &self,
         norm: &str,
-        role: Option<SandboxRole>,
+        role: Option<Principal>,
     ) -> Option<(HookOutcome, String)> {
         if matches_path_or_dir(&self.l1_paths, norm)
             || overlaps_protected_subtree(&self.l1_raw, norm)
         {
-            if self.autonomous || matches!(role, Some(SandboxRole::Worker | SandboxRole::BlindTdd)) {
+            if self.autonomous || matches!(role, Some(Principal::Implementer | Principal::BlindTester)) {
                 return Some((
                     HookOutcome::Block,
                     format!(
@@ -252,14 +260,14 @@ impl PathPolicySet {
 #[must_use]
 pub fn resolve_effective_hook_role(
     manifest: &BracesManifest,
-    cli_role: Option<SandboxRole>,
+    cli_role: Option<Principal>,
     env_role: Option<&str>,
-) -> Option<SandboxRole> {
+) -> Option<Principal> {
     if cli_role.is_some() {
         return cli_role;
     }
     if let Some(raw) = env_role
-        && let Ok(parsed) = raw.parse::<SandboxRole>()
+        && let Ok(parsed) = raw.parse::<Principal>()
     {
         return Some(parsed);
     }
@@ -287,11 +295,7 @@ pub fn evaluate_hook_event(ctx: &HookEvalContext<'_>) -> Result<HookDecision, Sa
         return Ok(make_decision(ctx, outcome, reason));
     }
 
-    if let Some((outcome, reason)) = evaluate_non_shell_paths(
-        ctx.repo_root,
-        &parsed,
-        &policies,
-    ) {
+    if let Some((outcome, reason)) = evaluate_non_shell_paths(&parsed, &policies) {
         return Ok(make_decision(ctx, outcome, reason));
     }
 
@@ -305,21 +309,9 @@ pub fn evaluate_hook_event(ctx: &HookEvalContext<'_>) -> Result<HookDecision, Sa
         return Ok(make_decision(ctx, outcome, reason));
     }
 
-    let mut dec = make_decision(ctx, HookOutcome::Allow, "ok".to_string());
-    if ctx.phase == HookPhase::PreTool
-        && (parsed.tool_kind == ToolKind::Shell || !parsed.command.is_empty())
-        && ctx.manifest.sandbox.mode == SandboxMode::KernelEnforced
-        && policies.has_read_restrictions()
-        && let Some(role) = policies.role()
-        && !is_already_sandbox_wrapped(&parsed.command)
-    {
-        dec.overwrite_command = Some(format!(
-            "braces sandbox run --role {} -- /bin/sh -c {}",
-            role_label(role),
-            shell_single_quote(&parsed.command)
-        ));
-    }
-    Ok(dec)
+    // Per ADR-0003: never rewrite/wrap Agent shell commands into `braces sandbox run`
+    // (avoids nested Seatbelt `Operation not permitted` on macOS).
+    Ok(make_decision(ctx, HookOutcome::Allow, "ok".to_string()))
 }
 
 fn evaluate_coordinator_latch(
@@ -327,24 +319,22 @@ fn evaluate_coordinator_latch(
     session_id: &str,
     seal: &SessionSeal,
     parsed: &self::payload::ParsedHookPayload,
-    effective_role: Option<SandboxRole>,
+    effective_role: Option<Principal>,
 ) -> Option<(HookOutcome, String)> {
     if !ctx.manifest.project.profiles.contains(&ProfileKind::BlindTdd)
-        || !matches!(effective_role, None | Some(SandboxRole::Verifier))
+        || !matches!(effective_role, None | Some(Principal::Orchestrator))
     {
         return None;
     }
-    let cwd = parsed.cwd_hint.as_deref().unwrap_or(ctx.repo_root);
     let mut delta = LatchDelta::default();
     let step_ctx = LatchStepCtx {
         session_id,
         seal,
         kind: parsed.tool_kind,
     };
-    for raw in &parsed.target_paths {
-        let norm = normalize_tool_target(ctx.repo_root, cwd, raw);
-        let cls = classify_workspace_path(&norm);
-        if let Some(block) = check_latch_transition(&step_ctx, cls, &norm, &mut delta) {
+    for norm in &parsed.target_paths {
+        let cls = classify_workspace_path(norm);
+        if let Some(block) = check_latch_transition(&step_ctx, cls, norm, &mut delta) {
             return Some(block);
         }
     }
@@ -406,41 +396,25 @@ fn check_latch_transition(
     None
 }
 
-fn is_already_sandbox_wrapped(command: &str) -> bool {
-    let trimmed = command.trim_start();
-    trimmed.starts_with("braces sandbox ")
-        || trimmed.contains("braces sandbox run ")
-        || trimmed.contains("braces sandbox test ")
-}
-
 fn evaluate_non_shell_paths(
-    repo_root: &Path,
     parsed: &self::payload::ParsedHookPayload,
     policies: &PathPolicySet,
 ) -> Option<(HookOutcome, String)> {
-    let cwd = parsed.cwd_hint.as_deref().unwrap_or(repo_root);
     match parsed.tool_kind {
-        ToolKind::Write => evaluate_non_shell_writes(repo_root, cwd, &parsed.target_paths, policies),
-        ToolKind::Read | ToolKind::Other => evaluate_non_shell_reads(
-            repo_root,
-            cwd,
-            &parsed.target_paths,
-            parsed.is_recursive_read,
-            policies,
-        ),
+        ToolKind::Write => evaluate_non_shell_writes(&parsed.target_paths, policies),
+        ToolKind::Read | ToolKind::Other => {
+            evaluate_non_shell_reads(&parsed.target_paths, parsed.is_recursive_read, policies)
+        }
         ToolKind::Shell => None,
     }
 }
 
 fn evaluate_non_shell_writes(
-    repo_root: &Path,
-    cwd: &Path,
     target_paths: &[String],
     policies: &PathPolicySet,
 ) -> Option<(HookOutcome, String)> {
-    for raw in target_paths {
-        let norm = normalize_tool_target(repo_root, cwd, raw);
-        if let Some(hit) = policies.check_write_path(&norm) {
+    for norm in target_paths {
+        if let Some(hit) = policies.check_write_path(norm) {
             return Some(hit);
         }
     }
@@ -448,23 +422,16 @@ fn evaluate_non_shell_writes(
 }
 
 fn evaluate_non_shell_reads(
-    repo_root: &Path,
-    cwd: &Path,
     target_paths: &[String],
     recursive: bool,
     policies: &PathPolicySet,
 ) -> Option<(HookOutcome, String)> {
-    for raw in target_paths {
-        let norm = normalize_tool_target(repo_root, cwd, raw);
-        if let Some(reason) = policies.check_read_path_with_mode(&norm, recursive) {
+    for norm in target_paths {
+        if let Some(reason) = policies.check_read_path_with_mode(norm, recursive) {
             return Some((HookOutcome::Block, reason));
         }
     }
     None
-}
-
-fn normalize_tool_target(repo_root: &Path, cwd: &Path, raw: &str) -> String {
-    payload::normalize_repo_rel_path(repo_root, Some(cwd), raw)
 }
 
 fn make_decision(ctx: &HookEvalContext<'_>, outcome: HookOutcome, reason: String) -> HookDecision {
@@ -603,10 +570,9 @@ fn overlaps_locked_contracts(locked: &BTreeSet<String>, norm: &str) -> bool {
 }
 
 fn load_locked_contracts(repo_root: &Path) -> BTreeSet<String> {
-    let lock_path = repo_root
-        .join(".git")
-        .join("braces")
-        .join("contracts.lock.json");
+    let Some(lock_path) = crate::session::resolve_contracts_lock_path(repo_root) else {
+        return BTreeSet::new();
+    };
     let Ok(raw) = fs::read_to_string(lock_path) else {
         return BTreeSet::new();
     };

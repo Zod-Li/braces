@@ -8,6 +8,7 @@ prompt_max_lines = { "AGENTS.md" = 80 }
 ignores = [
     ".git/**",
     "target/**",
+    "fuzz/target/**",
     "build/**",
     "packs/**",
     "schema/**",
@@ -17,7 +18,7 @@ ignores = [
 ]
 
 [ratchet]
-baseline_file = "config/braces_fingerprints.json"
+sharded_baseline_dir = ".braces/baseline"
 
 [ratchet.entropy]
 max_cyclomatic = 10
@@ -49,11 +50,9 @@ use_builtin_packs = true
 [architecture.dag]
 enabled = true
 public_seam_names = ["contracts", "ports", "api", "spi", "models", "schemas", "manifest", "lib", "mod"]
-entrypoints = ["crates/braces-cli/src/main.rs"]
-enforce_entrypoint_reachability = true
 layers = [
     { name = "L0_ir", rank = 0, packages = ["braces-ir"] },
     { name = "L1_engine", rank = 1, packages = ["braces-db", "braces-syntax", "braces-semantic"] },
     { name = "L2_governance", rank = 2, packages = ["braces-ratchet", "braces-sandbox", "braces-attest", "braces-mutate", "braces-formal", "braces-learn"] },
-    { name = "L3_cli", rank = 3, packages = ["braces-wasm-host", "braces-cli"] },
+    { name = "L3_cli", rank = 3, packages = ["braces-wasm-host", "braces-cli", "braces-fuzz"] },
 ]

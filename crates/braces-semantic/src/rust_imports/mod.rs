@@ -2,7 +2,7 @@ mod paths;
 
 use ast_grep_core::Node;
 use ast_grep_core::tree_sitter::StrDoc;
-use braces_ir::{ImportEdge, ImportSymbolBinding};
+use braces_ir::{ImportEdge, ImportSymbolBinding, WildcardReexport};
 use braces_syntax::{BracesLang, RustUseItem, expand_rust_use_tree_str};
 
 use crate::import_extract::{ImportCtx, ImportSink, strip_package_prefix_segments};
@@ -161,10 +161,17 @@ fn collect_rust_use_tree(
         return;
     };
     for item in expand_rust_use_tree_str(arg.text().trim()) {
-        if is_pub
-            && let Some(local) = item.local_binding_name()
-        {
-            sink.reexports.insert(local.to_string());
+        if is_pub {
+            if item.is_wildcard {
+                let target = if item.segments.is_empty() {
+                    "*".to_string()
+                } else {
+                    format!("{}::*", item.segments.join("::"))
+                };
+                sink.wildcard_reexports.push(WildcardReexport { line, target });
+            } else if let Some(local) = item.local_binding_name() {
+                sink.reexports.insert(local.to_string());
+            }
         }
         record_expanded_rust_use(ctx, line, &item, sink);
     }
@@ -206,6 +213,7 @@ fn record_expanded_rust_use(
         sink.bindings.push(binding);
     }
     if is_local && !is_cross_layer_local {
+        emit_local_rust_edge(ctx, line, first, edge_segs, &mut sink.edges);
         return;
     }
     sink.edges.push(ImportEdge {
@@ -213,6 +221,28 @@ fn record_expanded_rust_use(
         source_package: ctx.src_pkg.to_string(),
         target_package: target_pkg,
         target_segments: edge_segs,
+        line,
+    });
+}
+
+fn emit_local_rust_edge(
+    ctx: &ImportCtx<'_>,
+    line: u32,
+    anchor: &str,
+    edge_segs: Vec<String>,
+    edges: &mut Vec<ImportEdge>,
+) {
+    if edge_segs.is_empty() {
+        return;
+    }
+    let mut local_segs = Vec::with_capacity(edge_segs.len() + 1);
+    local_segs.push(anchor.to_string());
+    local_segs.extend(edge_segs);
+    edges.push(ImportEdge {
+        source_file: ctx.rel_path.to_string(),
+        source_package: ctx.src_pkg.to_string(),
+        target_package: ctx.src_pkg.to_string(),
+        target_segments: local_segs,
         line,
     });
 }

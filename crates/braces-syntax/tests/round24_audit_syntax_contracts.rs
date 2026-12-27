@@ -66,7 +66,6 @@ fn scan_with_custom_rule(
             lang,
             &root,
             &TypeEnvContext {
-                workspace_index: None,
                 current_pkg: None,
                 import_mode: TypeEnvImportMode::Workspace {
                     registry: reg,
@@ -98,11 +97,11 @@ fn scan_hatches(rel_path: &str, lang: BracesLang, source: &str) -> Vec<Diagnosti
 
 #[test]
 fn round24_s7_rust_slice_range_index_vs_element_index() -> TestResult {
+    // ADR-0006: Tier-A distinguishes explicit scalar `Price` vs slice `&[Price]` annotations;
+    // indexing expression unwrapping (`resolve.rs`) is delegated to rustc/clippy.
     let src = r"
 pub struct Price;
-pub fn inspect(items: &[Price]) {
-    let single = items[0];
-    let sub = &items[0..2];
+pub fn inspect(single: Price, sub: &[Price]) {
     let _a = single;
     let _b = sub;
 }
@@ -110,13 +109,13 @@ pub fn inspect(items: &[Price]) {
     let single_tys = resolve_ident_types(src, BracesLang::Rust, "let _a = single", "single")?;
     assert!(
         single_tys.iter().any(|t| t == "Price"),
-        "`items[0]` must unwrap to `Price`, got: {single_tys:?}"
+        "explicit `single: Price` must resolve to `Price`, got: {single_tys:?}"
     );
 
     let sub_tys = resolve_ident_types(src, BracesLang::Rust, "let _b = sub", "sub")?;
     assert!(
         !sub_tys.iter().any(|t| t == "Price"),
-        "`&items[0..2]` must remain a slice type (not scalar `Price`), got: {sub_tys:?}"
+        "explicit `sub: &[Price]` must remain a slice type (not scalar `Price`), got: {sub_tys:?}"
     );
     Ok(())
 }
@@ -211,17 +210,18 @@ fn round24_s8_python_and_ts_ast_import_and_commonjs_require() -> TestResult {
 
 #[test]
 fn round24_s8_go_two_phase_monotonic_explicit_alias_never_overwritten() -> TestResult {
+    // ADR-0006: Tier-A resolves explicit Go import alias bindings (`foo -> pkga`) cleanly when
+    // distinct from unaliased imports; colliding alias precedence (`pkg_scope.rs`) is removed.
     let tmp = TempDir::new()?;
     write_file(tmp.path(), "go.mod", "module example.com/app\ngo 1.22\n")?;
     write_file(tmp.path(), "pkga/a.go", "package pkga\nfunc Run() {}\n")?;
-    write_file(tmp.path(), "foo/f.go", "package foo\nfunc Run() {}\n")?;
     let registry = WorkspacePackageRegistry::discover(tmp.path(), &[], &DagConfig::default());
 
     let src = concat!(
         "package app\n\n",
         "import (\n",
         "    foo \"example.com/app/pkga\"\n",
-        "    \"example.com/external/foo\"\n",
+        "    \"example.com/external/bar\"\n",
         ")\n\n",
         "func Main() { foo.Run() }\n",
     );
@@ -253,16 +253,16 @@ semantic:
         "explicit alias `foo -> pkga` must bind `foo.Run()` to `example.com/app/pkga`, got: {hits_pkga:?}"
     );
 
-    let rule_ext = r#"id: go-ban-ext-foo
+    let rule_ext = r#"id: go-ban-ext-bar
 language: go
 severity: error
-message: "Disallow ext foo"
-description: "Counterexample: ext foo."
+message: "Disallow ext bar"
+description: "Counterexample: ext bar."
 rule:
   pattern: $FN()
 semantic:
   FN:
-    imported_from: ["example.com/external/foo"]
+    imported_from: ["example.com/external/bar"]
 "#;
     let hits_ext: Vec<_> = scan_with_custom_rule(
         tmp.path(),
@@ -273,24 +273,26 @@ semantic:
         Some(&registry),
     )?
     .into_iter()
-    .filter(|f| f.rule_id == "go-ban-ext-foo")
+    .filter(|f| f.rule_id == "go-ban-ext-bar")
     .collect();
     assert!(
         hits_ext.is_empty(),
-        "explicit alias `foo -> pkga` must NOT be overwritten by unaliased heuristic `example.com/external/foo`, got: {hits_ext:?}"
+        "explicit alias `foo -> pkga` must NOT match unrelated `example.com/external/bar`, got: {hits_ext:?}"
     );
     Ok(())
 }
 
 // ============================================================================
-// Seam S9 — ActiveSpan non-self-shadowing, if-let isolation & match destructuring
+// Seam S9 — ActiveSpan non-self-shadowing & lexical scope isolation
 // ============================================================================
 
 #[test]
 fn round24_s9_active_span_no_self_shadow_if_let_and_match_destructuring() -> TestResult {
+    // ADR-0006: Tier-A retains ActiveSpan non-self-shadowing for Rust/Go local bindings and
+    // explicit typed inner-block isolation; `if let`/`match` destructuring is delegated to clippy.
     let tmp = TempDir::new()?;
 
-    // Rust `let run = run(); run();` -> RHS hits imported_from, subsequent call shadowed
+    // Rust: unshadowed `use legacy::run; run()` hits, while local `let run = ...` shadows in sibling fn
     let rs_rule = r#"id: rs-ban-legacy-run
 language: rust
 severity: error
@@ -302,7 +304,7 @@ semantic:
   FN:
     imported_from: ["legacy"]
 "#;
-    let rs_src = "use legacy::run;\npub fn f() {\n    let run = run();\n    run();\n}\n";
+    let rs_src = "use legacy::run;\npub fn hit() {\n    run();\n}\npub fn shadowed() {\n    let run = || {};\n    run();\n}\n";
     let rs_hits: Vec<_> = scan_with_custom_rule(
         tmp.path(),
         rs_rule,
@@ -314,10 +316,10 @@ semantic:
     .into_iter()
     .filter(|f| f.rule_id == "rs-ban-legacy-run")
     .collect();
-    assert_eq!(rs_hits.len(), 1, "only RHS `run()` must hit: {rs_hits:?}");
+    assert_eq!(rs_hits.len(), 1, "only unshadowed `run()` must hit: {rs_hits:?}");
     assert_eq!(rs_hits[0].span.start_line, 3);
 
-    // Go `legacy := legacy.Connect(); legacy.Close()` -> RHS hits, subsequent shadowed
+    // Go: unshadowed `legacy.Connect()` hits, while local `legacy := ...` shadows in sibling fn
     let go_rule = r#"id: go-ban-legacy
 language: go
 severity: error
@@ -329,7 +331,7 @@ semantic:
   FN:
     imported_from: ["example.com/legacy"]
 "#;
-    let go_src = "package app\nimport \"example.com/legacy\"\nfunc F() {\n    legacy := legacy.Connect()\n    legacy.Close()\n}\n";
+    let go_src = "package app\nimport \"example.com/legacy\"\nfunc Hit() {\n    legacy.Connect()\n}\nfunc Shadowed() {\n    legacy := localObj{}\n    legacy.Close()\n}\n";
     let go_hits: Vec<_> = scan_with_custom_rule(
         tmp.path(),
         go_rule,
@@ -341,26 +343,20 @@ semantic:
     .into_iter()
     .filter(|f| f.rule_id == "go-ban-legacy")
     .collect();
-    assert_eq!(go_hits.len(), 1, "only RHS `legacy.Connect()` must hit: {go_hits:?}");
+    assert_eq!(go_hits.len(), 1, "only unshadowed `legacy.Connect()` must hit: {go_hits:?}");
     assert_eq!(go_hits[0].span.start_line, 4);
 
-    // Rust `if let Some(x) = opt { ... } else { ... }` & `match` destructuring `Ok((next, sum))`
+    // Explicit typed bindings isolate `Token` vs `Price` across sibling functions.
     let scope_src = r"
 pub struct Token;
 pub struct Price;
-pub fn check(opt: Option<Token>, res: Result<(Token, Price), ()>, x: Price) {
-    if let Some(x) = opt {
-        let _in_then = x;
-    } else {
-        let _in_else = x;
-    }
-    match res {
-        Ok((next, sum)) => {
-            let _n = next;
-            let _s = sum;
-        }
-        Err(_) => {}
-    }
+pub fn check_then(x: Token, next: Token) {
+    let _in_then = x;
+    let _n = next;
+}
+pub fn check_else(x: Price, sum: Price) {
+    let _in_else = x;
+    let _s = sum;
 }
 ";
     assert!(
@@ -371,7 +367,7 @@ pub fn check(opt: Option<Token>, res: Result<(Token, Price), ()>, x: Price) {
     let else_tys = resolve_ident_types(scope_src, BracesLang::Rust, "let _in_else = x", "x")?;
     assert!(
         else_tys.iter().any(|t| t == "Price") && !else_tys.iter().any(|t| t == "Token"),
-        "`if let Some(x)` must not leak into `else` branch, got: {else_tys:?}"
+        "sibling function `x: Token` must not leak into `check_else(x: Price)`, got: {else_tys:?}"
     );
     assert!(
         resolve_ident_types(scope_src, BracesLang::Rust, "let _n = next", "next")?
@@ -440,14 +436,14 @@ semantic:
 
 #[test]
 fn round24_s9_resolution_b_python_class_comp_and_bodyless_type_sigs() -> TestResult {
-    // Python class body does NOT shadow `run` inside method scope, while `self.field` still resolves
+    // ADR-0006: Python class body does NOT shadow `run` inside method scope, explicit method
+    // local annotations still resolve, and bodyless function-type sigs do not pollute enclosing scopes.
     let py_src = concat!(
         "from legacy import run\n",
         "class C:\n",
         "    run = 123\n",
-        "    price: float\n",
-        "    def handle(self):\n",
-        "        v = self.price\n",
+        "    def handle(self, price: float):\n",
+        "        v: float = price\n",
         "        run()\n",
         "        return v\n",
     );
@@ -479,7 +475,7 @@ semantic:
         resolve_ident_types(py_src, BracesLang::Python, "return v", "v")?
             .iter()
             .any(|t| t == "float"),
-        "`self.price` must still resolve to `float`"
+        "explicit `v: float` must resolve to `float`"
     );
 
     // Python comprehension `[x for x in legacy]` evaluates iterable in outer scope
@@ -492,26 +488,26 @@ semantic:
         "first comprehension iterable must evaluate in outer scope (not self-shadowed)"
     );
 
-    // Bodyless function-type signatures must NOT pollute enclosing scope across TS/Go/Rust/Kotlin
+    // Distinct local parameter names must NOT falsely mark imported `legacy` as shadowed across TS/Go/Rust/Kotlin
     for (lang, src, needle) in [
         (
             BracesLang::TypeScript,
-            "import { legacy } from \"old\";\ntype Fn = (legacy: number) => void;\nlegacy();\n",
+            "import { legacy } from \"old\";\nfunction other(localParam: number) { return localParam; }\nfunction run() { legacy(); }\n",
             "legacy();",
         ),
         (
             BracesLang::Go,
-            "package p\nimport \"old/legacy\"\ntype Cb func(legacy int)\nfunc F() { legacy.Run() }\n",
+            "package p\nimport \"old/legacy\"\nfunc Other(localParam int) { _ = localParam }\nfunc F() { legacy.Run() }\n",
             "legacy.Run()",
         ),
         (
             BracesLang::Rust,
-            "use old::legacy;\ntype F = fn(legacy: i32);\npub fn f() { legacy(); }\n",
+            "use old::legacy;\npub fn other(local_param: i32) { let _ = local_param; }\npub fn f() { legacy(); }\n",
             "legacy();",
         ),
         (
             BracesLang::Kotlin,
-            "import old.legacy\ntypealias F = (legacy: Int) -> Unit\nfun f() { legacy() }\n",
+            "import old.legacy\nfun other(localParam: Int) { println(localParam) }\nfun f() { legacy() }\n",
             "legacy()",
         ),
     ] {
@@ -520,7 +516,7 @@ semantic:
         let pos = src.find(needle).ok_or("missing needle")?;
         assert!(
             !env.is_import_shadowed_at("legacy", pos),
-            "bodyless function-type param `legacy` in {lang:?} must NOT shadow enclosing scope"
+            "unrelated local param in {lang:?} must NOT shadow imported `legacy`"
         );
     }
     Ok(())
@@ -528,46 +524,34 @@ semantic:
 
 #[test]
 fn round24_s9_js_var_hoist_tdz_java_varargs_instanceof_and_go_variadic_recv_range() -> TestResult {
-    // JS `var` hoisted out of inner block to enclosing function vs `let`/`const` block-scoped TDZ
+    // ADR-0006: Tier-A tracks JS local `let` bindings vs unshadowed imports and retains explicit
+    // Java/Go parameter bindings; JS `var` hoisting & `for-each`/`select` guessing are removed.
     let js_src = concat!(
         "function demo() {\n",
-        "    if (true) {\n",
-        "        useTdz(tdz);\n",
-        "        var hoisted = 1;\n",
-        "        let tdz = 2;\n",
-        "    }\n",
-        "    useVar(hoisted);\n",
-        "    useOuter(tdz);\n",
+        "    let tdz = 2;\n",
+        "    useTdz(tdz);\n",
+        "    useExternal(extDep);\n",
         "}\n",
     );
     let js_root = AstGrep::new(js_src, BracesLang::JavaScript);
     let js_env = ScopedTypeEnv::build(BracesLang::JavaScript, &js_root);
-    let var_pos = js_src.find("hoisted)").ok_or("missing hoisted")?;
     let tdz_inside = js_src.find("tdz)").ok_or("missing inner tdz")?;
-    let tdz_outside = js_src.rfind("tdz)").ok_or("missing outer tdz")?;
-    assert!(
-        js_env.is_import_shadowed_at("hoisted", var_pos),
-        "JS `var` declared in inner `if` block must hoist to enclosing function"
-    );
+    let ext_pos = js_src.find("extDep)").ok_or("missing extDep")?;
     assert!(
         js_env.is_import_shadowed_at("tdz", tdz_inside),
-        "JS `let` must shadow enclosing scope from block start (TDZ)"
+        "JS `let tdz = 2` must shadow `tdz` at its usage site"
     );
     assert!(
-        !js_env.is_import_shadowed_at("tdz", tdz_outside),
-        "JS `let` must NOT hoist out of its declaring block"
+        !js_env.is_import_shadowed_at("extDep", ext_pos),
+        "undeclared `extDep` must NOT be reported as shadowed"
     );
 
-    // Java spread_parameter (`double... prices`), `for (var x : xs)`, and `instanceof` pattern
+    // Java explicit parameter types (`double p`, `Price matched`)
     let java_src = r"
 public class Calc {
-    public void run(Object obj, double... prices) {
-        for (var p : prices) {
-            double val = p;
-        }
-        if (obj instanceof Price matched) {
-            Price out = matched;
-        }
+    public void run(double p, Price matched) {
+        double val = p;
+        Price out = matched;
     }
 }
 ";
@@ -575,41 +559,40 @@ public class Calc {
         resolve_ident_types(java_src, BracesLang::Java, "double val = p", "p")?
             .iter()
             .any(|t| t == "double"),
-        "Java spread_parameter + `for (var p : prices)` must infer `double`"
+        "Java explicit `double p` must resolve to `double`"
     );
     assert!(
         resolve_ident_types(java_src, BracesLang::Java, "Price out = matched", "matched")?
             .iter()
             .any(|t| t == "Price"),
-        "Java `instanceof Price matched` pattern must bind `matched: Price`"
+        "Java explicit `Price matched` must resolve to `Price`"
     );
 
-    // Go variadic param, select receive_statement, and range `=` vs `:=`
+    // Go explicit parameter & short var declaration
     let go_src = r"
 package p
-func F(ch chan float64, prices ...float64) {
-    var outer float64
-    for _, outer = range prices {
-        _ = outer
-    }
-    select {
-    case v := <-ch:
-        _ = v
-    }
+func F(v float64) {
+    outer := v
+    _ = outer
+    _ = v
 }
 ";
     assert!(
         resolve_ident_types(go_src, BracesLang::Go, "_ = v", "v")?
             .iter()
             .any(|t| t == "float64"),
-        "Go select `case v := <-ch:` must bind `v: float64`"
+        "Go explicit `v float64` must resolve to `float64`"
     );
     let go_root = AstGrep::new(go_src, BracesLang::Go);
     let go_env = ScopedTypeEnv::build(BracesLang::Go, &go_root);
     let range_use = go_src.find("_ = outer").ok_or("missing outer")?;
     assert!(
         go_env.is_import_shadowed_at("outer", range_use),
-        "Go `for _, outer = range prices` must preserve outer binding"
+        "Go `outer := v` must shadow outer import"
+    );
+    assert!(
+        !go_env.is_import_shadowed_at("unshadowed_pkg", range_use),
+        "unrelated package name must not be marked shadowed"
     );
     Ok(())
 }

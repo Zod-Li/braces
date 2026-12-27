@@ -123,28 +123,6 @@ pub(crate) fn parse_hook_payload(
     })
 }
 
-/// Normalizes a raw file/dir path (relative, absolute, or symlink) into a canonical-first repo-relative slash path.
-pub(crate) fn normalize_repo_rel_path(
-    repo_root: &Path,
-    cwd_hint: Option<&Path>,
-    raw: &str,
-) -> String {
-    let cleaned = raw.trim().replace('\\', "/");
-    if cleaned.is_empty() {
-        return String::new();
-    }
-    let (lex_target, abs_repo) = resolve_lexical_target(repo_root, cwd_hint, &cleaned);
-    let canon_target = canonicalize_existing_ancestor(&lex_target);
-    let canon_repo = canonicalize_existing_ancestor(&abs_repo);
-    if let Some(rel) = strip_non_empty_prefix(&canon_target, &canon_repo) {
-        return rel;
-    }
-    if let Some(rel) = strip_non_empty_prefix(&lex_target, &abs_repo) {
-        return rel;
-    }
-    path_to_slash_str(&canon_target)
-}
-
 /// Returns both canonical and (when distinct) lexical repo-relative paths so symlink targets and link locations are both checked.
 pub(crate) fn resolve_repo_rel_candidates(
     repo_root: &Path,

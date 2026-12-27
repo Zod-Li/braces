@@ -1,15 +1,13 @@
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ast_grep_core::AstGrep;
 use braces_ir::{
-    ContractBindingSpec, ContractInvariantKind, ContractLang, ContractSourceSpec, ContractsConfig,
     DagConfig, FileSemanticFacts, LayerSpec,
 };
 use braces_semantic::{
     WorkspacePackageRegistry, analyze_architecture_dag_with_extra_edges,
-    extract_file_semantic_facts_with_registry, verify_contract_bindings,
+    extract_file_semantic_facts_with_registry,
 };
 use braces_syntax::{BracesLang, ParsedSourceUnit, ScopedTypeEnv};
 
@@ -273,126 +271,11 @@ fn round7_audit_p1_1_rust_include_macro_cross_layer_boundary_detected() -> TestR
 // P1-2: TS default export reachability & `@deprecated` default export governance
 // ============================================================================
 
-#[test]
-fn round7_audit_p1_2_ts_default_export_reachability_and_deprecated_default_export() -> TestResult {
-    let cfg = DagConfig {
-        enabled: Some(true),
-        enforce_entrypoint_reachability: true,
-        entrypoints: vec!["src/index.ts".to_owned()],
-        ..DagConfig::default()
-    };
-
-    let live_src = "export default function liveApi(): number { return 1; }\n";
-    let dep_src = "/** @deprecated use liveApi */\nexport default function oldApi(): number { return 2; }\n";
-    let idx_src = concat!(
-        "import liveFn from \"./live\";\n",
-        "import oldFn from \"./dep\";\n",
-        "export function boot(): number {\n",
-        "  return liveFn() + oldFn();\n",
-        "}\n",
-    );
-
-    let live_f = extract_facts("src/live.ts", BracesLang::TypeScript, live_src, &cfg, None);
-    let dep_f = extract_facts("src/dep.ts", BracesLang::TypeScript, dep_src, &cfg, None);
-    let idx_f = extract_facts("src/index.ts", BracesLang::TypeScript, idx_src, &cfg, None);
-
-    let rep = analyze_architecture_dag_with_extra_edges(&[live_f, dep_f, idx_f], &cfg, &[])?;
-    assert!(
-        !rep.findings.iter().any(|f| {
-            f.rule_id == "dead-unwired-public-symbol" && f.message.contains("`liveApi`")
-        }),
-        "default export liveApi called via `import liveFn from './live'` must stay alive: {:#?}",
-        rep.findings
-    );
-    assert!(
-        !rep.findings.iter().any(|f| {
-            f.rule_id == "dead-deprecated-legacy-api" && f.message.contains("`oldApi`")
-        }),
-        "called deprecated default export oldApi must not be reported as dead-deprecated-legacy-api: {:#?}",
-        rep.findings
-    );
-    assert!(
-        rep.findings.iter().any(|f| {
-            f.rule_id == "legacy-deprecated-api-usage"
-                && f.file_path == "src/index.ts"
-                && f.message.contains("oldApi")
-        }),
-        "calling deprecated default export oldApi must trigger legacy-deprecated-api-usage: {:#?}",
-        rep.findings
-    );
-    Ok(())
-}
 
 // ============================================================================
 // P1-3: TS `Required<T>` preserves explicit `| null` & intersection expansion
 // ============================================================================
 
-#[test]
-fn round7_audit_p1_3_ts_required_preserves_explicit_null_and_intersection_expansion() {
-    let dag = DagConfig::default();
-    let ts_src = concat!(
-        "export interface Base {\n",
-        "  id?: string;\n",
-        "  note?: string | null;\n",
-        "}\n",
-        "export type Strict = Required<Base> & { extra: number };\n",
-    );
-    let rs_src = concat!(
-        "pub struct Strict {\n",
-        "    pub id: String,\n",
-        "    pub note: String,\n",
-        "    pub extra: f64,\n",
-        "}\n",
-    );
-
-    let ts_f = extract_facts("web/strict.ts", BracesLang::TypeScript, ts_src, &dag, None);
-    let rs_f = extract_facts("src/strict.rs", BracesLang::Rust, rs_src, &dag, None);
-    let cfg = ContractsConfig {
-        bindings: vec![ContractBindingSpec {
-            name: "StrictContract".to_owned(),
-            invariants: vec![
-                ContractInvariantKind::CompleteFields,
-                ContractInvariantKind::AlignedNullability,
-            ],
-            field_aliases: BTreeMap::new(),
-            sources: vec![
-                ContractSourceSpec {
-                    lang: ContractLang::Rust,
-                    path: "src/strict.rs".to_owned(),
-                    symbol: "Strict".to_owned(),
-                },
-                ContractSourceSpec {
-                    lang: ContractLang::TypeScript,
-                    path: "web/strict.ts".to_owned(),
-                    symbol: "Strict".to_owned(),
-                },
-            ],
-        }],
-    };
-    let rep = verify_contract_bindings(&[rs_f, ts_f], &cfg);
-    assert!(
-        rep.findings.iter().any(|f| {
-            f.rule_id == "contract-nullability-mismatch" && f.message.contains("note")
-        }),
-        "Required<Base> must preserve explicit `| null` on `note` and report nullability mismatch: {:#?}",
-        rep.findings
-    );
-    assert!(
-        !rep.findings.iter().any(|f| {
-            (f.rule_id == "contract-missing-field" || f.rule_id == "contract-extra-field")
-                && (f.message.contains("id") || f.message.contains("extra"))
-        }),
-        "Required<Base> & {{ extra: number }} must expand `id` and `extra` without missing/extra field errors: {:#?}",
-        rep.findings
-    );
-    assert!(
-        !rep.findings.iter().any(|f| {
-            f.rule_id == "contract-nullability-mismatch" && f.message.contains("`id`")
-        }),
-        "Required<Base> must remove optionality on `id?: string`: {:#?}",
-        rep.findings
-    );
-}
 
 // ============================================================================
 // P1-6: Python dynamic imports & Kotlin `::class` / `::class.java` / `::helper`

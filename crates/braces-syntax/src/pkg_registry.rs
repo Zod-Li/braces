@@ -4,8 +4,9 @@ use std::path::Path;
 use braces_ir::{DagConfig, Ecosystem, ImportEdge};
 
 use crate::jvm_manifests::{parse_gradle_build, parse_maven_pom};
+pub use crate::manifest_deps::{resolve_package, resolve_package_with_hint};
 use crate::manifest_deps::{
-    ParsedManifest, compute_manifest_digest, parse_cargo_manifest,
+    ParsedManifest, compute_manifest_digest, match_explicit_configured_pkg, parse_cargo_manifest,
     parse_cargo_workspace_dep_renames, parse_go_mod_manifest, parse_package_json_manifest,
     parse_pyproject_manifest,
 };
@@ -420,69 +421,6 @@ impl WorkspacePackageRegistry {
     fn longest_dir_prefix_match(&self, norm_path: &str) -> Option<(&str, &str)> {
         longest_prefix_in(&self.dir_to_pkg, norm_path)
     }
-}
-
-/// Resolves the logical package/crate name owning `rel_path`.
-#[must_use]
-pub fn resolve_package(rel_path: &str, cfg: &DagConfig) -> String {
-    let norm = rel_path.replace('\\', "/");
-    resolve_package_with_hint(&norm, None, cfg)
-}
-
-/// Resolves the logical package/crate name owning `rel_path` with an optional JVM `package` header hint.
-#[must_use]
-pub fn resolve_package_with_hint(
-    rel_path: &str,
-    jvm_pkg: Option<&str>,
-    cfg: &DagConfig,
-) -> String {
-    let norm = rel_path.replace('\\', "/");
-    if let Some(pkg) = match_explicit_configured_pkg(&norm, jvm_pkg, cfg) {
-        return pkg;
-    }
-    let parts: Vec<&str> = norm.split('/').collect();
-    if parts.len() >= 3
-        && matches!(
-            parts[0],
-            "crates" | "packages" | "apps" | "services" | "libs" | "modules"
-        )
-    {
-        return parts[1].to_string();
-    }
-    if parts.len() >= 2 {
-        return parts[0].to_string();
-    }
-    "<root>".to_string()
-}
-
-pub(crate) fn match_explicit_configured_pkg(
-    norm_path: &str,
-    jvm_pkg: Option<&str>,
-    cfg: &DagConfig,
-) -> Option<String> {
-    cfg.layers
-        .iter()
-        .flat_map(|layer| layer.packages.iter())
-        .filter(|pkg| matches_configured_pkg(norm_path, pkg) || jvm_pkg_matches(jvm_pkg, pkg))
-        .max_by_key(|pkg| pkg.len())
-        .cloned()
-}
-
-fn jvm_pkg_matches(jvm_pkg: Option<&str>, configured: &str) -> bool {
-    let Some(decl) = jvm_pkg else {
-        return false;
-    };
-    let cfg_norm = configured.trim();
-    decl == cfg_norm
-        || decl.starts_with(&format!("{cfg_norm}."))
-        || decl.split('.').any(|seg| seg == cfg_norm)
-}
-
-fn matches_configured_pkg(norm_path: &str, pkg: &str) -> bool {
-    let pkg_norm = pkg.trim_matches('/');
-    norm_path.starts_with(&format!("{pkg_norm}/"))
-        || norm_path.starts_with(&format!("crates/{pkg_norm}/"))
-        || norm_path.contains(&format!("/{pkg_norm}/"))
 }
 
 fn strip_pkg_prefix_segs(segs: &[String], pkg: &str) -> Vec<String> {

@@ -259,7 +259,6 @@ fn real_tlc_model_check_enforces_coverage_negative_targets_and_instance_cache_in
     let formal_cfg = FormalConfig::default();
     let daemon_cfg = DaemonConfig {
         enabled: true,
-        idle_timeout_secs: 60,
         cache_dir: Some(obs.path().join("cache").to_string_lossy().into_owned()),
     };
     let toolchain = discover_tlc_toolchain(ws.path(), Some(&tlc_jar))?;
@@ -376,6 +375,44 @@ TypeOK == status \in {"OPEN", "RESERVED", "CLOSED"} /\ qty >= 0 /\ hidden_seq >=
 ====
 "#;
 
+fn write_trace_refinement_fixtures(root: &Path) -> Result<(PathBuf, PathBuf, PathBuf), std::io::Error> {
+    write_rel(root, "specs/TraceSpec.tla", TRACE_SPEC_TLA)?;
+    write_rel(
+        root,
+        "specs/TraceSpec.cfg",
+        "CHECK_DEADLOCK FALSE\nINIT Init\nNEXT Next\nINVARIANT TypeOK\n",
+    )?;
+    write_rel(
+        root,
+        "specs/LongCounter.tla",
+        "---- MODULE LongCounter ----\nEXTENDS Integers\nVARIABLES step\nInit == step = 0\nNext == step' = step + 1\n====\n",
+    )?;
+    write_rel(
+        root,
+        "specs/LongCounter.cfg",
+        "CHECK_DEADLOCK FALSE\nINIT Init\nNEXT Next\n",
+    )?;
+    let partial_omitted = root.join("specs/traces/TraceSpec_partial_omitted.jsonl");
+    write_rel(
+        root,
+        "specs/traces/TraceSpec_partial_omitted.jsonl",
+        "{\"status\":\"OPEN\",\"qty\":0,\"meta\":{}}\n{\"status\":\"RESERVED\",\"qty\":5,\"meta\":{\"order-id\":\"ord-1\"}}\n",
+    )?;
+    let full_ok = root.join("specs/traces/TraceSpec_full_ok.jsonl");
+    write_rel(
+        root,
+        "specs/traces/TraceSpec_full_ok.jsonl",
+        "{\"status\":\"OPEN\",\"qty\":0,\"hidden_seq\":1,\"meta\":{}}\n{\"status\":\"RESERVED\",\"qty\":5,\"hidden_seq\":2,\"meta\":{\"order-id\":\"ord-1\"}}\n{\"status\":\"CLOSED\",\"qty\":5,\"hidden_seq\":3,\"meta\":{\"order-id\":\"ord-1\"}}\n",
+    )?;
+    let bad_jump = root.join("specs/traces/TraceSpec_bad_jump.jsonl");
+    write_rel(
+        root,
+        "specs/traces/TraceSpec_bad_jump.jsonl",
+        "{\"status\":\"OPEN\",\"qty\":0,\"hidden_seq\":1,\"meta\":{}}\n{\"status\":\"RESERVED\",\"qty\":5,\"hidden_seq\":2,\"meta\":{\"order-id\":\"ord-1\"}}\n{\"status\":\"OPEN\",\"qty\":99,\"hidden_seq\":3,\"meta\":{}}\n",
+    )?;
+    Ok((partial_omitted, full_ok, bad_jump))
+}
+
 #[test]
 fn real_tlc_trace_refinement_handles_hidden_vars_special_json_illegal_jump_and_over_500_steps()
 -> TestResult {
@@ -384,57 +421,12 @@ fn real_tlc_trace_refinement_handles_hidden_vars_special_json_illegal_jump_and_o
     };
     let ws = TempDir::new()?;
     let obs = TempDir::new()?;
-    write_rel(ws.path(), "specs/TraceSpec.tla", TRACE_SPEC_TLA)?;
-    write_rel(
-        ws.path(),
-        "specs/TraceSpec.cfg",
-        "CHECK_DEADLOCK FALSE\nINIT Init\nNEXT Next\nINVARIANT TypeOK\n",
-    )?;
-    write_rel(
-        ws.path(),
-        "specs/LongCounter.tla",
-        "---- MODULE LongCounter ----\nEXTENDS Integers\nVARIABLES step\nInit == step = 0\nNext == step' = step + 1\n====\n",
-    )?;
-    write_rel(
-        ws.path(),
-        "specs/LongCounter.cfg",
-        "CHECK_DEADLOCK FALSE\nINIT Init\nNEXT Next\n",
-    )?;
-
-    // Partial-field JSONL trace omitting hidden_seq, using empty `{}` and hyphenated `"order-id"`.
-    let partial_ok_path = ws.path().join("specs/traces/TraceSpec_partial_ok.jsonl");
-    write_rel(
-        ws.path(),
-        "specs/traces/TraceSpec_partial_ok.jsonl",
-        concat!(
-            r#"{"status":"OPEN","qty":0,"meta":{}}"#,
-            "\n",
-            r#"{"status":"RESERVED","qty":5,"meta":{"order-id":"ord-1"}}"#,
-            "\n",
-            r#"{"status":"CLOSED","qty":5,"meta":{"order-id":"ord-1"}}"#,
-            "\n",
-        ),
-    )?;
-
-    // Mid-trace illegal jump on step 3 must fail POSTCONDITION BracesTraceAccepted.
-    let bad_jump_path = ws.path().join("specs/traces/TraceSpec_bad_jump.jsonl");
-    write_rel(
-        ws.path(),
-        "specs/traces/TraceSpec_bad_jump.jsonl",
-        concat!(
-            r#"{"status":"OPEN","qty":0,"meta":{}}"#,
-            "\n",
-            r#"{"status":"RESERVED","qty":5,"meta":{"order-id":"ord-1"}}"#,
-            "\n",
-            r#"{"status":"OPEN","qty":99,"meta":{}}"#,
-            "\n",
-        ),
-    )?;
+    let (partial_omitted_path, full_ok_path, bad_jump_path) =
+        write_trace_refinement_fixtures(ws.path())?;
 
     let formal_cfg = FormalConfig::default();
     let daemon_cfg = DaemonConfig {
         enabled: true,
-        idle_timeout_secs: 60,
         cache_dir: Some(obs.path().join("cache").to_string_lossy().into_owned()),
     };
     let toolchain = discover_tlc_toolchain(ws.path(), Some(&tlc_jar))?;
@@ -455,15 +447,26 @@ fn real_tlc_trace_refinement_handles_hidden_vars_special_json_illegal_jump_and_o
         use_cache: false,
     };
 
-    let ok_rep = verify_spec_trace(&ctx, trace_spec, &partial_ok_path)?;
-    assert!(ok_rep.passed, "partial hidden-var + special JSON trace must pass: {ok_rep:?}");
-    assert_eq!(ok_rep.trace_len, 3);
+    let omitted_res = verify_spec_trace(&ctx, trace_spec, &partial_omitted_path);
+    assert!(
+        matches!(omitted_res, Err(FormalError::TraceRefinementFailed(_))),
+        "M6 ADR-0010 requires all declared VARIABLES in every trace frame; missing hidden_seq must fail closed: {omitted_res:?}"
+    );
 
-    let bad_rep = verify_spec_trace(&ctx, trace_spec, &bad_jump_path)?;
-    assert!(!bad_rep.passed, "mid-trace illegal jump must fail BracesTraceAccepted: {bad_rep:?}");
-
-    // > 500 steps trace exercises ndJsonDeserialize when CommunityModules-deps.jar is present.
     if toolchain.community_jar.is_some() {
+        let ok_rep = verify_spec_trace(&ctx, trace_spec, &full_ok_path)?;
+        assert!(
+            ok_rep.passed,
+            "full-variable + special JSON trace must pass via unified ndJsonDeserialize: {ok_rep:?}"
+        );
+        assert_eq!(ok_rep.trace_len, 3);
+
+        let bad_rep = verify_spec_trace(&ctx, trace_spec, &bad_jump_path)?;
+        assert!(
+            !bad_rep.passed,
+            "mid-trace illegal jump must fail BracesTraceAccepted: {bad_rep:?}"
+        );
+
         let mut long_lines = String::new();
         for step in 0..505 {
             let _ = writeln!(long_lines, "{{\"step\":{step}}}");

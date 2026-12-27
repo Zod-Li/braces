@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use clap::{Args, Parser, Subcommand};
 
 pub use self::actions::{
-    AttestAction, CiProviderArg, FormalAction, GuardAction, HookPhaseArg, McpAction, MutateAction,
+    AttestAction, CiProviderArg, CodemodAction, CodemodTxModeArg, ContractsAction,
+    DispatchChannelArg, FormalAction, GuardAction, HookPhaseArg, McpAction, MutateAction,
     OutputFormat, RatchetAction, RoleArg, SandboxAction,
 };
 
@@ -36,6 +37,20 @@ pub struct GateModeArgs {
     pub ci: bool,
     #[arg(long)]
     pub emit_receipt: bool,
+}
+
+/// Optional target selection overrides for `braces onboard`.
+#[derive(Debug, Args)]
+pub struct OnboardSelectArgs {
+    /// Comma-separated agent targets (claude-code,antigravity,cursor,codex,opencode) or `none`.
+    #[arg(long)]
+    pub agents: Option<String>,
+    /// Comma-separated built-in skills (blind-tdd,code-review,retro-learn,tla-model-check,zen-architecture) or `none`.
+    #[arg(long)]
+    pub skills: Option<String>,
+    /// Comma-separated built-in language packs (rust,python,go,java,kotlin,typescript,tsx,javascript,bash,sql) or `none`.
+    #[arg(long)]
+    pub languages: Option<String>,
 }
 
 #[derive(Debug, Parser)]
@@ -84,6 +99,8 @@ pub enum Command {
         force: bool,
         #[arg(long)]
         dry_run: bool,
+        #[command(flatten)]
+        select: OnboardSelectArgs,
     },
     Gate {
         #[arg(long)]
@@ -148,20 +165,34 @@ pub enum Command {
         no_cache: bool,
     },
     Contracts {
-        #[arg(long)]
+        #[command(subcommand)]
+        action: Option<ContractsAction>,
+        #[arg(long, global = true)]
         root: Option<PathBuf>,
-        #[arg(long)]
+        #[arg(long, global = true)]
         path: Vec<PathBuf>,
-        #[arg(long)]
+        #[arg(long, global = true)]
         config: Option<PathBuf>,
-        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        #[arg(long, global = true, value_enum, default_value_t = OutputFormat::Text)]
         format: OutputFormat,
-        #[arg(long)]
+        #[arg(long, global = true)]
         no_cache: bool,
+    },
+    Codemod {
+        #[command(subcommand)]
+        action: CodemodAction,
+        #[arg(long, global = true, default_value = ".")]
+        path: PathBuf,
+        #[arg(long, global = true)]
+        config: Option<PathBuf>,
     },
     Ratchet {
         #[command(subcommand)]
-        action: RatchetAction,
+        action: Option<RatchetAction>,
+        #[arg(long)]
+        suppress_all: bool,
+        #[arg(long)]
+        prune_suppressions: bool,
         #[arg(long, global = true, default_value = ".")]
         path: PathBuf,
         #[arg(long, global = true)]
@@ -202,6 +233,22 @@ pub enum Command {
         path: PathBuf,
         #[arg(long, global = true)]
         config: Option<PathBuf>,
+    },
+    AgentExec {
+        #[arg(long, value_enum)]
+        role: RoleArg,
+        #[arg(long)]
+        agent: String,
+        #[arg(long)]
+        prompt: String,
+        #[arg(long, value_enum, default_value_t = DispatchChannelArg::Acp)]
+        channel: DispatchChannelArg,
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
+        #[command(flatten)]
+        ws: WorkspaceArgs,
+        #[arg(last = true)]
+        cmd: Vec<String>,
     },
     Guard {
         #[command(subcommand)]

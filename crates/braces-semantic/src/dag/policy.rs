@@ -128,11 +128,25 @@ pub(super) fn check_forbidden_imports(
     }
     let mut emitted: BTreeSet<(String, u32, usize)> = BTreeSet::new();
     for edge in all_edges {
+        if is_same_pkg_rust_local_edge(edge) {
+            continue;
+        }
         check_edge_against_deny_rules(edge, &cfg.deny_imports, &mut emitted, findings);
     }
     for f in facts {
         check_member_bindings_against_deny(f, &cfg.deny_imports, &mut emitted, findings);
     }
+}
+
+fn is_same_pkg_rust_local_edge(edge: &ImportEdge) -> bool {
+    std::path::Path::new(&edge.source_file)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
+        && norm_pkg(&edge.source_package) == norm_pkg(&edge.target_package)
+        && edge
+            .target_segments
+            .first()
+            .is_some_and(|s| matches!(s.as_str(), "crate" | "self" | "super"))
 }
 
 fn check_member_bindings_against_deny(
@@ -141,11 +155,15 @@ fn check_member_bindings_against_deny(
     emitted: &mut BTreeSet<(String, u32, usize)>,
     findings: &mut Vec<DiagnosticFinding>,
 ) {
+    let src_norm = norm_pkg(&f.package);
     for b in &f.import_bindings {
         if b.exported_name == "*" || b.exported_name.is_empty() || b.target_package.is_empty() {
             continue;
         }
         let dst_norm = norm_pkg(&b.target_package);
+        if f.language == "rust" && dst_norm == src_norm {
+            continue;
+        }
         let line = find_matching_import_line(f, &dst_norm, &b.target_segments);
         let mut segs = b.target_segments.clone();
         segs.push(b.exported_name.clone());

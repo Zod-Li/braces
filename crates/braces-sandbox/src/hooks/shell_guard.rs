@@ -1,5 +1,7 @@
 use std::path::Path;
 
+use braces_ir::Principal;
+
 use crate::hooks::{HookOutcome, PathPolicySet};
 
 const FORBIDDEN_GOVERNANCE_FLAGS: &[(&str, &str)] = &[
@@ -7,6 +9,10 @@ const FORBIDDEN_GOVERNANCE_FLAGS: &[(&str, &str)] = &[
     ("core.hookspath", "overriding `core.hooksPath` to bypass governance hooks is forbidden"),
     ("braces guard accept", "agents must never invoke `braces guard accept` (human SSH signature required)"),
     ("braces ratchet init", "resetting ratchet baseline via `braces ratchet init` is forbidden"),
+    ("braces ratchet --suppress-all", "suppressing ratchet baseline via `braces ratchet --suppress-all` is forbidden"),
+    ("braces ratchet suppress-all", "suppressing ratchet baseline via `braces ratchet suppress-all` is forbidden"),
+    ("braces ratchet --prune-suppressions", "mutating ratchet baseline via `braces ratchet --prune-suppressions` is forbidden"),
+    ("braces ratchet prune-suppressions", "mutating ratchet baseline via `braces ratchet prune-suppressions` is forbidden"),
     ("braces_sandbox_role=", "mutating `BRACES_SANDBOX_ROLE` to self-escalate is forbidden"),
 ];
 
@@ -43,12 +49,154 @@ pub(super) fn inspect_shell_command(
     if let Some(hit) = check_normalized_governance(&norm_tokens) {
         return Some(hit);
     }
+    if let Some(hit) = check_sandbox_invocation_security(&norm_tokens, policies.role()) {
+        return Some(hit);
+    }
     if policies.has_read_restrictions()
         && let Some(hit) = check_direct_git_leak(&norm_tokens)
     {
         return Some(hit);
     }
     check_explicit_protected_tokens(trimmed, policies)
+}
+
+fn is_config_or_path_override_flag(tok: &str) -> bool {
+    matches!(tok, "--config" | "-c" | "--path" | "-p" | "--root")
+        || tok.starts_with("--config=")
+        || tok.starts_with("--path=")
+        || tok.starts_with("--root=")
+}
+
+enum SandboxRunFlagErr {
+    OverrideFlag,
+    DuplicateRole,
+}
+
+fn parse_sandbox_run_flags(rest: &[String]) -> Result<Option<(&str, bool)>, SandboxRunFlagErr> {
+    let mut role: Option<&str> = None;
+    let mut idx = 0;
+    while let Some(tok) = rest.get(idx).map(String::as_str) {
+        if tok == "--" {
+            let has_cmd = rest.get(idx + 1).is_some();
+            return Ok(role.map(|r| (r, has_cmd)));
+        }
+        if is_config_or_path_override_flag(tok) {
+            return Err(SandboxRunFlagErr::OverrideFlag);
+        }
+        if let Some((r, step)) = extract_role_flag_at(rest, idx) {
+            if role.is_some() {
+                return Err(SandboxRunFlagErr::DuplicateRole);
+            }
+            role = Some(r);
+            idx += step;
+            continue;
+        }
+        idx += 1;
+    }
+    Ok(role.map(|r| (r, false)))
+}
+
+fn extract_role_flag_at(rest: &[String], idx: usize) -> Option<(&str, usize)> {
+    let tok = rest.get(idx)?.as_str();
+    if matches!(tok, "--role" | "-r") {
+        let val = rest.get(idx + 1).map(String::as_str).unwrap_or_default();
+        return Some((val, 2));
+    }
+    tok.strip_prefix("--role=").map(|val| (val, 1))
+}
+
+fn parse_any_braces_sandbox_at(tokens: &[String]) -> Option<(&str, &[String], bool)> {
+    let bin = tokens.first()?.as_str();
+    if bin != "braces" && !bin.ends_with("/braces") {
+        return None;
+    }
+    let mut idx = 1;
+    let mut has_override = false;
+    while let Some(tok) = tokens.get(idx).map(String::as_str) {
+        if matches!(tok, "--path" | "-p" | "--config" | "-c" | "--root") {
+            has_override = true;
+            idx += 2;
+        } else if is_config_or_path_override_flag(tok) {
+            has_override = true;
+            idx += 1;
+        } else {
+            break;
+        }
+    }
+    if tokens.get(idx).map(String::as_str) != Some("sandbox") {
+        return None;
+    }
+    let subcmd = tokens.get(idx + 1).map(String::as_str)?;
+    Some((subcmd, &tokens[idx + 2..], has_override))
+}
+
+fn check_sandbox_invocation_security(
+    tokens: &[String],
+    active_role: Option<Principal>,
+) -> Option<(HookOutcome, String)> {
+    for idx in 0..tokens.len() {
+        let Some((subcmd, rest, pre_override)) = parse_any_braces_sandbox_at(&tokens[idx..]) else {
+            continue;
+        };
+        if let Some(hit) = inspect_sandbox_subcmd(subcmd, rest, pre_override, active_role) {
+            return Some(hit);
+        }
+    }
+    None
+}
+
+fn inspect_sandbox_subcmd(
+    subcmd: &str,
+    rest: &[String],
+    pre_override: bool,
+    active_role: Option<Principal>,
+) -> Option<(HookOutcome, String)> {
+    if !matches!(subcmd, "run" | "test") {
+        return None;
+    }
+    let post_override = rest
+        .iter()
+        .take_while(|t| t.as_str() != "--")
+        .any(|t| is_config_or_path_override_flag(t));
+    if pre_override || post_override {
+        return Some((
+            HookOutcome::Block,
+            format!(
+                "manifest/path override (`--config`/`--path`/`--root`) on `braces sandbox {subcmd}` is forbidden"
+            ),
+        ));
+    }
+    let active = active_role?;
+    if subcmd == "test" && active == Principal::Implementer {
+        return Some((
+            HookOutcome::Block,
+            "blind isolation active: `worker` role cannot invoke `braces sandbox test`".to_string(),
+        ));
+    }
+    if subcmd == "run" {
+        return check_sandbox_run_role(rest, active);
+    }
+    None
+}
+
+fn check_sandbox_run_role(rest: &[String], active: Principal) -> Option<(HookOutcome, String)> {
+    match parse_sandbox_run_flags(rest) {
+        Err(SandboxRunFlagErr::OverrideFlag) => Some((
+            HookOutcome::Block,
+            "manifest/path override on `braces sandbox run` is forbidden".to_string(),
+        )),
+        Err(SandboxRunFlagErr::DuplicateRole) => Some((
+            HookOutcome::Block,
+            "duplicate `--role` flag on `braces sandbox run` is forbidden".to_string(),
+        )),
+        Ok(Some((req_role, _))) if req_role.parse::<Principal>().ok() != Some(active) => Some((
+            HookOutcome::Block,
+            format!(
+                "role escalation denied: active session role `{active}` cannot invoke `braces sandbox run --role {req_role}`"
+            ),
+        )),
+        Ok(_) => None,
+    }
 }
 
 fn tokenize_shell_normalized(lower: &str) -> Vec<String> {
@@ -64,7 +212,7 @@ fn tokenize_shell_normalized(lower: &str) -> Vec<String> {
         match ch {
             '\\' => escape = true,
             '\'' | '"' => {}
-            c if c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')') => {
+            c if c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')' | '`' | '<' | '>') => {
                 if !cur.is_empty() {
                     tokens.push(std::mem::take(&mut cur));
                 }
@@ -96,7 +244,25 @@ fn check_normalized_governance(tokens: &[String]) -> Option<(HookOutcome, String
             return Some(hit);
         }
     }
-    None
+    check_ratchet_flag_abuse(&pos, tokens)
+}
+
+fn check_ratchet_flag_abuse(pos: &[&str], tokens: &[String]) -> Option<(HookOutcome, String)> {
+    let has_ratchet_flag = tokens
+        .iter()
+        .any(|t| matches!(t.as_str(), "--suppress-all" | "--prune-suppressions"));
+    if !has_ratchet_flag {
+        return None;
+    }
+    let invokes_ratchet = pos
+        .windows(2)
+        .any(|w| (w[0] == "braces" || w[0].ends_with("/braces")) && w[1] == "ratchet");
+    invokes_ratchet.then(|| {
+        (
+            HookOutcome::Block,
+            "mutating ratchet baseline via `braces ratchet --suppress-all/--prune-suppressions` is forbidden".to_string(),
+        )
+    })
 }
 
 fn extract_positional_tokens(tokens: &[String]) -> Vec<&str> {
@@ -132,9 +298,9 @@ fn match_braces_subcmd_triple(
             "agents must never invoke `braces guard accept` (human SSH signature required)"
                 .to_string(),
         )),
-        ("ratchet", "init") => Some((
+        ("ratchet", "init" | "suppress-all" | "prune-suppressions") => Some((
             HookOutcome::Block,
-            "resetting ratchet baseline via `braces ratchet init` is forbidden".to_string(),
+            format!("mutating ratchet baseline via `braces ratchet {sub2}` is forbidden"),
         )),
         _ => None,
     }
@@ -197,15 +363,15 @@ fn check_explicit_protected_tokens(
     command: &str,
     policies: &PathPolicySet,
 ) -> Option<(HookOutcome, String)> {
-    let tokens: Vec<&str> = command.split_whitespace().collect();
-    let is_write_like = tokens.iter().any(|t| {
-        matches!(
-            *t,
-            ">" | ">>" | "tee" | "rm" | "mv" | "cp" | "chmod" | "truncate" | "sed" | "perl"
-        ) || t.starts_with('>')
-    });
-    for raw in &tokens {
-        let tok = raw.trim_matches(['\'', '"', ';', '(', ')']);
+    let tokens = tokenize_shell_normalized(command);
+    let is_write_like = command.contains('>')
+        || tokens.iter().any(|t| {
+            matches!(
+                t.as_str(),
+                "tee" | "rm" | "mv" | "cp" | "chmod" | "truncate" | "sed" | "perl"
+            )
+        });
+    for tok in &tokens {
         if tok.is_empty() || tok.starts_with('-') {
             continue;
         }

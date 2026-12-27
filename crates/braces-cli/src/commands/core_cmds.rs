@@ -2,16 +2,18 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use braces_ir::{BracesManifest, ScanReport, generate_manifest_json_schema, to_sarif_json};
-use braces_ratchet::{RatchetVerdict, evaluate_ratchet_with_waivers};
+use braces_ratchet::RatchetVerdict;
 use braces_semantic::{
-    DagReport, analyze_architecture_dag_with_extra_edges, verify_contract_bindings,
+    DagReport, analyze_architecture_dag_with_extra_edges, run_external_tools,
+    verify_codegen_contracts,
 };
 use braces_syntax::{LoadedRuleSuite, load_rule_suite, sort_report, verify_rule_suite};
 
 use crate::cli_args::OutputFormat;
 use crate::commands::{
-    EXIT_ERROR, EXIT_GATE_VIOLATION, EXIT_OK, load_manifest_ok, load_or_empty_baseline,
-    resolve_baseline_path,
+    EXIT_ERROR, EXIT_GATE_VIOLATION, EXIT_OK, apply_plain_toml_waivers,
+    check_external_tool_reports, evaluate_ratchet_combined, load_manifest_ok,
+    load_or_empty_baseline, report_codegen_tool_statuses, resolve_baseline_path,
 };
 use crate::pipeline::{
     PipelineOutput, merge_external_sarif, run_full_pipeline, run_full_pipeline_default_suite,
@@ -145,29 +147,54 @@ pub fn cmd_check(args: &CheckCliArgs<'_>) -> u8 {
     if let Err(code) = fold_check_externals(&ws.root, args, &ws.manifest, &mut out) {
         return code;
     }
+    if let Err(msg) = apply_plain_toml_waivers(
+        &ws.root,
+        &ws.base_dir,
+        &ws.manifest,
+        &out.scanned_rel_paths,
+        &mut out.report,
+    ) {
+        eprintln!("[braces] {msg}");
+        return EXIT_ERROR;
+    }
+    sort_report(&mut out.report);
     if let Err(code) = maybe_write_sarif(&out.report, args.sarif_opt) {
         return code;
     }
-    match evaluate_ratchet_with_waivers(&baseline, &out.report, &ws.manifest.ratchet, &waivers) {
-        Ok(mut verdict) => {
-            if !ws.rel_filters.is_empty() {
-                verdict
-                    .violations
-                    .retain(|v| matches_rel_filters(&v.file_path, &ws.rel_filters));
-                verdict.passed = verdict.violations.is_empty();
-            }
-            print_verdict(&verdict, args.format);
-            if verdict.passed {
-                EXIT_OK
-            } else {
-                EXIT_GATE_VIOLATION
-            }
-        }
+    match evaluate_ratchet_combined(
+        &ws.base_dir,
+        &baseline,
+        &out.report,
+        &ws.manifest,
+        &waivers,
+    ) {
+        Ok(verdict) => finalize_check_verdict(&ws, verdict, args.format),
         Err(err) => {
-            eprintln!("[braces] ratchet evaluation failed: {err}");
+            eprintln!("[braces] {err}");
             EXIT_ERROR
         }
     }
+}
+
+fn finalize_check_verdict(
+    ws: &crate::workspace_root::ResolvedWorkspace,
+    mut verdict: RatchetVerdict,
+    format: OutputFormat,
+) -> u8 {
+    if !ws.rel_filters.is_empty() {
+        verdict
+            .violations
+            .retain(|v| matches_rel_filters(&v.file_path, &ws.rel_filters));
+        verdict.passed = verdict.violations.is_empty();
+    }
+    print_verdict(&verdict, format);
+    if !verdict.passed {
+        return EXIT_GATE_VIOLATION;
+    }
+    if ws.rel_filters.is_empty() {
+        let _ = braces_sandbox::clear_quarantine_tombstone(&ws.root);
+    }
+    EXIT_OK
 }
 
 fn run_slice_check(ws: &crate::workspace_root::ResolvedWorkspace, format: OutputFormat) -> u8 {
@@ -223,8 +250,18 @@ fn fold_check_externals(
             })?;
     if !tc_findings.is_empty() {
         out.report.findings.extend(tc_findings);
-        sort_report(&mut out.report);
     }
+    if manifest.external_tools.enabled {
+        let ext = run_external_tools(repo_root, &manifest.external_tools);
+        check_external_tool_reports(&ext.reports).map_err(|(code, m)| {
+            eprintln!("[braces] {m}");
+            code
+        })?;
+        if !ext.findings.is_empty() {
+            out.report.findings.extend(ext.findings);
+        }
+    }
+    sort_report(&mut out.report);
     Ok(())
 }
 
@@ -301,46 +338,51 @@ pub fn cmd_contracts(
     paths: &[PathBuf],
     config_opt: Option<&Path>,
     format: OutputFormat,
-    use_cache: bool,
+    _use_cache: bool,
 ) -> u8 {
     let Ok(ws) = resolve_workspace(root_opt, paths, config_opt)
         .map_err(|m| eprintln!("[braces] {m}"))
     else {
         return EXIT_ERROR;
     };
-    let Ok(out) = run_full_pipeline_default_suite(&ws.root, &ws.manifest, use_cache)
-        .map_err(|m| eprintln!("[braces] contracts scan failed: {m}"))
-    else {
-        return EXIT_ERROR;
-    };
-    let mut rep = out
-        .contract_report
-        .unwrap_or_else(|| verify_contract_bindings(&out.facts, &ws.manifest.contracts));
+    let mut findings = Vec::new();
+    let mut checked_bindings = 0usize;
+    let mut unavailable_codegen = Vec::new();
+    if !ws.manifest.contracts.codegen.is_empty() {
+        let cg = verify_codegen_contracts(
+            &ws.root,
+            &ws.manifest.contracts.codegen,
+            ws.manifest.external_tools.timeout_secs,
+        );
+        unavailable_codegen = report_codegen_tool_statuses(&cg.tool_statuses);
+        checked_bindings = cg.checked_specs;
+        findings = cg.findings;
+    }
     if !ws.rel_filters.is_empty() {
-        rep.findings
-            .retain(|f| matches_rel_filters(&f.file_path, &ws.rel_filters));
+        findings.retain(|f| matches_rel_filters(&f.file_path, &ws.rel_filters));
     }
     if format == OutputFormat::Json {
-        if let Ok(json) = serde_json::to_string_pretty(&rep.findings) {
+        if let Ok(json) = serde_json::to_string_pretty(&findings) {
             println!("{json}");
         }
     } else {
         println!(
-            "[braces] contracts: bindings={}, findings={}",
-            rep.checked_bindings,
-            rep.findings.len()
+            "[braces] contracts: bindings={checked_bindings}, findings={}",
+            findings.len()
         );
-        for f in &rep.findings {
+        for f in &findings {
             eprintln!(
                 "{}:{}: [{}] {}",
                 f.file_path, f.span.start_line, f.rule_id, f.message
             );
         }
     }
-    if rep.findings.is_empty() {
-        EXIT_OK
-    } else {
+    if !findings.is_empty() {
         EXIT_GATE_VIOLATION
+    } else if !unavailable_codegen.is_empty() {
+        crate::commands::EXIT_INDETERMINATE
+    } else {
+        EXIT_OK
     }
 }
 

@@ -1,16 +1,32 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use ast_grep_core::AstGrep;
 use ast_grep_core::tree_sitter::StrDoc;
-use braces_ir::{FileSigSummary, NewtypeFacts};
+use braces_ir::NewtypeFacts;
 
 use crate::BracesLang;
 
-use super::field_lookup::stem_scopes;
 use super::sig_ctors::{
     annotate_unvalidated_constructors, collect_unvalidated_ctor_inputs, mark_newtype_if_unvalidated,
 };
 use super::sig_walk::walk_signatures;
+
+/// Derives a logical module stem from a repository-relative source path (`src/foo/mod.rs` -> `"foo"`).
+#[must_use]
+pub fn module_stem_from_path(rel_path: &str) -> Option<String> {
+    let norm = rel_path.replace('\\', "/");
+    let path = Path::new(&norm);
+    let stem = path.file_stem()?.to_str()?;
+    let candidate = if matches!(stem, "mod" | "__init__" | "index") {
+        path.parent()?.file_name()?.to_str()?
+    } else if matches!(stem, "lib" | "main") {
+        return None;
+    } else {
+        stem
+    };
+    (!candidate.is_empty()).then(|| candidate.to_string())
+}
 
 /// Cross-file repository type signature index (exported functions, methods, fields, aliases, declared types, and newtypes).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -34,8 +50,6 @@ pub struct WorkspaceTypeIndex {
     pub(crate) pkg_newtype_stems: BTreeMap<(String, String), BTreeSet<String>>,
     pub(crate) newtype_defining_pkgs: BTreeMap<String, BTreeSet<String>>,
 }
-
-pub use super::pkg_scope::module_stem_from_path;
 
 impl WorkspaceTypeIndex {
     /// Extracts signatures from one AST while recording module-qualified returns, fields, aliases, and newtypes under `module_stem`.
@@ -140,56 +154,6 @@ impl WorkspaceTypeIndex {
             .insert((owner.to_string(), method.to_string()), ret.to_string());
     }
 
-    /// Merges a cached [`FileSigSummary`] with package- and module-qualified disambiguation entries.
-    pub fn merge_from_sig_summary(&mut self, summary: &FileSigSummary) {
-        let raw_pkg = (!summary.package.is_empty()).then_some(summary.package.as_str());
-        let eff_pkg = super::pkg_scope::effective_type_pkg(raw_pkg, &summary.file_path);
-        self.merge_from_sig_summary_with_scope(summary, eff_pkg.as_deref().unwrap_or(""));
-    }
-
-    /// Merges a cached [`FileSigSummary`] using an explicit pre-resolved type-scope package (e.g. exact Go subpackage).
-    pub fn merge_from_sig_summary_with_scope(&mut self, summary: &FileSigSummary, scope_pkg: &str) {
-        let pkg = (!scope_pkg.trim().is_empty()).then_some(scope_pkg.trim());
-        let stem = module_stem_from_path(&summary.file_path);
-
-        for (key, ret) in &summary.exported_fn_returns {
-            self.merge_exported_fn_entry(key, ret, pkg, stem.as_deref());
-        }
-        for ty in &summary.declared_types {
-            self.record_declared_type(pkg, stem.as_deref(), ty);
-        }
-        for (ty, fields) in &summary.exported_type_fields {
-            self.record_declared_type(pkg, stem.as_deref(), ty);
-            self.type_fields.entry(ty.clone()).or_default().extend(fields.clone());
-            self.insert_qualified_type_fields(pkg, stem.as_deref(), ty, fields);
-        }
-        for (name, facts) in &summary.newtypes {
-            self.record_declared_type(pkg, stem.as_deref(), name);
-            self.newtypes.insert(name.clone(), facts.clone());
-            self.insert_qualified_newtype(pkg, stem.as_deref(), name, facts);
-        }
-        self.reconcile_unvalidated_ctors();
-    }
-
-    fn record_declared_type(&mut self, pkg: Option<&str>, stem: Option<&str>, ty: &str) {
-        self.declared_types.insert(ty.to_string());
-        if let Some(p) = pkg {
-            self.pkg_declared_types.entry(p.to_string()).or_default().insert(ty.to_string());
-            self.type_defining_pkgs
-                .entry(ty.to_string())
-                .or_default()
-                .insert(p.trim().replace('_', "-"));
-        }
-        for key in stem_scopes(pkg, stem) {
-            self.pkg_declared_types.entry(key).or_default().insert(ty.to_string());
-        }
-        if pkg.is_none()
-            && let Some(s) = stem
-        {
-            self.type_defining_pkgs.entry(ty.to_string()).or_default().insert(s.to_string());
-        }
-    }
-
     pub(crate) fn reconcile_unvalidated_ctors(&mut self) {
         let leaked = self.collect_leaked_pkg_newtypes();
         for (pkg, name, inner) in leaked {
@@ -253,148 +217,6 @@ impl WorkspaceTypeIndex {
             && global.inner_type == inner
         {
             global.has_unvalidated_constructor = true;
-        }
-    }
-
-    fn merge_exported_fn_entry(
-        &mut self,
-        key: &str,
-        ret: &str,
-        pkg: Option<&str>,
-        stem: Option<&str>,
-    ) {
-        if let Some(rest) = key.strip_prefix("mod:")
-            && let Some((mod_stem, fn_name)) = rest.split_once("::")
-        {
-            for scope in stem_scopes(pkg, Some(mod_stem)) {
-                let entry_key = (scope.clone(), fn_name.to_string());
-                if scope.contains("::") || pkg.is_none() {
-                    self.module_fn_returns.insert(entry_key, ret.to_string());
-                } else {
-                    self.module_fn_returns
-                        .entry(entry_key)
-                        .or_insert_with(|| ret.to_string());
-                }
-            }
-            self.fn_return_candidates
-                .entry(fn_name.to_string())
-                .or_default()
-                .insert(ret.to_string());
-        } else if let Some(target) = key.strip_prefix("unval_ctor:") {
-            self.record_unvalidated_ctor_entry(target, ret, pkg);
-        } else if let Some(alias) = key.strip_prefix("alias:") {
-            self.record_type_alias_entry(alias, ret, pkg, stem);
-        } else if let Some((owner, method)) = key.split_once("::") {
-            let short_owner = braces_ir::strip_type_wrappers_to_leaf(owner);
-            self.insert_qualified_method_return(pkg, stem, short_owner, method, ret);
-        } else {
-            self.record_plain_fn_return(key, ret, pkg);
-        }
-    }
-
-    fn record_unvalidated_ctor_entry(&mut self, target: &str, ret: &str, pkg: Option<&str>) {
-        let srcs: BTreeSet<String> = ret
-            .split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-            .collect();
-        if srcs.is_empty() {
-            return;
-        }
-        if let Some(p) = pkg {
-            self.pkg_unvalidated_ctor_inputs.entry((p.to_string(), target.to_string())).or_default().extend(srcs);
-        } else {
-            self.unvalidated_ctor_inputs.entry(target.to_string()).or_default().extend(srcs);
-        }
-    }
-
-    fn record_type_alias_entry(&mut self, alias: &str, ret: &str, pkg: Option<&str>, stem: Option<&str>) {
-        if let Some(p) = pkg {
-            self.pkg_type_aliases.entry((p.to_string(), alias.to_string())).or_insert_with(|| ret.to_string());
-            self.type_defining_pkgs.entry(alias.to_string()).or_default().insert(p.trim().replace('_', "-"));
-        }
-        for key in stem_scopes(pkg, stem) {
-            let entry_key = (key.clone(), alias.to_string());
-            if key.contains("::") || pkg.is_none() {
-                self.pkg_type_aliases.insert(entry_key, ret.to_string());
-            } else {
-                self.pkg_type_aliases.entry(entry_key).or_insert_with(|| ret.to_string());
-            }
-        }
-        self.type_aliases.entry(alias.to_string()).or_insert_with(|| ret.to_string());
-    }
-
-    fn record_plain_fn_return(&mut self, key: &str, ret: &str, pkg: Option<&str>) {
-        if let Some(p) = pkg {
-            self.module_fn_returns.insert((p.to_string(), key.to_string()), ret.to_string());
-        }
-        self.fn_return_candidates.entry(key.to_string()).or_default().insert(ret.to_string());
-        self.fn_returns.entry(key.to_string()).or_insert_with(|| ret.to_string());
-    }
-
-    fn insert_qualified_type_fields(
-        &mut self,
-        pkg: Option<&str>,
-        stem: Option<&str>,
-        ty: &str,
-        fields: &BTreeMap<String, String>,
-    ) {
-        if let Some(p) = pkg {
-            self.pkg_type_fields.entry((p.to_string(), ty.to_string())).or_default().extend(fields.clone());
-        }
-        for key in stem_scopes(pkg, stem) {
-            self.pkg_type_fields.entry((key, ty.to_string())).or_default().extend(fields.clone());
-        }
-    }
-
-    fn insert_qualified_newtype(
-        &mut self,
-        pkg: Option<&str>,
-        stem: Option<&str>,
-        name: &str,
-        facts: &NewtypeFacts,
-    ) {
-        if let Some(p) = pkg {
-            self.pkg_newtypes.insert((p.to_string(), name.to_string()), facts.clone());
-            self.newtype_defining_pkgs
-                .entry(name.to_string())
-                .or_default()
-                .insert(p.trim().replace('_', "-"));
-            if facts.is_type_alias() {
-                self.pkg_type_aliases.insert((p.to_string(), name.to_string()), facts.inner_type.clone());
-            }
-        }
-        for key in stem_scopes(pkg, stem) {
-            let overwrite = key.contains("::") || pkg.is_none();
-            self.insert_stem_newtype(&key, overwrite, name, facts);
-            if let Some(p) = pkg {
-                self.pkg_newtype_stems.entry((p.to_string(), name.to_string())).or_default().insert(key);
-            }
-        }
-        if facts.is_type_alias() {
-            self.type_aliases.entry(name.to_string()).or_insert_with(|| facts.inner_type.clone());
-        }
-    }
-
-    fn insert_stem_newtype(
-        &mut self,
-        key: &str,
-        overwrite: bool,
-        name: &str,
-        facts: &NewtypeFacts,
-    ) {
-        let entry_key = (key.to_string(), name.to_string());
-        if overwrite {
-            self.pkg_newtypes.insert(entry_key.clone(), facts.clone());
-            if facts.is_type_alias() {
-                self.pkg_type_aliases.insert(entry_key, facts.inner_type.clone());
-            }
-            return;
-        }
-        self.pkg_newtypes.entry(entry_key.clone()).or_insert_with(|| facts.clone());
-        if facts.is_type_alias() {
-            self.pkg_type_aliases.entry(entry_key).or_insert_with(|| facts.inner_type.clone());
         }
     }
 }

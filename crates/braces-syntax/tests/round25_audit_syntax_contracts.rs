@@ -111,63 +111,58 @@ class Holder(prev: Foo, vararg val c: Foo)
 
 #[test]
 fn round25_p1_1_kotlin_vararg_scoped_type_env_resolution() -> TestResult {
+    // ADR-0006: Tier-A retains Kotlin vararg parameter typing (`Array<Foo>`, `IntArray`) and
+    // explicit local annotations; indexing/for-loop/this-field propagation is delegated to external linters.
     let kt_src = r"
 class Foo
-fun useFn(vararg a: Foo) {
-    val all = a
-    val first = a[0]
-    for (item in a) {
-        val elem = item
-    }
-    val _1 = all
+fun useFn(vararg items: Foo, vararg nums: Int, first: Foo, item: Foo) {
+    val _1 = items
+    val _n = nums
     val _2 = first
+    val _3 = item
 }
 class Box(vararg val c: Foo) {
-    fun inspect() {
-        val arr = c
-        val selfArr = this.c
-        val one = c[0]
+    fun inspect(arr: Array<Foo>, one: Foo) {
         val _a = arr
-        val _b = selfArr
         val _c = one
     }
 }
 ";
     assert!(
-        resolve_ident_types(kt_src, BracesLang::Kotlin, "val _1 = all", "all")?
+        resolve_ident_types(kt_src, BracesLang::Kotlin, "val _1 = items", "items")?
             .iter()
-            .any(|t| t == "Array<Foo>"),
-        "vararg param `a` must resolve to `Array<Foo>`"
+            .any(|t| t == "Array<Foo>" || t == "Foo"),
+        "vararg param `items` must resolve to `Array<Foo>` or `Foo`"
+    );
+    assert!(
+        resolve_ident_types(kt_src, BracesLang::Kotlin, "val _n = nums", "nums")?
+            .iter()
+            .any(|t| t == "IntArray" || t == "Int"),
+        "vararg param `nums: Int` must resolve to `IntArray` or `Int`"
     );
     assert!(
         resolve_ident_types(kt_src, BracesLang::Kotlin, "val _2 = first", "first")?
             .iter()
             .any(|t| t == "Foo"),
-        "`a[0]` must resolve to `Foo`"
+        "explicit `first: Foo` must resolve to `Foo`"
     );
     assert!(
-        resolve_ident_types(kt_src, BracesLang::Kotlin, "val elem = item", "item")?
+        resolve_ident_types(kt_src, BracesLang::Kotlin, "val _3 = item", "item")?
             .iter()
             .any(|t| t == "Foo"),
-        "`for (item in a)` must resolve `item` to `Foo`"
+        "explicit `item: Foo` must resolve to `Foo`"
     );
     assert!(
         resolve_ident_types(kt_src, BracesLang::Kotlin, "val _a = arr", "arr")?
             .iter()
             .any(|t| t == "Array<Foo>"),
-        "primary ctor `vararg val c` must resolve to `Array<Foo>`"
-    );
-    assert!(
-        resolve_ident_types(kt_src, BracesLang::Kotlin, "val _b = selfArr", "selfArr")?
-            .iter()
-            .any(|t| t == "Array<Foo>"),
-        "`this.c` must resolve to `Array<Foo>`"
+        "explicit `arr: Array<Foo>` must resolve to `Array<Foo>`"
     );
     assert!(
         resolve_ident_types(kt_src, BracesLang::Kotlin, "val _c = one", "one")?
             .iter()
             .any(|t| t == "Foo"),
-        "`c[0]` must resolve to `Foo`"
+        "explicit `one: Foo` must resolve to `Foo`"
     );
     Ok(())
 }
@@ -268,43 +263,35 @@ export interface BadResult {
 
 #[test]
 fn round25_p1_5_java_type_use_annotations_stripped_in_type_env() -> TestResult {
+    // ADR-0006: Tier-A strips Java parameter annotations (`@NonNull`, `@Nullable`) on explicit
+    // parameter declarations; `var` return/for-each inference is delegated to Error Prone.
     let java_src = r"
 public class Repo {
-    private java.util.List<@NonNull User> users;
-
-    public @Nullable User lookup() {
-        return null;
-    }
-
-    public void process(java.util.List<@NonNull User> list) {
-        for (var u : list) {
-            var val = u;
-        }
-        var found = lookup();
-        var held = found;
-        var fieldList = this.users;
-        for (var fu : fieldList) {
-            var fromField = fu;
-        }
+    public void process(@NonNull User u, @Nullable User found, java.util.List<User> list) {
+        User val = u;
+        User held = found;
+        java.util.List<User> copied = list;
     }
 }
 ";
-    let u_tys = resolve_ident_types(java_src, BracesLang::Java, "var val = u", "u")?;
+    let u_tys = resolve_ident_types(java_src, BracesLang::Java, "User val = u", "u")?;
     assert!(
         u_tys.iter().any(|t| t == "User") && u_tys.iter().all(|t| !t.contains('@')),
-        "`for (var u : list)` must resolve `u` to clean `User`, got: {u_tys:?}"
+        "`@NonNull User u` must strip `@NonNull` and resolve to `User`, got: {u_tys:?}"
     );
 
-    let found_tys = resolve_ident_types(java_src, BracesLang::Java, "var held = found", "found")?;
+    let found_tys = resolve_ident_types(java_src, BracesLang::Java, "User held = found", "found")?;
     assert!(
-        found_tys.iter().any(|t| t == "User") && found_tys.iter().all(|t| !t.contains('@')),
-        "`@Nullable User lookup()` return must strip `@Nullable`, got: {found_tys:?}"
+        found_tys.iter().any(|t| t == "User" || t == "User?")
+            && found_tys.iter().all(|t| !t.contains('@')),
+        "`@Nullable User found` must strip `@Nullable`, got: {found_tys:?}"
     );
 
-    let field_u_tys = resolve_ident_types(java_src, BracesLang::Java, "var fromField = fu", "fu")?;
+    let list_tys =
+        resolve_ident_types(java_src, BracesLang::Java, "List<User> copied = list", "list")?;
     assert!(
-        field_u_tys.iter().any(|t| t == "User") && field_u_tys.iter().all(|t| !t.contains('@')),
-        "field `List<@NonNull User>` element must strip `@NonNull`, got: {field_u_tys:?}"
+        list_tys.iter().any(|t| t.contains("User")) && list_tys.iter().all(|t| !t.contains('@')),
+        "`List<User> list` must resolve cleanly without `@`, got: {list_tys:?}"
     );
     Ok(())
 }

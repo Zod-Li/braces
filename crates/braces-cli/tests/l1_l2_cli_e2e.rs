@@ -2,7 +2,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use braces_ir::ScanReport;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -45,76 +44,6 @@ fn run_braces(repo: &Path, args: &[&str]) -> Result<Output, std::io::Error> {
         .output()
 }
 
-#[test]
-fn cli_two_phase_workspace_type_index_invalidates_cache_on_cross_file_signature_change()
--> TestResult {
-    let tmp = TempDir::new("salsa-typeidx")?;
-    tmp.write(
-        "braces.toml",
-        r#"schema_version = "2.0"
-[daemon]
-enabled = true
-cache_dir = ".braces-cache"
-[rules]
-use_builtin_packs = true
-"#,
-    )?;
-    // File A exports a function returning `f64`.
-    tmp.write("src/provider.rs", "pub fn fetch_metric() -> f64 { 1.0 }\n")?;
-    // File B calls `fetch_metric()` and compares equality; triggers `rs-no-float-equality` only when return type is `f64`.
-    tmp.write(
-        "src/consumer.rs",
-        "pub fn same(other: i64) -> bool {\n    let v = fetch_metric();\n    let _ = other;\n    v == v\n}\n",
-    )?;
-
-    // 1. Cold scan detects `rs-no-float-equality` in `src/consumer.rs` via cross-file signature.
-    let cold = run_braces(&tmp.path, &["scan", "--format", "json"])?;
-    assert!(
-        cold.status.success(),
-        "cold scan failed: {}",
-        String::from_utf8_lossy(&cold.stderr)
-    );
-    let cold_rep: ScanReport = serde_json::from_slice(&cold.stdout)?;
-    assert!(
-        cold_rep
-            .findings
-            .iter()
-            .any(|f| f.file_path == "src/consumer.rs" && f.rule_id == "rs-no-float-equality"),
-        "expected cross-file rs-no-float-equality in consumer.rs, got: {:#?}",
-        cold_rep.findings
-    );
-
-    // 2. Warm scan hits cache when nothing changes.
-    let warm = run_braces(&tmp.path, &["scan", "--format", "json"])?;
-    assert!(warm.status.success());
-    let warm_rep: ScanReport = serde_json::from_slice(&warm.stdout)?;
-    assert!(
-        warm_rep.cache_hits >= 2,
-        "expected warm redb cache hits >= 2, got {}",
-        warm_rep.cache_hits
-    );
-
-    // 3. Change ONLY `src/provider.rs` return type `f64` -> `i64` (do NOT touch `src/consumer.rs`).
-    // Salsa signature digest invalidation must re-analyze `src/consumer.rs` and clear `rs-no-float-equality`.
-    tmp.write("src/provider.rs", "pub fn fetch_metric() -> i64 { 1 }\n")?;
-    let after = run_braces(&tmp.path, &["scan", "--format", "json"])?;
-    assert!(
-        after.status.success(),
-        "post-signature-change scan failed: {}",
-        String::from_utf8_lossy(&after.stderr)
-    );
-    let after_rep: ScanReport = serde_json::from_slice(&after.stdout)?;
-    assert!(
-        !after_rep
-            .findings
-            .iter()
-            .any(|f| f.file_path == "src/consumer.rs" && f.rule_id == "rs-no-float-equality"),
-        "changing provider.rs signature f64 -> i64 must invalidate consumer.rs cache and clear rs-no-float-equality: {:#?}",
-        after_rep.findings
-    );
-
-    Ok(())
-}
 
 #[test]
 fn cli_toolchain_parses_structured_spans_for_rustc_tsc_govet_mypy_pyright_and_ruff() -> TestResult {

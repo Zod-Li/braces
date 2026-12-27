@@ -123,8 +123,8 @@ fn split_rust_use_as_alias(raw: &str) -> (&str, Option<&str>) {
                 && bytes.get(i + 1) == Some(&b's')
                 && bytes.get(i + 2).is_some_and(u8::is_ascii_whitespace) =>
             {
-                let lhs = raw[..i].trim();
-                let rhs = raw[i + 2..].trim();
+                let lhs = raw.get(..i).map_or("", str::trim);
+                let rhs = raw.get(i + 2..).map_or("", str::trim);
                 return (lhs, (!rhs.is_empty()).then_some(rhs));
             }
             _ => {}
@@ -144,8 +144,9 @@ fn split_top_level_rust_list(s: &str) -> Vec<&str> {
             '{' | '(' | '[' | '<' => depth += 1,
             '}' | ')' | ']' | '>' => depth = depth.saturating_sub(1),
             ',' if depth == 0 => {
-                let seg = s[start..idx].trim();
-                if !seg.is_empty() {
+                if let Some(seg) = s.get(start..idx).map(str::trim)
+                    && !seg.is_empty()
+                {
                     parts.push(seg);
                 }
                 start = idx + 1;
@@ -153,8 +154,9 @@ fn split_top_level_rust_list(s: &str) -> Vec<&str> {
             _ => {}
         }
     }
-    let tail = s[start..].trim();
-    if !tail.is_empty() {
+    if let Some(tail) = s.get(start..).map(str::trim)
+        && !tail.is_empty()
+    {
         parts.push(tail);
     }
     parts
@@ -176,7 +178,10 @@ fn skip_leading_rust_attrs(mut s: &str) -> &str {
         let Some(end) = find_rust_matching_bracket(after_bang) else {
             return trimmed;
         };
-        s = &after_bang[end + 1..];
+        let Some(next) = after_bang.get(end + 1..) else {
+            return trimmed;
+        };
+        s = next;
     }
 }
 
@@ -191,7 +196,7 @@ fn split_rust_vis_and_use(body: &str) -> Option<(&str, &str)> {
     }
     let after_vis = skip_pub_visibility_scope(rest_after_pub.trim_start())?;
     let vis_len = body.len().saturating_sub(after_vis.len());
-    let vis = body[..vis_len].trim();
+    let vis = body.get(..vis_len)?.trim();
     let after_use = strip_use_keyword(after_vis.trim_start())?;
     Some((vis, after_use))
 }
@@ -207,7 +212,7 @@ fn skip_pub_visibility_scope(s: &str) -> Option<&str> {
             b')' => {
                 depth = depth.saturating_sub(1);
                 if depth == 0 {
-                    return Some(&s[idx + 1..]);
+                    return s.get(idx + 1..);
                 }
             }
             _ => {}
@@ -240,10 +245,12 @@ fn expand_tree_recursive(
         && let Some(close) = clean.rfind('}')
         && close > open
     {
-        let head = clean[..open].trim().trim_end_matches("::").trim();
+        let head = clean.get(..open).unwrap_or("").trim().trim_end_matches("::").trim();
         let next_prefix = append_path_segments(prefix, head);
-        for item in split_top_level_rust_list(clean[open + 1..close].trim()) {
-            expand_tree_recursive(leading_global, &next_prefix, item, out);
+        if let Some(body) = clean.get(open + 1..close) {
+            for item in split_top_level_rust_list(body.trim()) {
+                expand_tree_recursive(leading_global, &next_prefix, item, out);
+            }
         }
         return;
     }

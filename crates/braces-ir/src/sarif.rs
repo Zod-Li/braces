@@ -10,6 +10,18 @@ use crate::{
 const SARIF_SCHEMA_URI: &str = "https://json.schemastore.org/sarif-2.1.0.json";
 const SARIF_VERSION: &str = "2.1.0";
 const FINGERPRINT_KEY: &str = "bracesStableFingerprint/v2";
+const ASSURANCE_LEVEL_KEY: &str = "assurance_level";
+
+/// Inserts an optional `assurance_level` entry into a SARIF 2.1.0 `PropertyBag`.
+pub fn insert_sarif_assurance_level(
+    properties: &mut BTreeMap<String, serde_json::Value>,
+    level: crate::AssuranceLevel,
+) {
+    properties.insert(
+        ASSURANCE_LEVEL_KEY.to_string(),
+        serde_json::Value::String(level.as_str().to_string()),
+    );
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct SarifDocument {
@@ -66,7 +78,7 @@ struct SarifResult {
     #[serde(rename = "partialFingerprints", default, skip_serializing_if = "BTreeMap::is_empty")]
     partial_fingerprints: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    properties: BTreeMap<String, String>,
+    properties: BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -158,15 +170,30 @@ fn finding_to_sarif_result(finding: &DiagnosticFinding) -> SarifResult {
     let mut partial_fingerprints = BTreeMap::new();
     partial_fingerprints.insert(FINGERPRINT_KEY.to_string(), finding.fingerprint.exact_id.clone());
     let mut properties = BTreeMap::new();
-    properties.insert("tool".to_string(), finding.tool.clone());
-    properties.insert("symbolQualname".to_string(), finding.fingerprint.symbol_qualname.clone());
-    properties.insert("astBlake3".to_string(), finding.fingerprint.normalized_ast_blake3.clone());
-    properties.insert("category".to_string(), category_label(finding.category).to_string());
+    properties.insert("tool".to_string(), serde_json::Value::String(finding.tool.clone()));
+    properties.insert(
+        "symbolQualname".to_string(),
+        serde_json::Value::String(finding.fingerprint.symbol_qualname.clone()),
+    );
+    properties.insert(
+        "astBlake3".to_string(),
+        serde_json::Value::String(finding.fingerprint.normalized_ast_blake3.clone()),
+    );
+    properties.insert(
+        "category".to_string(),
+        serde_json::Value::String(category_label(finding.category).to_string()),
+    );
     if let Some(reason) = &finding.suppression_reason {
-        properties.insert("suppressionReason".to_string(), reason.clone());
+        properties.insert(
+            "suppressionReason".to_string(),
+            serde_json::Value::String(reason.clone()),
+        );
     }
     if let Some(desc) = &finding.description {
-        properties.insert("description".to_string(), desc.clone());
+        properties.insert(
+            "description".to_string(),
+            serde_json::Value::String(desc.clone()),
+        );
     }
     SarifResult {
         rule_id: finding.rule_id.clone(),
@@ -205,13 +232,16 @@ fn sarif_result_to_finding(run_tool: &str, result: SarifResult) -> Result<Diagno
         end_line: region.and_then(|r| r.end_line).unwrap_or(start_line).max(start_line),
         end_col: region.and_then(|r| r.end_column).unwrap_or(1).max(1),
     };
-    let tool = result.properties.get("tool").cloned().unwrap_or_else(|| run_tool.to_string());
-    let symbol = result
-        .properties
-        .get("symbolQualname")
-        .cloned()
-        .unwrap_or_else(|| "<external>".to_string());
-    let ast_hash = result.properties.get("astBlake3").cloned().unwrap_or_else(|| {
+    let prop_str = |k: &str| {
+        result
+            .properties
+            .get(k)
+            .and_then(serde_json::Value::as_str)
+            .map(ToString::to_string)
+    };
+    let tool = prop_str("tool").unwrap_or_else(|| run_tool.to_string());
+    let symbol = prop_str("symbolQualname").unwrap_or_else(|| "<external>".to_string());
+    let ast_hash = prop_str("astBlake3").unwrap_or_else(|| {
         blake3::hash(format!("{}:{start_line}:{}", loc.physical_location.artifact_location.uri, result.message.text).as_bytes())
             .to_hex()
             .to_string()
@@ -223,14 +253,19 @@ fn sarif_result_to_finding(run_tool: &str, result: SarifResult) -> Result<Diagno
     Ok(DiagnosticFinding {
         tool,
         rule_id: result.rule_id,
-        category: parse_category(result.properties.get("category").map(String::as_str)),
+        category: parse_category(
+            result
+                .properties
+                .get("category")
+                .and_then(serde_json::Value::as_str),
+        ),
         severity: level_to_severity(result.level.as_deref()),
         message: result.message.text,
         file_path: loc.physical_location.artifact_location.uri.clone(),
         span,
         fingerprint: fp,
-        suppression_reason: result.properties.get("suppressionReason").cloned(),
-        description: result.properties.get("description").cloned(),
+        suppression_reason: prop_str("suppressionReason"),
+        description: prop_str("description"),
         proof_class: None,
         shape_metric: None,
     })

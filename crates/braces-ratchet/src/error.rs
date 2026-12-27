@@ -15,6 +15,10 @@ pub enum RatchetError {
     #[error("invalid zero-tolerance glob: {0}")]
     Glob(#[from] globset::Error),
 
+    /// Invalid or unsafe sharded suppression file (symlink, oversize, path traversal, or stem mismatch).
+    #[error("invalid suppression shard: {0}")]
+    InvalidShard(String),
+
     /// Refused to tighten baseline while active ratchet regressions exist.
     #[error("cannot tighten baseline while {0} ratchet violation(s) remain")]
     TightenBlockedByViolations(usize),

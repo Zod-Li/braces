@@ -1,88 +1,15 @@
 
 use ast_grep_core::AstGrep;
-use braces_ir::{EscapeHatchPolicy, ShapePolicy};
+use braces_ir::EscapeHatchPolicy;
 use braces_syntax::escape_hatches::scan_escape_hatches;
 use braces_syntax::{
-    BracesLang, ParsedSourceUnit, ScopedTypeEnv, WorkspaceTypeIndex,
-    scan_codebase_shape_with_env,
+    BracesLang, ScopedTypeEnv,
 };
 
 // ============================================================================
 // P0-3 & P0-6: Cross-package aliased newtype / alias & same-name isolation
 // ============================================================================
 
-#[test]
-fn round7_audit_p0_3_p0_6_cross_pkg_aliased_newtype_and_same_name_isolation() {
-    let good_src = concat!(
-        "pub struct UserId(String);\n",
-        "impl UserId {\n",
-        "    pub fn try_new(raw: String) -> Result<Self, &'static str> {\n",
-        "        if raw.is_empty() { return Err(\"empty\"); }\n",
-        "        Ok(Self(raw))\n",
-        "    }\n",
-        "}\n",
-    );
-    let bad_src = concat!(
-        "pub struct UserId(pub String);\n",
-        "pub type RawEmail = String;\n",
-    );
-    let app_src = concat!(
-        "use good::UserId as GoodId;\n",
-        "use bad::{UserId as BadId, RawEmail as Email};\n",
-        "\n",
-        "pub struct SafeAccount {\n",
-        "    pub user_id: GoodId,\n",
-        "}\n",
-        "\n",
-        "pub struct LeakyAccount {\n",
-        "    pub user_id: BadId,\n",
-        "    pub email: Email,\n",
-        "}\n",
-    );
-
-    let good_root = AstGrep::new(good_src, BracesLang::Rust);
-    let bad_root = AstGrep::new(bad_src, BracesLang::Rust);
-    let app_root = AstGrep::new(app_src, BracesLang::Rust);
-
-    let mut index = WorkspaceTypeIndex::default();
-    index.extend_from_ast_with_module(Some("good"), BracesLang::Rust, &good_root);
-    index.extend_from_ast_with_module(Some("bad"), BracesLang::Rust, &bad_root);
-
-    let env = ScopedTypeEnv::build_with_index(BracesLang::Rust, &app_root, Some(&index));
-    let unit = ParsedSourceUnit {
-        rel_path: "crates/app/src/api.rs",
-        lang: BracesLang::Rust,
-        source: app_src,
-        root: &app_root,
-        type_env: &env,
-    };
-    let policy = ShapePolicy {
-        refined_seam_fields: vec!["user_id".to_owned(), "email".to_owned()],
-        ..ShapePolicy::default()
-    };
-    let findings = scan_codebase_shape_with_env(&unit, &policy, &["api".to_owned()]);
-
-    assert!(
-        !findings.iter().any(|f| f.message.contains("SafeAccount")),
-        "good::UserId as GoodId must produce 0 false positives: {findings:#?}"
-    );
-    assert!(
-        findings.iter().any(|f| {
-            f.rule_id == "shape-leaky-unvalidated-newtype"
-                && f.message.contains("LeakyAccount")
-                && f.message.contains("BadId")
-        }),
-        "bad::UserId as BadId must trigger shape-leaky-unvalidated-newtype: {findings:#?}"
-    );
-    assert!(
-        findings.iter().any(|f| {
-            f.rule_id == "shape-unrefined-seam-primitive"
-                && f.message.contains("LeakyAccount")
-                && f.message.contains("Email")
-        }),
-        "bad::RawEmail as Email must trigger shape-unrefined-seam-primitive: {findings:#?}"
-    );
-}
 
 // ============================================================================
 // P0-4: Codemod hygiene (untyped local, ternary, template, TDZ, top-level, foreign import)

@@ -9,7 +9,7 @@ use braces_syntax::entropy::analyze_file_entropy;
 use braces_syntax::escape_hatches::scan_escape_hatches;
 use braces_syntax::{
     BracesLang, LoadedRuleSuite, ParsedSourceUnit, ScopedTypeEnv,
-    WorkspaceTypeIndex, load_rule_suite, scan_codebase_shape_with_env,
+    load_rule_suite, scan_codebase_shape_with_env,
     scan_parsed_unit,
 };
 
@@ -182,85 +182,6 @@ func hack(b *byte) {
 // P0-5: Codebase Shape & Refinement Hardening
 // ============================================================================
 
-#[test]
-fn p0_5_comment_only_constructor_guards_remain_unvalidated_across_languages() {
-    let rs_src = r"pub struct FakeGuarded(i64);
-impl FakeGuarded {
-    pub fn new(v: i64) -> Self {
-        // TODO: check later if v >= 0
-        // if valid
-        Self(v)
-    }
-}
-pub struct Order { pub price: FakeGuarded }
-";
-    let rs_hits = run_shape(
-        "src/contracts.rs",
-        BracesLang::Rust,
-        rs_src,
-        &monetary_policy("price", RefinementDomainKind::NonNegativeMonetary),
-        &["contracts".to_owned()],
-    );
-    assert!(
-        rs_hits
-            .iter()
-            .any(|f| f.rule_id == "shape-leaky-unvalidated-newtype"),
-        "comment-only Rust constructor must trigger shape-leaky-unvalidated-newtype: {rs_hits:#?}"
-    );
-
-    let java_src = r"public record CommentPrice(long cents) {
-    public CommentPrice {
-        // if valid throw new IllegalArgumentException();
-    }
-}
-";
-    let java_root = AstGrep::new(java_src, BracesLang::Java);
-    let mut java_idx = WorkspaceTypeIndex::default();
-    java_idx.extend_from_ast_with_module(Some("m"), BracesLang::Java, &java_root);
-    assert!(
-        java_idx
-            .newtypes
-            .get("CommentPrice")
-            .is_some_and(|f| f.has_unvalidated_constructor)
-    );
-
-    let kt_src = r"@JvmInline
-value class CommentKtPrice(val cents: Long) {
-    init {
-        // require(cents >= 0) TODO: check later
-    }
-}
-";
-    let kt_root = AstGrep::new(kt_src, BracesLang::Kotlin);
-    let mut kt_idx = WorkspaceTypeIndex::default();
-    kt_idx.extend_from_ast_with_module(Some("m"), BracesLang::Kotlin, &kt_root);
-    assert!(
-        kt_idx
-            .newtypes
-            .get("CommentKtPrice")
-            .is_some_and(|f| f.has_unvalidated_constructor)
-    );
-
-    let go_src = r"package money
-type CommentGoPrice struct { cents int64 }
-func NewCommentGoPrice(v int64) CommentGoPrice {
-    // TODO: check later
-    // if valid
-    return CommentGoPrice{cents: v}
-}
-";
-    let go_root = AstGrep::new(go_src, BracesLang::Go);
-    let mut go_idx = WorkspaceTypeIndex::default();
-    go_idx.extend_from_ast_with_module(Some("money"), BracesLang::Go, &go_root);
-    assert!(
-        go_idx
-            .newtypes
-            .get("CommentGoPrice")
-            .is_some_and(|f| f.has_unvalidated_constructor),
-        "Go constructor with only commented check must remain unvalidated: {:?}",
-        go_idx.newtypes
-    );
-}
 
 #[test]
 fn p0_5_serde_default_exemption_requires_struct_level_attribute_and_tuple_cardinality_works() {
@@ -599,9 +520,11 @@ private fun privateClump(a: String, b: String, c: String, d: String): String {
 
 #[test]
 fn p1_4_builtin_semantic_rules_cover_neq_lifetimes_local_go_time_and_ts_for_in() -> TestResult {
+    // ADR-0006: Tier-A builtin semantic rules match explicitly typed parameters/locals
+    // (including lifetime references `&'a f64`, `==`/`!=`, Go `time.Time`, Java `String`, TS `Order[]`).
     let suite = builtin_suite()?;
 
-    let rs_src = "pub fn cmp<'a>(a: &'a f64, b: &'a f64) -> (bool, bool) {\n    (*a == *b, a != b)\n}\n";
+    let rs_src = "pub fn cmp<'a>(a: &'a f64, b: &'a f64) -> (bool, bool) {\n    (a == b, a != b)\n}\n";
     let rs_hits = scan_with_builtins("src/math.rs", BracesLang::Rust, rs_src, &suite);
     assert!(
         rs_hits
@@ -631,8 +554,7 @@ func cmpFloat(a float64, b float64) (bool, bool) {
     return a == b, a != b
 }
 
-func cmpRealTime(a time.Time) (bool, bool) {
-    b := time.Now()
+func cmpRealTime(a time.Time, b time.Time) (bool, bool) {
     return a == b, a != b
 }
 
@@ -655,7 +577,7 @@ func cmpLocalTime(a Time, b Time) bool {
     assert_eq!(
         time_hits.len(),
         2,
-        "time.Time/time.Now() == and != must hit, while local custom Time struct must NOT hit: {time_hits:#?}"
+        "time.Time == and != must hit, while local custom Time struct must NOT hit: {time_hits:#?}"
     );
 
     let java_src = r"public class EqCheck {

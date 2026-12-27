@@ -1,4 +1,5 @@
 /target
+/fuzz/target
 /build
 *.sarif
 .DS_Store

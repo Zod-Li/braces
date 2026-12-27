@@ -1,19 +1,24 @@
-use std::io::{BufReader, Read};
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use braces_ir::{BracesManifest, SandboxRole};
+use braces_ir::{BracesManifest, Principal};
 use braces_sandbox::{
-    HookDecision, HookEvalContext, HookOutcome, HookPhase, HookWireFormat, MerkleWitness,
-    SandboxError, StopLoopAction, SyncWriteMode, capture_worktree_oid,
-    check_and_record_stop_failure, classify_stop_payload, clear_stop_failure_state,
-    compile_seatbelt_profile_for_manifest, create_sealed_worktree, diff_worktree_files,
-    evaluate_hook_event, extract_edited_rel_path, extract_session_id, extract_workspace_root_hint,
-    load_or_init_session_seal, render_hook_wire_response, resolve_effective_hook_role,
-    run_git_proxy_client, run_in_sandbox, run_test_broker, serve_mcp_stdio, sync_agent_configs,
-    verify_protected_unchanged,
+    DispatchChannel, HeadlessAgentSpec, HookDecision, HookEvalContext, HookOutcome, HookPhase,
+    HookWireFormat, MerkleWitness, NativeAgentTarget, SandboxError, StopLoopAction, SyncWriteMode,
+    capture_worktree_oid, check_and_record_stop_failure, classify_stop_payload,
+    clear_stop_failure_state, compile_seatbelt_profile_for_manifest, create_sealed_worktree,
+    current_stop_failure_count, diff_worktree_files, dispatch_headless_agent, evaluate_hook_event,
+    exec_under_landlock, extract_edited_rel_path, extract_session_id, extract_workspace_root_hint,
+    LandlockExecPolicy, load_or_init_session_seal, load_quarantine_tombstone,
+    render_hook_wire_response,
+    resolve_effective_hook_role, run_git_proxy_client, run_in_sandbox, run_test_broker,
+    serve_mcp_stdio, sync_agent_configs, verify_protected_unchanged, write_quarantine_tombstone,
 };
 
-use crate::cli_args::{HookPhaseArg, McpAction, RoleArg, SandboxAction};
+use crate::cli_args::{
+    DispatchChannelArg, HookPhaseArg, McpAction, OutputFormat, RoleArg, SandboxAction,
+};
 use crate::commands::gate_cmds::{
     GateRunOptions, evaluate_edited_file_violations, evaluate_workspace_gate, format_failure_lines,
 };
@@ -26,6 +31,14 @@ use crate::slice_eval::evaluate_slice_files;
 pub fn cmd_sandbox(action: SandboxAction, repo_root: &Path, config_opt: Option<&Path>) -> u8 {
     if let SandboxAction::GitClient { sock, args } = action {
         return run_git_client(&sock, &args);
+    }
+    if let SandboxAction::LandlockExec {
+        work_dir,
+        allow_read,
+        cmd,
+    } = action
+    {
+        return run_landlock_exec(work_dir, allow_read, &cmd);
     }
     let Ok((manifest, resolved_root)) = load_manifest_ok(repo_root, config_opt) else {
         return EXIT_ERROR;
@@ -49,13 +62,31 @@ pub fn cmd_sandbox(action: SandboxAction, repo_root: &Path, config_opt: Option<&
         SandboxAction::WorktreeCreate { role, dest, branch } => {
             run_worktree_create(&resolved_root, role.into(), &dest, branch.as_deref())
         }
-        SandboxAction::GitClient { .. } => EXIT_OK,
+        SandboxAction::GitClient { .. } | SandboxAction::LandlockExec { .. } => EXIT_OK,
+    }
+}
+
+fn run_landlock_exec(work_dir: PathBuf, allow_read: Vec<PathBuf>, cmd: &[String]) -> u8 {
+    let policy = LandlockExecPolicy {
+        work_dir,
+        allow_read,
+    };
+    match exec_under_landlock(&policy, cmd) {
+        Ok(()) => EXIT_OK,
+        Err(err @ SandboxError::KernelSandboxUnavailable(_)) => {
+            eprintln!("[braces landlock-exec] INDETERMINATE: {err}");
+            EXIT_INDETERMINATE
+        }
+        Err(err) => {
+            eprintln!("[braces landlock-exec] {err}");
+            EXIT_ERROR
+        }
     }
 }
 
 fn run_worktree_create(
     repo_root: &Path,
-    role: SandboxRole,
+    role: Principal,
     dest: &Path,
     branch: Option<&str>,
 ) -> u8 {
@@ -94,7 +125,7 @@ fn run_git_client(sock: &Path, args: &[String]) -> u8 {
     }
 }
 
-fn run_print_profile(repo_root: &Path, manifest: &BracesManifest, role: SandboxRole) -> u8 {
+fn run_print_profile(repo_root: &Path, manifest: &BracesManifest, role: Principal) -> u8 {
     match compile_seatbelt_profile_for_manifest(repo_root, role, manifest) {
         Ok(sbpl) => {
             println!("{sbpl}");
@@ -110,7 +141,7 @@ fn run_print_profile(repo_root: &Path, manifest: &BracesManifest, role: SandboxR
 fn run_sandbox_exec(
     repo_root: &Path,
     manifest: &BracesManifest,
-    role: SandboxRole,
+    role: Principal,
     cmd: &[String],
 ) -> u8 {
     match run_in_sandbox(repo_root, role, manifest, cmd) {
@@ -146,17 +177,8 @@ fn run_sandbox_test(
 ) -> u8 {
     match run_test_broker(repo_root, manifest, runner, args) {
         Ok(rep) => {
-            if !rep.stdout.is_empty() {
-                print!("{}", rep.stdout);
-            }
-            if !rep.stderr.is_empty() {
-                eprint!("{}", rep.stderr);
-            }
-            if rep.redacted_frames > 0 {
-                eprintln!(
-                    "[braces test-broker] redacted {} private ProdImpl stack frame(s)",
-                    rep.redacted_frames
-                );
+            if let Ok(json) = serde_json::to_string_pretty(&rep) {
+                println!("{json}");
             }
             if rep.exit_code == 0 {
                 EXIT_OK
@@ -164,7 +186,7 @@ fn run_sandbox_test(
                 EXIT_GATE_VIOLATION
             }
         }
-        Err(err @ SandboxError::Timeout { .. }) => {
+        Err(err @ (SandboxError::Timeout { .. } | SandboxError::KernelSandboxUnavailable(_))) => {
             eprintln!("[braces test-broker] INDETERMINATE: {err}");
             EXIT_INDETERMINATE
         }
@@ -198,7 +220,7 @@ fn run_verify_witness(
     manifest: &BracesManifest,
     before: &Path,
     after: &Path,
-    role: SandboxRole,
+    role: Principal,
 ) -> u8 {
     let policy = manifest.sandbox.policy_for_role(role);
     let Ok(b) = MerkleWitness::load(before).map_err(|e| eprintln!("[braces] {e}")) else {
@@ -256,7 +278,7 @@ struct HookExecCtx<'a> {
     manifest: &'a BracesManifest,
     base_dir: &'a Path,
     agent: &'a str,
-    role_opt: Option<SandboxRole>,
+    role_opt: Option<Principal>,
     payload: &'a str,
 }
 
@@ -409,6 +431,16 @@ fn eval_stop_hook(exec: &HookExecCtx<'_>) -> Result<HookDecision, ()> {
     if classify_stop_payload(exec.payload) == StopLoopAction::BypassNonNormalTermination {
         return Ok(stop_decision(exec.agent, HookOutcome::Allow, "non-normal termination bypass"));
     }
+    if let Some(q) = load_quarantine_tombstone(exec.repo_root) {
+        return Ok(stop_decision(
+            exec.agent,
+            HookOutcome::Block,
+            &format!(
+                "[braces quarantine] repository is quarantined after {} consecutive stop-gate failure(s) (epoch={}): {} — run full `braces check` until it passes to clear quarantine",
+                q.consecutive_failures, q.timestamp_epoch_secs, q.reason
+            ),
+        ));
+    }
     let session_id = extract_session_id(exec.payload);
     let seal = load_or_init_session_seal(exec.repo_root, &session_id, exec.role_opt);
     if let Some(curr_oid) = capture_worktree_oid(exec.repo_root)
@@ -451,11 +483,8 @@ fn finalize_stop_failures(exec: &HookExecCtx<'_>, failures: &[String]) -> HookDe
         clear_stop_failure_state(exec.repo_root, exec.payload);
         return stop_decision(exec.agent, HookOutcome::Allow, "ok");
     }
-    if check_and_record_stop_failure(
-        exec.repo_root,
-        exec.payload,
-        exec.manifest.sandbox.max_stop_retries,
-    ) {
+    let max_retries = exec.manifest.sandbox.max_stop_retries;
+    if check_and_record_stop_failure(exec.repo_root, exec.payload, max_retries) {
         return stop_decision(
             exec.agent,
             HookOutcome::Block,
@@ -466,10 +495,19 @@ fn finalize_stop_failures(exec: &HookExecCtx<'_>, failures: &[String]) -> HookDe
             ),
         );
     }
+    let count = current_stop_failure_count(exec.repo_root, exec.payload).max(max_retries.max(1));
+    let summary = format_failure_lines(failures);
+    let q_reason = format!(
+        "stop-gate retry budget ({max_retries}) exhausted with {} violation(s): {summary}",
+        failures.len()
+    );
+    let _ = write_quarantine_tombstone(exec.repo_root, &q_reason, count);
     stop_decision(
         exec.agent,
-        HookOutcome::Allow,
-        "stop-gate retry budget exhausted; escalate remaining failures to human review",
+        HookOutcome::Block,
+        &format!(
+            "[braces quarantine] stop-gate retry budget ({max_retries}) exhausted; repository is quarantined (`quarantine.json`) until `braces check` passes:\n{summary}"
+        ),
     )
 }
 
@@ -483,20 +521,79 @@ fn stop_decision(agent: &str, outcome: HookOutcome, reason: &str) -> HookDecisio
     }
 }
 
+pub struct AgentExecCliArgs<'a> {
+    pub role: RoleArg,
+    pub agent: &'a str,
+    pub prompt: &'a str,
+    pub channel: DispatchChannelArg,
+    pub format: OutputFormat,
+    pub repo_root: &'a Path,
+    pub config_opt: Option<&'a Path>,
+    pub cmd: &'a [String],
+}
+
+pub fn cmd_agent_exec(args: &AgentExecCliArgs<'_>) -> u8 {
+    let Ok((manifest, resolved_root)) = load_manifest_ok(args.repo_root, args.config_opt) else {
+        return EXIT_ERROR;
+    };
+    let agent = match args.agent.parse::<NativeAgentTarget>() {
+        Ok(a) => a,
+        Err(err) => {
+            eprintln!("[braces agent-exec] {err}");
+            return EXIT_ERROR;
+        }
+    };
+    let channel = match args.channel {
+        DispatchChannelArg::Acp => DispatchChannel::Acp,
+        DispatchChannelArg::Print => DispatchChannel::PrintFallback,
+    };
+    let spec = HeadlessAgentSpec {
+        agent,
+        command: args.cmd.to_vec(),
+        channel,
+        prompt: args.prompt.to_string(),
+        role: args.role.into(),
+        extra_env: Vec::new(),
+    };
+    match dispatch_headless_agent(&resolved_root, &manifest, &spec) {
+        Ok(report) => {
+            if args.format == OutputFormat::Json {
+                if let Ok(json) = serde_json::to_string_pretty(&report) {
+                    println!("{json}");
+                }
+            } else {
+                println!(
+                    "[braces agent-exec] agent={} role={} isolation={} accepted={} applied={}",
+                    report.agent,
+                    report.role,
+                    report.isolation_level,
+                    report.accepted,
+                    report.applied_files.len()
+                );
+            }
+            if report.accepted {
+                EXIT_OK
+            } else {
+                EXIT_GATE_VIOLATION
+            }
+        }
+        Err(err) => {
+            eprintln!("[braces agent-exec] {err}");
+            EXIT_ERROR
+        }
+    }
+}
+
 pub fn cmd_mcp(_action: McpAction, repo_root: &Path, config_opt: Option<&Path>) -> u8 {
     let Ok((manifest, base_dir)) = load_manifest_ok(repo_root, config_opt) else {
         return EXIT_ERROR;
     };
-    let backend = LiveMcpBackend {
+    let backend = Arc::new(LiveMcpBackend {
         default_root: repo_root.to_path_buf(),
         manifest,
         base_dir,
-    };
-    let stdin = std::io::stdin();
-    let stdout = std::io::stdout();
-    let mut reader = BufReader::new(stdin.lock());
-    let mut writer = stdout.lock();
-    match serve_mcp_stdio(&mut reader, &mut writer, &backend) {
+    });
+    match serve_mcp_stdio(backend) {
         Ok(()) => EXIT_OK,
         Err(err) => {
             eprintln!("[braces mcp] {err}");

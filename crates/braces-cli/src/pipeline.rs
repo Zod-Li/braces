@@ -9,21 +9,25 @@ use braces_ir::{
     BracesManifest, CachedFileUnit, DagConfig, FileSemanticFacts, ScanReport, from_sarif_json,
 };
 use braces_semantic::{
-    ContractReport, DagReport, WorkspacePackageRegistry, analyze_architecture_dag_with_extra_edges,
-    extract_file_semantic_facts_with_registry, verify_contract_bindings,
+    DagReport, WorkspacePackageRegistry, analyze_architecture_dag_with_extra_edges,
+    detect_cross_package_cycles, discover_native_package_graph,
+    extract_file_semantic_facts_with_registry,
 };
 use braces_syntax::{
     BracesLang, LoadedRuleSuite, ParsedSourceUnit, ScopedTypeEnv, TypeEnvContext,
-    TypeEnvImportMode, WorkspaceTypeIndex, check_prompt_budgets, collect_target_files,
-    compute_suite_digest, filter_files_by_language_roots, load_rule_suite, scan_parsed_unit,
-    scan_source_header, sort_report,
+    TypeEnvImportMode, check_prompt_budgets, collect_target_files, compute_suite_digest,
+    filter_files_by_language_roots, load_rule_suite, scan_parsed_unit, scan_source_header,
+    sort_report,
 };
 use rayon::prelude::*;
 
-use crate::sig_slice::{
-    RawSource, SigSliceResult, compute_dag_cfg_digest, compute_sig_key, compute_sources_merkle,
-    resolve_sig_slices,
-};
+struct RawSource {
+    rel_path: String,
+    lang: BracesLang,
+    pkg_id: String,
+    content: String,
+    content_hash: String,
+}
 
 struct LoadedSource {
     rel_path: String,
@@ -36,7 +40,6 @@ struct LoadedSource {
 struct Stage2Context<'a> {
     manifest: &'a BracesManifest,
     suite: &'a LoadedRuleSuite,
-    slices: &'a SigSliceResult,
     pkg_registry: &'a WorkspacePackageRegistry,
 }
 
@@ -46,7 +49,6 @@ pub struct PipelineOutput {
     pub facts: Vec<FileSemanticFacts>,
     pub pkg_registry: WorkspacePackageRegistry,
     pub dag_report: Option<DagReport>,
-    pub contract_report: Option<ContractReport>,
     pub sources_merkle_blake3: String,
     pub scanned_rel_paths: Vec<String>,
 }
@@ -82,7 +84,7 @@ pub fn run_full_pipeline_with_suite(
     Ok((out.report, out.facts))
 }
 
-/// Executes the condensation-DAG sliced incremental pipeline and returns all reusable workspace artifacts.
+/// Executes the content-addressed per-file cached pipeline and returns reusable workspace artifacts.
 pub fn run_full_pipeline_with_registry(
     repo_root: &Path,
     manifest: &BracesManifest,
@@ -96,19 +98,11 @@ pub fn run_full_pipeline_with_registry(
     let mut cache_tel = CacheTelemetry::default();
     let cache = open_pipeline_cache(repo_root, manifest, use_cache);
 
-    let slices = resolve_sig_slices(
-        &raw_sources,
-        cache.as_ref(),
-        &manifest.architecture.dag,
-        &pkg_registry,
-        &mut cache_tel,
-    );
     let base_cfg_hash = compute_base_config_hash(manifest, suite)?;
-    let sources = key_loaded_sources(raw_sources, &base_cfg_hash, &pkg_registry, &slices);
+    let sources = key_loaded_sources(raw_sources, &base_cfg_hash, &pkg_registry);
     let stage2_ctx = Stage2Context {
         manifest,
         suite,
-        slices: &slices,
         pkg_registry: &pkg_registry,
     };
     let (units, cache_hits, cache_misses) =
@@ -116,8 +110,7 @@ pub fn run_full_pipeline_with_registry(
     prune_and_close_cache(cache, &scanned_rel_paths, &mut cache_tel);
 
     let (mut report, facts) = assemble_scan_report(sources.len(), cache_hits, cache_misses, units);
-    let (dag_report, contract_report) =
-        append_cross_file_findings(repo_root, manifest, &facts, &pkg_registry, &mut report)?;
+    let dag_report = append_cross_file_findings(repo_root, manifest, &facts, &pkg_registry, &mut report)?;
     sort_report(&mut report);
     report.duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
@@ -126,10 +119,26 @@ pub fn run_full_pipeline_with_registry(
         facts,
         pkg_registry,
         dag_report,
-        contract_report,
         sources_merkle_blake3,
         scanned_rel_paths,
     })
+}
+
+fn compute_sources_merkle(sources: &[RawSource]) -> String {
+    let mut pairs: Vec<(&str, &str)> = sources
+        .iter()
+        .map(|s| (s.rel_path.as_str(), s.content_hash.as_str()))
+        .collect();
+    pairs.sort_unstable();
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"braces:merkle:v2\0");
+    for (rel, hash) in pairs {
+        hasher.update(rel.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(hash.as_bytes());
+        hasher.update(b"\0");
+    }
+    hasher.finalize().to_hex().to_string()
 }
 
 fn discover_and_load_sources(
@@ -201,55 +210,35 @@ fn compute_base_config_hash(
     manifest: &BracesManifest,
     suite: &LoadedRuleSuite,
 ) -> Result<String, String> {
-    let BracesManifest {
-        schema_version: _,
-        project,
-        ratchet,
-        rules,
-        languages,
-        architecture,
-        contracts,
-        daemon: _,
-        sandbox: _,
-        attestation: _,
-        mutation: _,
-        formal: _,
-        plugins: _,
-        toolchain: _,
-    } = manifest;
     let view = serde_json::json!({
-        "project": project,
-        "ratchet": ratchet,
-        "rules": rules,
-        "languages": languages,
-        "architecture": architecture,
-        "contracts": contracts,
+        "project": &manifest.project,
+        "ratchet": &manifest.ratchet,
+        "rules": &manifest.rules,
+        "languages": &manifest.languages,
+        "architecture": &manifest.architecture,
+        "contracts": &manifest.contracts,
     });
     let manifest_json = serde_json::to_string(&view).map_err(|e| e.to_string())?;
     let suite_digest = compute_suite_digest(suite);
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"braces:cfg:v29\0");
+    hasher.update(b"braces:cfg:v31\0");
+    hasher.update(env!("CARGO_PKG_VERSION").as_bytes());
+    hasher.update(b"\0");
     hasher.update(manifest_json.as_bytes());
     hasher.update(b"\0");
     hasher.update(suite_digest.as_bytes());
     Ok(hasher.finalize().to_hex().to_string())
 }
 
-fn compute_stage2_unit_key(
-    base_cfg_hash: &str,
-    manifest_digest: &str,
-    src: &RawSource,
-    slice_hash: &str,
-) -> String {
+fn compute_stage2_unit_key(base_cfg_hash: &str, manifest_digest: &str, src: &RawSource) -> String {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"braces:unit:v44\0");
+    hasher.update(b"braces:unit:v46\0");
     for part in [
         base_cfg_hash,
         manifest_digest,
         src.pkg_id.as_str(),
         src.rel_path.as_str(),
         src.content_hash.as_str(),
-        slice_hash,
     ] {
         hasher.update(part.as_bytes());
         hasher.update(b"\0");
@@ -262,8 +251,6 @@ fn read_raw_sources(
     pkg_registry: &WorkspacePackageRegistry,
     dag_cfg: &DagConfig,
 ) -> Result<Vec<RawSource>, String> {
-    let manifest_digest = pkg_registry.manifest_digest_blake3();
-    let dag_cfg_digest = compute_dag_cfg_digest(dag_cfg);
     let maybe_sources: Result<Vec<Option<RawSource>>, String> = files
         .par_iter()
         .map(|(abs, rel, lang)| {
@@ -272,22 +259,19 @@ fn read_raw_sources(
             if bytes.contains(&0) {
                 return Ok(None);
             }
+            let content_hash = blake3::hash(&bytes).to_hex().to_string();
             let content = String::from_utf8(bytes)
                 .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned());
             let jvm_hint = matches!(lang, BracesLang::Java | BracesLang::Kotlin)
                 .then(|| scan_source_header(*lang, &content).package_name)
                 .flatten();
             let pkg_id = pkg_registry.resolve_package_for_path(rel, jvm_hint.as_deref(), dag_cfg);
-            let content_hash = blake3::hash(content.as_bytes()).to_hex().to_string();
-            let sig_key =
-                compute_sig_key(manifest_digest, &dag_cfg_digest, &pkg_id, rel, &content_hash);
             Ok(Some(RawSource {
                 rel_path: rel.clone(),
                 lang: *lang,
                 pkg_id,
                 content,
                 content_hash,
-                sig_key,
             }))
         })
         .collect();
@@ -298,15 +282,11 @@ fn key_loaded_sources(
     raw: Vec<RawSource>,
     base_cfg_hash: &str,
     pkg_registry: &WorkspacePackageRegistry,
-    slices: &SigSliceResult,
 ) -> Vec<LoadedSource> {
     let manifest_digest = pkg_registry.manifest_digest_blake3();
     raw.into_par_iter()
         .map(|s| {
-            let slice_hash =
-                slices.slice_hash_for_source(&s.pkg_id, &s.rel_path, &s.content, pkg_registry);
-            let unit_key =
-                compute_stage2_unit_key(base_cfg_hash, manifest_digest, &s, &slice_hash);
+            let unit_key = compute_stage2_unit_key(base_cfg_hash, manifest_digest, &s);
             LoadedSource {
                 rel_path: s.rel_path,
                 lang: s.lang,
@@ -344,11 +324,8 @@ fn resolve_cached_units(
     let hits = u64::try_from(sources.len().saturating_sub(missing.len())).unwrap_or(0);
 
     if !missing.is_empty() {
-        let workspace_index = ctx.slices.build_workspace_index(ctx.pkg_registry);
-        let computed: Vec<(String, String, CachedFileUnit)> = missing
-            .par_iter()
-            .map(|src| compute_unit(src, ctx, &workspace_index))
-            .collect();
+        let computed: Vec<(String, String, CachedFileUnit)> =
+            missing.par_iter().map(|src| compute_unit(src, ctx)).collect();
         if let Some(c) = cache {
             c.try_put_unit_slots(&computed, tel);
         }
@@ -364,11 +341,7 @@ fn resolve_cached_units(
     (ordered, hits, misses)
 }
 
-fn compute_unit(
-    src: &LoadedSource,
-    ctx: &Stage2Context<'_>,
-    workspace_index: &WorkspaceTypeIndex,
-) -> (String, String, CachedFileUnit) {
+fn compute_unit(src: &LoadedSource, ctx: &Stage2Context<'_>) -> (String, String, CachedFileUnit) {
     let root = AstGrep::new(&src.content, src.lang);
     let scope_pkg = ctx
         .pkg_registry
@@ -384,7 +357,6 @@ fn compute_unit(
         src.lang,
         &root,
         &TypeEnvContext {
-            workspace_index: Some(workspace_index),
             current_pkg: Some(&scope_pkg),
             import_mode: TypeEnvImportMode::Workspace {
                 registry: ctx.pkg_registry,
@@ -446,38 +418,51 @@ fn append_cross_file_findings(
     facts: &[FileSemanticFacts],
     pkg_registry: &WorkspacePackageRegistry,
     report: &mut ScanReport,
-) -> Result<(Option<DagReport>, Option<ContractReport>), String> {
+) -> Result<Option<DagReport>, String> {
     let dag_report = if manifest.architecture.dag.is_enabled() {
         let effective_dag = merge_stage2_contract_lock_seeds(repo_root, &manifest.architecture.dag);
-        let rep = analyze_architecture_dag_with_extra_edges(
+        let native_graph = discover_native_package_graph(
+            repo_root,
+            &manifest.project.ignores,
+            &effective_dag,
+        );
+        let mut extra_edges = pkg_registry.manifest_edges().to_vec();
+        extra_edges.extend(native_graph.edges);
+        let mut rep = analyze_architecture_dag_with_extra_edges(
             facts,
             &effective_dag,
-            pkg_registry.manifest_edges(),
+            &extra_edges,
         )
         .map_err(|e| format!("dag check: {e}"))?;
+        let mut pkg_edges = extra_edges;
+        for f in facts {
+            pkg_edges.extend(f.imports.iter().cloned());
+        }
+        for cyc in detect_cross_package_cycles(&pkg_edges, &effective_dag) {
+            if !rep
+                .findings
+                .iter()
+                .any(|f| f.rule_id == cyc.rule_id && f.message == cyc.message)
+            {
+                rep.cycle_count += 1;
+                rep.findings.push(cyc);
+            }
+        }
         report.findings.extend(rep.findings.clone());
         Some(rep)
     } else {
         None
-    };
-    let contract_report = if manifest.contracts.bindings.is_empty() {
-        None
-    } else {
-        let rep = verify_contract_bindings(facts, &manifest.contracts);
-        report.findings.extend(rep.findings.clone());
-        Some(rep)
     };
     let prompt_findings = check_prompt_budgets(repo_root, manifest).map_err(|e| e.to_string())?;
     report.findings.extend(prompt_findings);
-    Ok((dag_report, contract_report))
+    Ok(dag_report)
 }
 
 fn merge_stage2_contract_lock_seeds(repo_root: &Path, dag_cfg: &DagConfig) -> DagConfig {
-    let lock_path = repo_root.join(".git/braces/contracts.lock.json");
-    let Ok(raw) = fs::read_to_string(lock_path) else {
+    let Some(lock_path) = braces_sandbox::resolve_contracts_lock_path(repo_root) else {
         return dag_cfg.clone();
     };
-    let Ok(lock) = serde_json::from_str::<braces_attest::ContractLockFile>(&raw) else {
+    let Ok(lock) = braces_attest::verify_stage3_integrity(repo_root, &lock_path) else {
         return dag_cfg.clone();
     };
     if lock.contracts.is_empty() {

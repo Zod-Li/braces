@@ -1,4 +1,5 @@
 [package]
+autotests = false
 name = "braces-ratchet"
 version.workspace = true
 edition.workspace = true
@@ -7,11 +8,17 @@ license.workspace = true
 repository.workspace = true
 description = "Semantic BLAKE3 fingerprint ratchet, monotonic debt burn-down, and assertion anti-weakening evaluator."
 
+[[test]]
+name = "integration"
+path = "tests/integration_suite.rs"
+
 [lints]
 workspace = true
 
 [dependencies]
+ast-grep-core.workspace = true
 braces-ir = { path = "../braces-ir" }
+braces-syntax = { path = "../braces-syntax" }
 globset.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -19,3 +26,4 @@ thiserror.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+tempfile.workspace = true

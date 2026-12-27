@@ -392,7 +392,7 @@ fn cli_hook_stop_runs_live_gate_bounds_retries_and_bypasses_non_normal() -> Test
         "#[allow(dead_code)]\npub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n",
     )?;
 
-    // Antigravity: executionNum=1 -> continue; executionNum=3 -> allow (breaker); USER_CANCELED -> allow.
+    // Antigravity: executionNum=1 -> continue; executionNum=3 -> continue + quarantine (never allow); USER_CANCELED -> allow.
     let agy_cont = run_braces_in_dir(
         &tmp.path,
         &["hook", "stop", "--agent", "antigravity"],
@@ -414,7 +414,11 @@ fn cli_hook_stop_runs_live_gate_bounds_retries_and_bypasses_non_normal() -> Test
     let agy_tripped_json: serde_json::Value = serde_json::from_slice(&agy_tripped.stdout)?;
     assert_eq!(
         agy_tripped_json.get("decision").and_then(serde_json::Value::as_str),
-        Some("allow")
+        Some("continue")
+    );
+    assert!(
+        tmp.path.join(".git/braces/quarantine.json").is_file(),
+        "retry exhaustion must write quarantine tombstone"
     );
 
     let agy_cancel = run_braces_in_dir(
@@ -429,7 +433,7 @@ fn cli_hook_stop_runs_live_gate_bounds_retries_and_bypasses_non_normal() -> Test
         Some("allow")
     );
 
-    // Cursor: loop_count=0 -> followup_message; loop_count=2 -> {}; aborted -> {}.
+    // Cursor: loop_count=0 -> followup_message; loop_count=2 -> followup_message + quarantine (never allow).
     let cursor_retry = run_braces_in_dir(
         &tmp.path,
         &["hook", "stop", "--agent", "cursor"],
@@ -445,9 +449,10 @@ fn cli_hook_stop_runs_live_gate_bounds_retries_and_bypasses_non_normal() -> Test
         Some(r#"{"status":"completed","loop_count":2}"#),
     )?;
     assert_eq!(cursor_tripped.status.code(), Some(0));
-    assert_eq!(String::from_utf8(cursor_tripped.stdout)?.trim(), "{}");
+    let cursor_tripped_json: serde_json::Value = serde_json::from_slice(&cursor_tripped.stdout)?;
+    assert!(cursor_tripped_json.get("followup_message").is_some());
 
-    // Claude Code: stateful retries up to max_stop_retries (2), then allows stop.
+    // Claude Code: stateful retries up to max_stop_retries (2), then quarantines & blocks (never allows).
     let c1 = run_braces_in_dir(
         &tmp.path,
         &["hook", "stop", "--agent", "claude-code"],
@@ -469,8 +474,9 @@ fn cli_hook_stop_runs_live_gate_bounds_retries_and_bypasses_non_normal() -> Test
         &["hook", "stop", "--agent", "claude-code"],
         Some(r#"{"session_id":"sess-42","stop_hook_active":true}"#),
     )?;
-    assert_eq!(c3.status.code(), Some(0));
-    assert_eq!(String::from_utf8(c3.stdout)?.trim(), "{}");
+    assert_eq!(c3.status.code(), Some(2));
+    let c3_json: serde_json::Value = serde_json::from_slice(&c3.stdout)?;
+    assert_eq!(c3_json.get("decision").and_then(serde_json::Value::as_str), Some("block"));
 
     Ok(())
 }
@@ -482,7 +488,9 @@ fn cli_mcp_serve_handles_braces_gate_tool() -> TestResult {
     assert_eq!(run_braces(&["onboard", "--path", root])?.status.code(), Some(0));
 
     let requests = concat!(
-        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"braces-test","version":"1.0.0"}}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
         "\n",
         r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
         "\n",
@@ -506,7 +514,7 @@ fn cli_mcp_serve_handles_braces_gate_tool() -> TestResult {
         .pointer("/result/tools")
         .and_then(serde_json::Value::as_array)
         .ok_or("missing tools list")?;
-    assert_eq!(tools.len(), 8);
+    assert_eq!(tools.len(), 10);
     assert!(tools.iter().any(|t| {
         t.get("name").and_then(serde_json::Value::as_str) == Some("braces_gate")
     }));
@@ -515,6 +523,12 @@ fn cli_mcp_serve_handles_braces_gate_tool() -> TestResult {
     }));
     assert!(tools.iter().any(|t| {
         t.get("name").and_then(serde_json::Value::as_str) == Some("braces_formal_test")
+    }));
+    assert!(tools.iter().any(|t| {
+        t.get("name").and_then(serde_json::Value::as_str) == Some("braces_dispatch_agent")
+    }));
+    assert!(tools.iter().any(|t| {
+        t.get("name").and_then(serde_json::Value::as_str) == Some("braces_codemod_apply")
     }));
 
     let call_resp: serde_json::Value = serde_json::from_str(lines[2])?;

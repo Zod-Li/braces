@@ -27,7 +27,9 @@ pub fn run_supervised(
     idle_timeout: Duration,
     wall_timeout: Duration,
 ) -> Result<SupervisedOutput, SandboxError> {
-    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     #[cfg(unix)]
     cmd.process_group(0);
 
@@ -36,8 +38,10 @@ pub fn run_supervised(
     let started = Instant::now();
     let last_activity_ms = Arc::new(AtomicU64::new(0));
 
-    let out_handle = spawn_reader(child.stdout.take(), started, Arc::clone(&last_activity_ms));
-    let err_handle = spawn_reader(child.stderr.take(), started, Arc::clone(&last_activity_ms));
+    let (out_tx, out_rx) = std::sync::mpsc::channel();
+    let (err_tx, err_rx) = std::sync::mpsc::channel();
+    spawn_reader(child.stdout.take(), started, Arc::clone(&last_activity_ms), out_tx);
+    spawn_reader(child.stderr.take(), started, Arc::clone(&last_activity_ms), err_tx);
 
     let limits = WatchdogLimits {
         started,
@@ -45,9 +49,14 @@ pub fn run_supervised(
         wall_limit_ms: u64::try_from(wall_timeout.as_millis()).unwrap_or(u64::MAX),
     };
     let exit_code = wait_with_watchdogs(&mut child, pid, &last_activity_ms, limits)?;
+    // Reap any surviving grandchildren in the process group so piped stdout/stderr cannot hang.
+    let _ = Command::new("/bin/kill")
+        .args(["-KILL", &format!("-{pid}")])
+        .status();
 
-    let stdout_bytes = out_handle.map_or_else(Vec::new, |h| h.join().unwrap_or_default());
-    let stderr_bytes = err_handle.map_or_else(Vec::new, |h| h.join().unwrap_or_default());
+    let drain_timeout = Duration::from_millis(250);
+    let stdout_bytes = out_rx.recv_timeout(drain_timeout).unwrap_or_default();
+    let stderr_bytes = err_rx.recv_timeout(drain_timeout).unwrap_or_default();
     Ok(SupervisedOutput {
         exit_code,
         stdout: String::from_utf8_lossy(&stdout_bytes).to_string(),
@@ -59,21 +68,29 @@ fn spawn_reader<R: Read + Send + 'static>(
     stream: Option<R>,
     started: Instant,
     last_activity_ms: Arc<AtomicU64>,
-) -> Option<thread::JoinHandle<Vec<u8>>> {
-    let mut reader = stream?;
-    Some(thread::spawn(move || {
+    tx: std::sync::mpsc::Sender<Vec<u8>>,
+) {
+    let Some(mut reader) = stream else {
+        let _ = tx.send(Vec::new());
+        return;
+    };
+    thread::spawn(move || {
         let mut ring = Vec::new();
         let mut chunk = [0u8; 8192];
-        while let Ok(n) = reader.read(&mut chunk) {
-            if n == 0 {
-                break;
+        loop {
+            match reader.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                    last_activity_ms.store(elapsed, Ordering::Relaxed);
+                    append_bounded(&mut ring, &chunk[..n]);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break,
             }
-            let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-            last_activity_ms.store(elapsed, Ordering::Relaxed);
-            append_bounded(&mut ring, &chunk[..n]);
         }
-        ring
-    }))
+        let _ = tx.send(ring);
+    });
 }
 
 fn append_bounded(ring: &mut Vec<u8>, slice: &[u8]) {
@@ -164,7 +181,7 @@ fn terminate_process_group(pgid: u32, child: &mut Child) {
     let deadline = Instant::now() + Duration::from_millis(800);
     while Instant::now() < deadline {
         if child.try_wait().ok().flatten().is_some() {
-            return;
+            break;
         }
         thread::sleep(Duration::from_millis(40));
     }

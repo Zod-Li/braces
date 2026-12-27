@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use braces_ir::{BracesManifest, NetworkPolicy, RoleSandboxPolicy, SandboxMode, SandboxRole};
+use braces_ir::{BracesManifest, NetworkPolicy, Principal, RoleSandboxPolicy, SandboxMode};
 use serde::{Deserialize, Serialize};
 
 use crate::SandboxError;
@@ -26,6 +26,7 @@ const TOOL_CACHE_SUBDIRS: &[&str] = &[
 #[serde(rename_all = "kebab-case")]
 pub enum EnforcementBackend {
     MacOsSeatbelt,
+    LinuxLandlock,
     WorktreeWitness,
     Disabled,
 }
@@ -33,7 +34,7 @@ pub enum EnforcementBackend {
 /// Audit summary produced by [`run_in_sandbox`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SandboxRunReport {
-    pub role: SandboxRole,
+    pub role: Principal,
     pub backend: EnforcementBackend,
     pub exit_code: i32,
     pub stdout: String,
@@ -46,7 +47,7 @@ pub struct SandboxRunReport {
 /// Compiles the full manifest-aware 4-Stage Monotone SBPL profile (`Secrets` + `ControlPlane` + `.git/objects` Final Override).
 pub fn compile_seatbelt_profile_for_manifest(
     repo_root: &Path,
-    role: SandboxRole,
+    role: Principal,
     manifest: &BracesManifest,
 ) -> Result<String, SandboxError> {
     let policy = manifest.sandbox.policy_for_role(role);
@@ -65,15 +66,12 @@ fn compile_4stage_sbpl(
     // Stage 1: Network policy (`Full` / `LoopbackOnly` / `None`).
     emit_network_stage(&mut lines, policy.effective_network_policy());
 
-    // Stage 2: Role cognitive read blindness + DIRECTORY vnode traversal + allow_read / PublicSurface.
+    // Stage 2: Role cognitive read blindness + allow_read / PublicSurface (no blanket DIRECTORY enumeration).
     let mut deny_read_rules = BTreeSet::new();
     for pat in &policy.deny_read {
         deny_read_rules.insert(glob_to_sbpl_rule("deny file-read-data", &real_root, &root_str, pat));
     }
     lines.extend(deny_read_rules);
-    if !policy.deny_read.is_empty() {
-        lines.push("(allow file-read-data (vnode-type DIRECTORY))".to_string());
-    }
     let mut allow_read_rules = BTreeSet::new();
     for pat in &policy.allow_read {
         allow_read_rules.insert(glob_to_sbpl_rule("allow file-read-data", &real_root, &root_str, pat));
@@ -177,7 +175,6 @@ fn emit_stage4_blind_git_rules(lines: &mut Vec<String>, git_dirs: &BTreeSet<Path
             escape_sbpl_path(&gdir.join("packed-refs"))
         ));
     }
-    lines.push("(allow file-read-data (vnode-type DIRECTORY))".to_string());
 }
 
 fn emit_stage4_control_plane_rules(
@@ -211,7 +208,7 @@ fn emit_stage4_control_plane_rules(
 /// parent-scoped ephemeral UDS git proxy, and process-group dual watchdog.
 pub fn run_in_sandbox(
     repo_root: &Path,
-    role: SandboxRole,
+    role: Principal,
     manifest: &BracesManifest,
     cmd: &[String],
 ) -> Result<SandboxRunReport, SandboxError> {
@@ -267,7 +264,7 @@ pub fn run_in_sandbox(
 
 struct ExecCtx<'a> {
     repo_root: &'a Path,
-    role: SandboxRole,
+    role: Principal,
     manifest: &'a BracesManifest,
     policy: &'a RoleSandboxPolicy,
     program: &'a str,
@@ -363,7 +360,7 @@ fn inject_git_env_and_proxy(
 
 fn spawn_base_command(
     repo_root: &Path,
-    role: SandboxRole,
+    role: Principal,
     program: &str,
     args: &[String],
 ) -> Command {
@@ -377,32 +374,11 @@ fn spawn_base_command(
 }
 
 fn resolve_git_dirs(real_root: &Path) -> (Option<PathBuf>, Option<PathBuf>) {
-    let dot_git = real_root.join(".git");
-    if dot_git.is_dir() {
-        let canon = fs::canonicalize(&dot_git).unwrap_or(dot_git);
-        return (Some(canon), None);
-    }
-    if dot_git.is_file()
-        && let Ok(raw) = fs::read_to_string(&dot_git)
-        && let Some(rest) = raw.trim().strip_prefix("gitdir:")
-    {
-        let raw_dir = PathBuf::from(rest.trim());
-        let git_dir = if raw_dir.is_absolute() {
-            raw_dir
-        } else {
-            real_root.join(raw_dir)
-        };
-        let canon_git = fs::canonicalize(&git_dir).unwrap_or(git_dir);
-        let common = fs::read_to_string(canon_git.join("commondir"))
-            .ok()
-            .map(|c| {
-                let cp = PathBuf::from(c.trim());
-                let resolved = if cp.is_absolute() { cp } else { canon_git.join(cp) };
-                fs::canonicalize(&resolved).unwrap_or(resolved)
-            });
-        return (Some(canon_git), common);
-    }
-    (None, None)
+    let Some(dirs) = crate::session::resolve_git_dirs(real_root) else {
+        return (None, None);
+    };
+    let common = (dirs.common_dir != dirs.git_dir).then_some(dirs.common_dir);
+    (Some(dirs.git_dir), common)
 }
 
 fn read_head_sha(repo_root: &Path) -> Option<String> {
@@ -439,23 +415,24 @@ fn glob_to_sbpl_rule(op: &str, real_root: &Path, escaped_root: &str, pattern: &s
     if let Some(dir_pat) = clean.strip_suffix("/**")
         && !dir_pat.contains(['*', '?', '[', '{'])
     {
-        let p = real_root.join(dir_pat);
-        return format!("({op} (subpath \"{}\"))", escape_sbpl_path(&p));
+        let dir_re = glob_pattern_to_case_insensitive_ere(dir_pat);
+        return format!("({op} (regex #\"^{escaped_root}/{dir_re}(/.*)?$\"))");
     }
     if !clean.contains(['*', '?', '[', '{']) {
+        let lit_re = glob_pattern_to_case_insensitive_ere(&clean);
         let p = real_root.join(&clean);
         if p.is_dir() {
-            return format!("({op} (subpath \"{}\"))", escape_sbpl_path(&p));
+            return format!("({op} (regex #\"^{escaped_root}/{lit_re}(/.*)?$\"))");
         }
-        return format!("({op} (literal \"{}\"))", escape_sbpl_path(&p));
+        return format!("({op} (regex #\"^{escaped_root}/{lit_re}$\"))");
     }
-    let regex_body = glob_pattern_to_posix_ere(&clean);
+    let regex_body = glob_pattern_to_case_insensitive_ere(&clean);
     format!("({op} (regex #\"^{escaped_root}/{regex_body}$\"))")
 }
 
-fn glob_pattern_to_posix_ere(glob: &str) -> String {
+fn glob_pattern_to_case_insensitive_ere(glob: &str) -> String {
     let chars: Vec<char> = glob.chars().collect();
-    let mut out = String::with_capacity(glob.len() * 2);
+    let mut out = String::with_capacity(glob.len() * 4);
     let mut i = 0;
     while i < chars.len() {
         i += emit_ere_token(&chars[i..], &mut out);
@@ -482,7 +459,7 @@ fn emit_ere_token(slice: &[char], out: &mut String) -> usize {
             1
         }
         [ch, ..] => {
-            push_escaped_ere_char(out, *ch);
+            push_case_insensitive_ere_char(out, *ch);
             1
         }
         [] => 0,
@@ -490,14 +467,21 @@ fn emit_ere_token(slice: &[char], out: &mut String) -> usize {
 }
 
 fn escape_regex_literal(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len() + 8);
+    let mut out = String::with_capacity(raw.len() * 4);
     for ch in raw.chars() {
-        push_escaped_ere_char(&mut out, ch);
+        push_case_insensitive_ere_char(&mut out, ch);
     }
     out
 }
 
-fn push_escaped_ere_char(out: &mut String, ch: char) {
+fn push_case_insensitive_ere_char(out: &mut String, ch: char) {
+    if ch.is_ascii_alphabetic() {
+        out.push('[');
+        out.push(ch.to_ascii_lowercase());
+        out.push(ch.to_ascii_uppercase());
+        out.push(']');
+        return;
+    }
     if matches!(
         ch,
         '.' | '+' | '*' | '?' | '^' | '$' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '\\'
@@ -515,14 +499,8 @@ fn escape_sbpl_path(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"")
 }
 
-/// Maps [`SandboxRole`] to its kebab-case wire/env name.
+/// Maps [`Principal`] to its kebab-case wire/env name.
 #[must_use]
-pub const fn role_label(role: SandboxRole) -> &'static str {
-    match role {
-        SandboxRole::Architect => "architect",
-        SandboxRole::Contract => "contract",
-        SandboxRole::Worker => "worker",
-        SandboxRole::BlindTdd => "blind-tdd",
-        SandboxRole::Verifier => "verifier",
-    }
+pub const fn role_label(role: Principal) -> &'static str {
+    role.as_str()
 }

@@ -50,18 +50,18 @@ fn run_braces(repo: &Path, args: &[&str]) -> Result<Output, std::io::Error> {
 
 #[test]
 fn round14_audit_p1_3_scan_type_matches_tsconfig_paths_and_blocks_third_party_leak() -> TestResult {
+    // ADR-0006: Tier-A `braces scan` matches explicitly typed TS parameters (`LegacyClient` vs
+    // `ExternalClient`); cross-file call-return guessing (`resolve.rs`/`pkg_scope.rs`) is removed.
     let repo = TempDir::new("p1-3-scan-tsconfig-paths")?;
     let internal_src = concat!(
-        "import { makeClient } from \"@core/client\";\n",
-        "export function run() {\n",
-        "  const c = makeClient();\n",
+        "import type { LegacyClient } from \"@core/client\";\n",
+        "export function run(c: LegacyClient) {\n",
         "  c.send(1);\n",
         "}\n",
     );
     let external_src = concat!(
-        "import { makeClient } from \"third-party-sdk\";\n",
-        "export function run() {\n",
-        "  const c = makeClient();\n",
+        "import type { ExternalClient } from \"third-party-sdk\";\n",
+        "export function run(c: ExternalClient) {\n",
         "  c.send(1);\n",
         "}\n",
     );

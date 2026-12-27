@@ -1,6 +1,6 @@
 use ast_grep_core::Node;
 use ast_grep_core::tree_sitter::StrDoc;
-use braces_ir::{ImportEdge, ImportSymbolBinding};
+use braces_ir::{ImportEdge, ImportSymbolBinding, WildcardReexport};
 use braces_syntax::{
     BracesLang, PyImportEntry, PyImportStmtFacts, extract_python_import_node, is_non_comment_named,
 };
@@ -174,8 +174,8 @@ fn unquote_py_str_lit(node: &Node<'_, StrDoc<BracesLang>>) -> Option<String> {
 }
 
 fn resolve_py_relative_with_package(rel_mod: &str, pkg_anchor: &str) -> String {
-    let dots = rel_mod.chars().take_while(|&c| c == '.').count();
-    let tail = &rel_mod[dots..];
+    let tail = rel_mod.trim_start_matches('.');
+    let dots = rel_mod.len().saturating_sub(tail.len());
     let mut parts: Vec<&str> = pkg_anchor.split('.').filter(|s| !s.is_empty()).collect();
     for _ in 1..dots {
         parts.pop();
@@ -264,6 +264,12 @@ fn collect_python_mod_from(
     view: PyFromImportView<'_>,
     sink: &mut ImportSink,
 ) {
+    if view.is_wildcard {
+        sink.wildcard_reexports.push(WildcardReexport {
+            line,
+            target: view.module_spec.to_string(),
+        });
+    }
     let resolved = if view.module_spec.starts_with('.') {
         Some(resolve_python_relative_import(ctx, line, view.module_spec, &mut sink.edges))
     } else {
@@ -281,6 +287,12 @@ fn collect_python_bare_rel_from(
     view: PyFromImportView<'_>,
     sink: &mut ImportSink,
 ) {
+    if view.is_wildcard {
+        sink.wildcard_reexports.push(WildcardReexport {
+            line,
+            target: ".".repeat(view.leading_dots),
+        });
+    }
     let base_parts = compute_py_rel_parts(ctx.rel_path, view.leading_dots, "");
     let base_target = resolve_py_parts_target(ctx, &base_parts);
     let mut emitted_base = false;
@@ -387,8 +399,8 @@ fn resolve_python_relative_import(
     raw: &str,
     out: &mut Vec<ImportEdge>,
 ) -> (String, Vec<String>) {
-    let dots = raw.chars().take_while(|&c| c == '.').count();
-    let remainder = &raw[dots..];
+    let remainder = raw.trim_start_matches('.');
+    let dots = raw.len().saturating_sub(remainder.len());
     let parts = compute_py_rel_parts(ctx.rel_path, dots, remainder);
     let Some((target_pkg, target_segments)) = resolve_py_parts_target(ctx, &parts) else {
         return (ctx.src_pkg.to_string(), Vec::new());

@@ -397,17 +397,6 @@ pub(crate) fn extract_go_result_type(ret_node: &Node<'_, StrDoc<BracesLang>>) ->
     }
 }
 
-pub(crate) fn strip_go_named_tuple_part(part: &str) -> &str {
-    let trimmed = part.trim();
-    if let Some((lhs, rhs)) = trimmed.split_once(char::is_whitespace)
-        && !lhs.starts_with(['*', '[', '(', '<'])
-        && !matches!(lhs, "map" | "chan" | "func" | "struct" | "interface")
-    {
-        return rhs.trim();
-    }
-    trimmed
-}
-
 pub(crate) fn extract_kotlin_ext_receiver(
     node: &Node<'_, StrDoc<BracesLang>>,
     lang: BracesLang,

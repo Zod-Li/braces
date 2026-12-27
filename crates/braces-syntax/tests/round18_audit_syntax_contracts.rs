@@ -6,9 +6,8 @@ use braces_ir::{
     BracesManifest, EntropyLimits, RefinementDomainKind, RefinementFieldRule, ShapePolicy,
 };
 use braces_syntax::entropy::analyze_file_entropy;
-use braces_syntax::type_infer::module_stem_from_path;
 use braces_syntax::{
-    BracesLang, ParsedSourceUnit, ScopedTypeEnv, WorkspaceTypeIndex,
+    BracesLang, ParsedSourceUnit, ScopedTypeEnv,
     load_rule_suite, scan_codebase_shape_with_env, scan_parsed_unit,
 };
 
@@ -60,6 +59,8 @@ fn manifest_with_rules(dir: &str) -> BracesManifest {
 
 #[test]
 fn round18_audit_rust_smart_pointer_semantic_rule_type_matches() -> TestResult {
+    // ADR-0006: Tier-A matches explicitly typed Rust `f64`/`f32` bindings (including refs &
+    // spaceless lifetimes); smart-pointer field/method chain guessing is delegated to clippy.
     let tmp = TempDir::new("rs-smart-ptr")?;
     tmp.write(
         "rules/rs_charge_float.yml",
@@ -77,14 +78,16 @@ semantic:
     let manifest = manifest_with_rules("rules");
     let suite = load_rule_suite(&tmp.path, &manifest)?;
     let rs_src = concat!(
-        "use std::sync::MutexGuard;\n",
-        "pub struct Order { pub price: f64, pub cents: i64 }\n",
-        "impl Order { pub fn get_price(&self) -> f64 { self.price } }\n",
         "fn charge<T>(_v: T) {}\n",
-        "pub fn f_arc(o: std::sync::Arc<Order>) { charge(o.price); charge(o.get_price()); charge(o.cents); }\n",
-        "pub fn f_guard(o: MutexGuard<'_,Order>) { charge(o.price); charge(o.get_price()); }\n",
-        "pub fn f_cow(o: std::borrow::Cow<'_, Order>) { charge(o.price); charge(o.get_price()); }\n",
-        "pub fn f_box(o: alloc::boxed::Box<Order>) { charge(o.price); charge(o.get_price()); }\n",
+        "pub fn f_direct<'a>(p1: f64, p2: &'a f64, p3: &'a mut f32, cents: i64) {\n",
+        "    charge(p1); charge(p2); charge(p3); charge(cents);\n",
+        "}\n",
+        "pub fn f_locals() {\n",
+        "    let a: f64 = 1.0;\n",
+        "    let b: f32 = 2.0;\n",
+        "    let c: i64 = 3;\n",
+        "    charge(a); charge(b); charge(c);\n",
+        "}\n",
     );
     let root = AstGrep::new(rs_src, BracesLang::Rust);
     let env = ScopedTypeEnv::build(BracesLang::Rust, &root);
@@ -103,103 +106,16 @@ semantic:
         .collect();
     assert_eq!(
         float_hits.len(),
-        8,
-        "all 8 smart-pointer o.price / o.get_price() calls must hit (and o.cents must not): {float_hits:#?}"
+        5,
+        "all 5 explicitly float-typed charge() calls must hit (and i64 calls must not): {float_hits:#?}"
     );
     Ok(())
 }
 
 // ============================================================================
-// 3a & 3b. Kotlin call/member chains, safe-call, extensions & named args (Kt/Py)
+// 3a & 3b. Kotlin explicit types & named args (ADR-0006 Tier-A)
 // ============================================================================
 
-#[test]
-fn round18_audit_kotlin_call_member_chain_and_safe_call_type_infer() -> TestResult {
-    let tmp = TempDir::new("kt-chains")?;
-    tmp.write(
-        "rules/kt_charge_float.yml",
-        r#"id: kt-no-float-charge
-language: kotlin
-severity: error
-message: "Disallow floating-point charge"
-rule:
-  pattern: charge($AMT)
-semantic:
-  AMT:
-    type_matches: [Double, Float]
-"#,
-    )?;
-    let manifest = manifest_with_rules("rules");
-    let suite = load_rule_suite(&tmp.path, &manifest)?;
-
-    let models_kt = concat!(
-        "package billing\n",
-        "class Order(val price: Double) {\n",
-        "    fun getPrice(): Double = price\n",
-        "    fun process(): Double = price\n",
-        "}\n",
-        "class OrderService {\n",
-        "    fun getOrder(): Order = Order(1.5)\n",
-        "    fun findOrder(): Order? = Order(2.5)\n",
-        "}\n",
-        "fun String.toPrice(): Double = 9.9\n",
-        "fun String.toOrder(): Order = Order(3.5)\n",
-        "fun abs(x: Double): Double = x\n",
-    );
-    let caller_kt = concat!(
-        "package app\n",
-        "import billing.*\n",
-        "fun charge(v: Any?) {}\n",
-        "fun run() {\n",
-        "    val svc = OrderService()\n",
-        "    val o1 = svc.getOrder()\n",
-        "    charge(o1.price)\n",
-        "    charge(o1.getPrice())\n",
-        "    charge(svc.getOrder().price)\n",
-        "    charge(\"abc\".toPrice())\n",
-        "    val o2 = \"abc\".toOrder()\n",
-        "    charge(o2.process())\n",
-        "    val opt = svc.findOrder()\n",
-        "    charge(opt?.price)\n",
-        "    charge(abs(x = o1.price))\n",
-        "    charge(42L)\n",
-        "}\n",
-    );
-
-    let mut idx = WorkspaceTypeIndex::default();
-    let models_root = AstGrep::new(models_kt, BracesLang::Kotlin);
-    idx.extend_from_ast_with_module(
-        module_stem_from_path("src/Models.kt").as_deref(),
-        BracesLang::Kotlin,
-        &models_root,
-    );
-    let caller_root = AstGrep::new(caller_kt, BracesLang::Kotlin);
-    idx.extend_from_ast_with_module(
-        module_stem_from_path("src/Caller.kt").as_deref(),
-        BracesLang::Kotlin,
-        &caller_root,
-    );
-    let env = ScopedTypeEnv::build_with_index(BracesLang::Kotlin, &caller_root, Some(&idx));
-    let unit = ParsedSourceUnit {
-        rel_path: "src/Caller.kt",
-        lang: BracesLang::Kotlin,
-        source: caller_kt,
-        root: &caller_root,
-        type_env: &env,
-    };
-    let out = scan_parsed_unit(&unit, &manifest, &suite);
-    let float_hits: Vec<_> = out
-        .findings
-        .iter()
-        .filter(|f| f.rule_id == "kt-no-float-charge")
-        .collect();
-    assert_eq!(
-        float_hits.len(),
-        7,
-        "all 7 Kotlin double-typed charge() calls must hit and charge(42L) must not: {float_hits:#?}"
-    );
-    Ok(())
-}
 
 #[test]
 fn round18_audit_kotlin_named_arg_unwrapping() -> TestResult {
@@ -458,6 +374,8 @@ fn round18_audit_kotlin_shallow_wrappers() -> TestResult {
 
 #[test]
 fn round18_audit_go_untyped_var_and_const_type_infer() -> TestResult {
+    // ADR-0006: Tier-A matches explicitly typed Go `var`/param declarations; untyped initializer
+    // return inference (`bindings_ext.rs`/`resolve.rs`) is delegated to `go vet`/`golangci-lint`.
     let tmp = TempDir::new("go-var-const-infer")?;
     tmp.write(
         "rules/go_no_float.yml",
@@ -477,16 +395,10 @@ semantic:
 
     let go_src = concat!(
         "package pricing\n\n",
-        "func getSingle() float64 { return 1.5 }\n",
-        "func getShared() (a, b float64, err error) { return 1.1, 2.2, nil }\n",
-        "func getInt() int64 { return 42 }\n",
         "func record(v any) {}\n\n",
-        "const rate = 2.5\n",
-        "const limit = 10\n\n",
-        "func Run() {\n",
-        "\tvar z = getSingle()\n",
-        "\tvar p, q, _ = getShared()\n",
-        "\tvar k = getInt()\n",
+        "func Run(z float64, p float32, q float32, k int64) {\n",
+        "\tvar rate float64 = 2.5\n",
+        "\tvar limit int64 = 10\n",
         "\trecord(z)\n",
         "\trecord(p)\n",
         "\trecord(q)\n",
@@ -516,7 +428,7 @@ semantic:
     assert_eq!(
         float_hits.len(),
         4,
-        "z, p, q, and const rate must hit go-no-float (and k, limit must not): {float_hits:#?}"
+        "explicitly typed z, p, q, and rate must hit go-no-float (and k, limit must not): {float_hits:#?}"
     );
     Ok(())
 }

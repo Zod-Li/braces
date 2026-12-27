@@ -1,4 +1,4 @@
-use braces_ir::{BracesManifest, SandboxRole};
+use braces_ir::{BracesManifest, Principal};
 use braces_sandbox::{HookDecision, HookEvalContext, HookOutcome, HookPhase, evaluate_hook_event};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -18,7 +18,7 @@ fn eval_bash_pre_tool(
         manifest,
         phase: HookPhase::PreTool,
         agent: "claude-code",
-        role_opt: Some(SandboxRole::Worker),
+        role_opt: Some(Principal::Implementer),
         payload_json: &payload,
     })?;
     Ok(decision)
@@ -61,21 +61,34 @@ fn round29_s36_shell_guard_blocks_explicit_and_wraps_obfuscated_in_kernel_sandbo
         );
     }
 
-    // Obfuscated shell syntax is routed through OS kernel Seatbelt (`overwrite_command`).
-    let wrapped_commands = [
-        ">braces.toml",
+    // Bare redirection targeting protected `braces.toml` MUST be hard-Blocked pre-flight.
+    let redir_dec = eval_bash_pre_tool(dir.path(), &manifest, ">braces.toml")?;
+    assert_eq!(
+        redir_dec.outcome,
+        HookOutcome::Block,
+        "bare redirection `>braces.toml` MUST be hard-Blocked pre-flight"
+    );
+
+    // Explicit protected tokens embedded in shell syntax MUST be hard-Blocked pre-flight.
+    let explicit_cmd = r#"echo "rm -f braces.toml" | sh"#;
+    let dec = eval_bash_pre_tool(dir.path(), &manifest, explicit_cmd)?;
+    assert_eq!(
+        dec.outcome,
+        HookOutcome::Block,
+        "shell command containing explicit protected path MUST be blocked pre-flight: `{explicit_cmd}`, got {dec:?}"
+    );
+    assert_eq!(dec.overwrite_command, None);
+
+    // ADR-0003: variable-assignment/split obfuscation is confined by Projected View + Agent-native
+    // sandbox, never nested into `braces sandbox run` via `overwrite_command`.
+    for split_cmd in [
         r#"F=braces.toml; rm -f "$F""#,
-        r#"echo "rm -f braces.toml" | sh"#,
-        r#"git commit --no-ver"i"fy -m x"#,
-    ];
-    for cmd in wrapped_commands {
-        let dec = eval_bash_pre_tool(dir.path(), &manifest, cmd)?;
-        assert_eq!(dec.outcome, HookOutcome::Allow);
-        assert!(
-            dec.overwrite_command
-                .as_deref()
-                .is_some_and(|w| w.starts_with("braces sandbox run --role worker -- /bin/sh -c ")),
-            "obfuscated shell command MUST be wrapped in OS kernel sandbox: `{cmd}`"
+        r#"B=bra; rm -f "${B}ces.toml""#,
+    ] {
+        let split_dec = eval_bash_pre_tool(dir.path(), &manifest, split_cmd)?;
+        assert_eq!(
+            split_dec.overwrite_command, None,
+            "ADR-0003: PreTool MUST NOT wrap Agent Shell into `braces sandbox run`: `{split_cmd}`"
         );
     }
     Ok(())

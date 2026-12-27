@@ -76,12 +76,7 @@ pub(super) fn check_test_double_pollution(
         && let Some(name) = extract_decl_ident(node)
         && is_test_double_type_name(&name)
     {
-        let spec = EscapeSpec {
-            rule_id: "escape-prod-test-double",
-            kind: EscapeHatchKind::TestPollution,
-            message: "Disallow test-double types (`Mock*`, `InMemory*`, `Fake*`, `Stub*`) in production source files",
-            reason: None,
-        };
+        let spec = EscapeSpec::new("escape-prod-test-double", EscapeHatchKind::TestPollution, "Disallow test-double types (`Mock*`, `InMemory*`, `Fake*`, `Stub*`) in production source files");
         ctx.out
             .push(build_escape_finding(ctx.rel_path, ctx.lang, node, &spec));
         return;
@@ -98,12 +93,7 @@ pub(super) fn check_test_double_pollution(
         && let Some(name) = extract_decl_ident(node)
         && is_test_hook_fn_name(&name)
     {
-        let spec = EscapeSpec {
-            rule_id: "escape-prod-test-double",
-            kind: EscapeHatchKind::TestPollution,
-            message: "Disallow test-only helper constructors (`*_for_test`, `for_test`, `new_for_test`) in production source files",
-            reason: None,
-        };
+        let spec = EscapeSpec::new("escape-prod-test-double", EscapeHatchKind::TestPollution, "Disallow test-only helper constructors (`*_for_test`, `for_test`, `new_for_test`) in production source files");
         ctx.out
             .push(build_escape_finding(ctx.rel_path, ctx.lang, node, &spec));
     }

@@ -151,18 +151,18 @@ fn round15_audit_ts_paths_fallback_file_addition_invalidates_dag_cache() -> Test
 
 #[test]
 fn round15_audit_ts_paths_unified_fallback_and_scan() -> TestResult {
+    // ADR-0006: Tier-A `braces scan` matches explicitly typed TS params (`LegacyClient` vs
+    // `ModernClient`) under `tsconfig.json` `extends`; call-return inference is delegated to eslint/tsc.
     let repo = TempDir::new("p0-2-scan-fallback")?;
     let caller_fallback = concat!(
-        "import { makeClient } from \"@svc/legacy_only\";\n",
-        "export function runFallback() {\n",
-        "  const c = makeClient();\n",
+        "import type { LegacyClient } from \"@svc/legacy_only\";\n",
+        "export function runFallback(c: LegacyClient) {\n",
         "  c.send(1);\n",
         "}\n",
     );
     let caller_primary = concat!(
-        "import { makeClient } from \"@svc/shadowed\";\n",
-        "export function runPrimary() {\n",
-        "  const c = makeClient();\n",
+        "import type { ModernClient } from \"@svc/shadowed\";\n",
+        "export function runPrimary(c: ModernClient) {\n",
         "  c.send(2);\n",
         "}\n",
     );

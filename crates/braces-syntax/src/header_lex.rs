@@ -180,23 +180,7 @@ fn capture_go_build_line(trimmed: &str, acc: &mut GoBuildAcc<'_>) {
 }
 
 fn skip_block_comment(bytes: &[u8], start: usize, nested: bool) -> Option<usize> {
-    let mut i = start + 2;
-    let mut depth = 1usize;
-    while i + 1 < bytes.len() {
-        if nested && bytes[i] == b'/' && bytes[i + 1] == b'*' {
-            depth += 1;
-            i += 2;
-        } else if bytes[i] == b'*' && bytes[i + 1] == b'/' {
-            depth -= 1;
-            i += 2;
-            if depth == 0 {
-                return Some(i);
-            }
-        } else {
-            i += 1;
-        }
-    }
-    None
+    crate::ast_utils::skip_block_comment_bytes(bytes, start + 2, nested)
 }
 
 fn skip_jvm_annotation(
@@ -707,26 +691,45 @@ fn tokenize_go_build(expr: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut i = 0usize;
     while i < bytes.len() {
-        if bytes[i].is_ascii_whitespace() {
-            i += 1;
-        } else if bytes[i..].starts_with(b"&&") || bytes[i..].starts_with(b"||") {
-            out.push(&expr[i..i + 2]);
-            i += 2;
-        } else if matches!(bytes[i], b'(' | b')' | b'!' | b'&' | b'|') {
-            out.push(&expr[i..=i]);
-            i += 1;
-        } else {
-            let start = i;
-            while i < bytes.len()
-                && !bytes[i].is_ascii_whitespace()
-                && !matches!(bytes[i], b'(' | b')' | b'!' | b'&' | b'|')
-            {
-                i += 1;
-            }
-            out.push(&expr[start..i]);
+        let (tok, next) = next_go_build_token(expr, bytes, i);
+        if let Some(t) = tok {
+            out.push(t);
         }
+        i = next;
     }
     out
+}
+
+fn next_go_build_token<'a>(expr: &'a str, bytes: &[u8], start: usize) -> (Option<&'a str>, usize) {
+    let b = bytes[start];
+    if b.is_ascii_whitespace() {
+        return (None, start + 1);
+    }
+    if is_go_logical_op(bytes, start) {
+        return (expr.get(start..start + 2), start + 2);
+    }
+    if is_go_build_delim(b) {
+        return (expr.get(start..=start), start + 1);
+    }
+    let mut end = start;
+    while end < bytes.len() && !is_go_build_break(bytes[end]) {
+        end += 1;
+    }
+    (expr.get(start..end), end)
+}
+
+fn is_go_logical_op(bytes: &[u8], i: usize) -> bool {
+    bytes
+        .get(i..)
+        .is_some_and(|s| s.starts_with(b"&&") || s.starts_with(b"||"))
+}
+
+const fn is_go_build_delim(b: u8) -> bool {
+    matches!(b, b'(' | b')' | b'!' | b'&' | b'|')
+}
+
+const fn is_go_build_break(b: u8) -> bool {
+    b.is_ascii_whitespace() || is_go_build_delim(b)
 }
 
 fn parse_or(tokens: &[&str], pos: &mut usize) -> Tri {

@@ -2,192 +2,40 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::RefinementDomainKind;
-pub use crate::type_template::{
-    instantiate_newtype_facts, substitute_type_template, templatize_type_params,
-    templatize_type_params_with_defaults,
-};
-use crate::type_unwrap::{
-    skip_type_literal_quote, split_top_level_type_args, split_top_level_type_intersection,
-    split_top_level_type_union, step_nesting_depth,
-};
+use crate::type_lex::{skip_type_literal_quote, split_top_level_args, step_nesting_depth};
 
 const SMART_POINTER_WRAPPERS: &[&str] = &[
-    "Arc",
-    "Box",
-    "Rc",
-    "MutexGuard",
-    "RwLockReadGuard",
-    "RwLockWriteGuard",
-    "Ref",
-    "RefMut",
-    "Cow",
-    "Pin",
+    "Arc", "Box", "Rc", "MutexGuard", "RwLockReadGuard", "RwLockWriteGuard", "Ref", "RefMut",
+    "Cow", "Pin",
 ];
 
 const KNOWN_EXTERNAL_STDLIB_TYPES: &[&str] = &[
-    // Collections & standard container types
-    "HashMap",
-    "BTreeMap",
-    "HashSet",
-    "BTreeSet",
-    "Vec",
-    "VecDeque",
-    "LinkedList",
-    "BinaryHeap",
-    "String",
-    "str",
-    "OsString",
-    "OsStr",
-    "CString",
-    "CStr",
-    "Option",
-    "Result",
-    "Duration",
-    "Instant",
-    "SystemTime",
-    "Path",
-    "PathBuf",
-    "Map",
-    "Set",
-    "List",
-    "ArrayList",
-    "LinkedHashMap",
-    "LinkedHashSet",
-    "TreeMap",
-    "TreeSet",
-    "Dict",
-    "dict",
-    "list",
-    "set",
-    "frozenset",
-    "tuple",
-    "Tuple",
-    "bytes",
-    "bytearray",
-    "Optional",
-    "Any",
-    "Promise",
-    "Array",
-    "ReadonlyArray",
-    "Record",
-    "Date",
-    "RegExp",
-    "Error",
-    "Buffer",
-    "Uint8Array",
-    "Float64Array",
-    "Float32Array",
-    "Int8Array",
-    "Uint8ClampedArray",
-    "Int16Array",
-    "Uint16Array",
-    "Int32Array",
-    "Uint32Array",
-    "BigInt64Array",
-    "BigUint64Array",
-    "DoubleArray",
-    "FloatArray",
-    "LongArray",
-    "IntArray",
-    "ShortArray",
-    "ByteArray",
-    "CharArray",
-    "BooleanArray",
-    "UIntArray",
-    "ULongArray",
-    "UShortArray",
-    "UByteArray",
-    "IntRange",
-    "LongRange",
-    "CharRange",
-    "UByte",
-    "UShort",
-    "Mutex",
-    "RwLock",
-    "RefCell",
-    "Cell",
-    "OnceLock",
-    "OnceCell",
-    // Numeric, boolean, and primitive types across supported languages
-    "bool",
-    "boolean",
-    "Boolean",
-    "char",
-    "Character",
-    "u8",
-    "u16",
-    "u32",
-    "u64",
-    "u128",
-    "usize",
-    "i8",
-    "i16",
-    "i32",
-    "i64",
-    "i128",
-    "isize",
-    "f32",
-    "f64",
-    "int",
-    "int8",
-    "int16",
-    "int32",
-    "int64",
-    "uint",
-    "uint8",
-    "uint16",
-    "uint32",
-    "uint64",
-    "uintptr",
-    "byte",
-    "rune",
-    "float",
-    "float32",
-    "float64",
-    "double",
-    "short",
-    "long",
-    "Integer",
-    "Long",
-    "Short",
-    "Byte",
-    "Float",
-    "Double",
-    "Int",
-    "UInt",
-    "ULong",
-    "number",
-    "bigint",
-    "string",
-    "symbol",
-    "void",
-    "never",
-    "unknown",
-    "null",
-    "undefined",
-    "None",
-    "Unit",
-    "Object",
+    "HashMap", "BTreeMap", "HashSet", "BTreeSet", "Vec", "VecDeque", "LinkedList", "BinaryHeap",
+    "String", "str", "OsString", "OsStr", "CString", "CStr", "Option", "Result", "Duration",
+    "Instant", "SystemTime", "Path", "PathBuf", "Map", "Set", "List", "ArrayList",
+    "LinkedHashMap", "LinkedHashSet", "TreeMap", "TreeSet", "Dict", "dict", "list", "set",
+    "frozenset", "tuple", "Tuple", "bytes", "bytearray", "Optional", "Any", "Promise", "Array",
+    "ReadonlyArray", "Record", "Date", "RegExp", "Error", "Buffer", "Uint8Array", "Float64Array",
+    "Float32Array", "Int8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array",
+    "Uint32Array", "BigInt64Array", "BigUint64Array", "DoubleArray", "FloatArray", "LongArray",
+    "IntArray", "ShortArray", "ByteArray", "CharArray", "BooleanArray", "UIntArray", "ULongArray",
+    "UShortArray", "UByteArray", "IntRange", "LongRange", "CharRange", "UByte", "UShort", "Mutex",
+    "RwLock", "RefCell", "Cell", "OnceLock", "OnceCell", "bool", "boolean", "Boolean", "char",
+    "Character", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128",
+    "isize", "f32", "f64", "int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16",
+    "uint32", "uint64", "uintptr", "byte", "rune", "float", "float32", "float64", "double",
+    "short", "long", "Integer", "Long", "Short", "Byte", "Float", "Double", "Int", "UInt",
+    "ULong", "number", "bigint", "string", "symbol", "void", "never", "unknown", "null",
+    "undefined", "None", "Unit", "Object",
 ];
 
 const NON_NEGATIVE_REFINED_TYPES: &[&str] = &[
-    "Decimal",
-    "BigDecimal",
-    "NonZeroU8",
-    "NonZeroU16",
-    "NonZeroU32",
-    "NonZeroU64",
-    "NonZeroU128",
-    "NonZeroUsize",
+    "Decimal", "BigDecimal", "NonZeroU8", "NonZeroU16", "NonZeroU32", "NonZeroU64",
+    "NonZeroU128", "NonZeroUsize",
 ];
 
 const SIGNED_REFINED_TYPES: &[&str] = &[
-    "NonZeroI8",
-    "NonZeroI16",
-    "NonZeroI32",
-    "NonZeroI64",
-    "NonZeroI128",
-    "NonZeroIsize",
+    "NonZeroI8", "NonZeroI16", "NonZeroI32", "NonZeroI64", "NonZeroI128", "NonZeroIsize",
 ];
 
 const DOMAIN_NEWTYPE_STDLIB_TYPES: &[&str] = &["Uuid", "UUID", "Instant", "DateTime"];
@@ -296,18 +144,18 @@ pub fn split_outer_generic(raw: &str) -> Option<(&str, &str)> {
     if open_idx == 0 {
         return None;
     }
-    let inner = s[open_idx + 1..s.len() - 1].trim();
+    let inner = s.get(open_idx + 1..s.len() - 1)?.trim();
     if open == b'[' && inner.is_empty() {
         return None;
     }
-    let head = s[..open_idx].trim_end().trim_end_matches("::").trim_end();
+    let head = s.get(..open_idx)?.trim_end().trim_end_matches("::").trim_end();
     is_valid_generic_head(head).then_some((head, inner))
 }
 
 fn is_valid_generic_head(head: &str) -> bool {
     !head.is_empty()
-        && split_top_level_type_union(head).len() <= 1
-        && split_top_level_type_intersection(head).len() <= 1
+        && split_top_level_args(head, b'|').len() <= 1
+        && split_top_level_args(head, b'&').len() <= 1
 }
 
 const TS_BRAND_GENERIC_HEADS: &[&str] = &[
@@ -332,7 +180,7 @@ pub fn unwrap_ts_brand_generic(raw: &str) -> Option<&str> {
     if !TS_BRAND_GENERIC_HEADS.contains(&short_head) {
         return None;
     }
-    let first = split_top_level_type_args(inner).into_iter().next()?.trim();
+    let first = split_top_level_args(inner, b',').into_iter().next()?.trim();
     (!first.is_empty()).then_some(first)
 }
 
@@ -346,7 +194,7 @@ fn is_ts_brand_marker_arm(arm: &str) -> bool {
 #[must_use]
 pub fn unwrap_ts_brand_intersection(raw: &str) -> Option<&str> {
     let inner = strip_outer_parens(raw.trim());
-    let arms = split_top_level_type_intersection(inner);
+    let arms = split_top_level_args(inner, b'&');
     if arms.len() < 2 || !arms.iter().any(|a| is_ts_brand_marker_arm(a)) {
         return None;
     }
@@ -547,7 +395,7 @@ fn strip_leading_lifetime(s: &str) -> &str {
     if len == 0 || rest.as_bytes().get(len) == Some(&b'\'') {
         return s;
     }
-    rest[len..].trim_start()
+    rest.get(len..).map_or(s, str::trim_start)
 }
 
 /// Zero-copy fixed-point peeler removing non-tuple outer parens, `&`/`*` references & lifetimes,
@@ -684,13 +532,13 @@ fn strip_smart_pointer_generic(s: &str) -> Option<&str> {
 }
 
 fn first_non_lifetime_type_arg(args: &str) -> Option<&str> {
-    split_top_level_type_args(args)
+    split_top_level_args(args, b',')
         .into_iter()
         .find(|seg| !is_rust_lifetime_arg(seg))
 }
 
 pub(crate) fn is_rust_lifetime_arg(seg: &str) -> bool {
-    seg.starts_with('\'') && !seg[1..].contains('\'')
+    seg.strip_prefix('\'').is_some_and(|rest| !rest.contains('\''))
 }
 
 /// Strips top-level `+ TraitBound` suffixes while ignoring `+` inside nested generics/parens, string literals, and `->`/`=>`.
@@ -705,7 +553,7 @@ pub fn strip_top_level_plus_bounds(s: &str) -> &str {
             continue;
         }
         if bytes[idx] == b'+' && depth == 0 {
-            return s[..idx].trim();
+            return s.get(..idx).map_or(s, str::trim);
         }
         depth = step_nesting_depth(bytes, idx, depth);
         idx += 1;
@@ -717,13 +565,16 @@ pub fn strip_top_level_plus_bounds(s: &str) -> &str {
 #[must_use]
 pub fn strip_outer_parens(mut s: &str) -> &str {
     while s.starts_with('(') && s.ends_with(')') && is_non_tuple_outer_parens(s) {
-        s = s[1..s.len() - 1].trim();
+        let Some(inner) = s.get(1..s.len() - 1) else {
+            break;
+        };
+        s = inner.trim();
     }
     s
 }
 
 fn is_non_tuple_outer_parens(s: &str) -> bool {
-    if s[1..s.len() - 1].trim().is_empty() {
+    if s.get(1..s.len() - 1).is_none_or(|inner| inner.trim().is_empty()) {
         return false;
     }
     let bytes = s.as_bytes();
@@ -859,14 +710,18 @@ fn split_depth0_path_segments(s: &str) -> Vec<&str> {
             continue;
         }
         if let Some(sep_len) = depth0_path_sep_len(bytes, idx, depth) {
-            push_trimmed_seg(&mut segs, &s[start..idx]);
+            if let Some(seg) = s.get(start..idx) {
+                push_trimmed_seg(&mut segs, seg);
+            }
             idx += sep_len;
             start = idx;
             continue;
         }
         idx += step_path_bracket_depth(bytes, idx, &mut depth);
     }
-    push_trimmed_seg(&mut segs, &s[start..]);
+    if let Some(tail) = s.get(start..) {
+        push_trimmed_seg(&mut segs, tail);
+    }
     segs
 }
 
@@ -898,4 +753,38 @@ fn push_trimmed_seg<'a>(out: &mut Vec<&'a str>, seg: &'a str) {
     if !clean.is_empty() {
         out.push(clean);
     }
+}
+
+/// Normalizes an identifier (`camelCase`, `PascalCase`, `kebab-case`, `SCREAMING_SNAKE`) to `snake_case`.
+#[must_use]
+pub fn to_canonical_snake_case(raw: &str) -> String {
+    let chars: Vec<char> = raw.trim().chars().collect();
+    let mut out = String::with_capacity(chars.len() + 4);
+    for (idx, &ch) in chars.iter().enumerate() {
+        if is_snake_separator(ch) {
+            if !out.ends_with('_') && !out.is_empty() {
+                out.push('_');
+            }
+            continue;
+        }
+        if is_snake_upper_boundary(&chars, idx, ch) && !out.ends_with('_') {
+            out.push('_');
+        }
+        out.push(ch.to_ascii_lowercase());
+    }
+    out.trim_matches(|c: char| c == '_' || c.is_whitespace())
+        .to_string()
+}
+
+fn is_snake_separator(ch: char) -> bool {
+    ch.is_whitespace() || matches!(ch, '-' | '.')
+}
+
+fn is_snake_upper_boundary(chars: &[char], idx: usize, ch: char) -> bool {
+    if !ch.is_ascii_uppercase() || idx == 0 {
+        return false;
+    }
+    let prev = chars[idx - 1];
+    let next_lower = chars.get(idx + 1).is_some_and(char::is_ascii_lowercase);
+    prev.is_ascii_lowercase() || prev.is_ascii_digit() || (prev.is_ascii_uppercase() && next_lower)
 }

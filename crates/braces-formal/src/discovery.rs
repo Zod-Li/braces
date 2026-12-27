@@ -2,13 +2,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use braces_ir::FormalConfig;
+use braces_ir::{FormalConfig, read_bounded_regular_file};
 use serde::{Deserialize, Serialize};
 
 use crate::FormalError;
-use crate::scanner::parse_cfg_metadata;
+use crate::cfg_parser::parse_cfg_metadata;
+use crate::provers::common::{compute_file_sha256, is_unsafe_binary_dir};
 
-const UNSAFE_DIR_PREFIXES: &[&str] = &["/tmp", "/var/tmp", "/private/tmp", "/dev/shm"];
+const MAX_CFG_FILE_BYTES: u64 = 2 * 1024 * 1024;
 
 /// Verified local JVM + `tla2tools.jar` (+ optional `CommunityModules-deps.jar`) toolchain.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,13 +121,19 @@ fn collect_tla_files(dir: &Path, out: &mut Vec<PathBuf>) {
         return;
     };
     for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
-        if path.is_dir() {
-            if !matches!(name.as_str(), ".git" | "target" | "states" | ".braces") {
+        if ft.is_dir() {
+            if !matches!(name.as_str(), ".git" | "target" | "states" | ".braces" | "node_modules") {
                 collect_tla_files(&path, out);
             }
-        } else if path.extension().and_then(|e| e.to_str()) == Some("tla") {
+        } else if ft.is_file() && path.extension().and_then(|e| e.to_str()) == Some("tla") {
             out.push(path);
         }
     }
@@ -220,7 +227,8 @@ fn assign_test_cfgs(
     let mut map: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
     let known: BTreeSet<&str> = root_names.iter().map(String::as_str).collect();
     for cfg in all_cfgs {
-        let raw = fs::read_to_string(cfg)?;
+        let raw = read_bounded_regular_file(cfg, MAX_CFG_FILE_BYTES, "TLA+ test cfg")
+            .map_err(|e| FormalError::ConfigPragma(e.to_string()))?;
         let meta = parse_cfg_metadata(&raw)?;
         let owner = resolve_cfg_owner(cfg, meta.spec_override.as_deref(), root_names, &known)?;
         map.entry(owner).or_default().push(cfg.clone());
@@ -291,7 +299,7 @@ fn matches_spec_boundary(orig_stem: &str, lower_stem: &str, mod_name: &str) -> b
     if !lower_stem.starts_with(&lower_mod) {
         return false;
     }
-    let Some(next_ch) = orig_stem[mod_name.len()..].chars().next() else {
+    let Some(next_ch) = orig_stem.chars().nth(lower_mod.chars().count()) else {
         return true;
     };
     matches!(next_ch, '_' | '-' | '.') || next_ch.is_ascii_uppercase()
@@ -402,9 +410,15 @@ fn find_community_modules_jar(
 }
 
 fn verify_jar_path(path: &Path, label: &str) -> Result<PathBuf, FormalError> {
-    if !path.is_file() {
-        return Err(FormalError::ToolchainMissing(format!(
+    let meta = fs::symlink_metadata(path).map_err(|_| {
+        FormalError::ToolchainMissing(format!(
             "{label} does not point to an existing file: `{}`",
+            path.display()
+        ))
+    })?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(FormalError::ToolchainMissing(format!(
+            "refusing symlink or non-regular jar for {label}: `{}`",
             path.display()
         )));
     }
@@ -414,7 +428,7 @@ fn verify_jar_path(path: &Path, label: &str) -> Result<PathBuf, FormalError> {
             path.display()
         ))
     })?;
-    if canon.parent().is_some_and(is_unsafe_dir) || is_world_writable(&canon) {
+    if is_unsafe_binary_dir(&canon) || is_world_writable(&canon) {
         return Err(FormalError::ToolchainMissing(format!(
             "refusing world-writable or temp-dir jar for {label}: `{}`",
             canon.display()
@@ -425,11 +439,11 @@ fn verify_jar_path(path: &Path, label: &str) -> Result<PathBuf, FormalError> {
 
 fn hash_toolchain_jars(tlc_jar: &Path, community_jar: Option<&Path>) -> Result<String, FormalError> {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"braces:tlc-toolchain:v1\0");
-    hasher.update(&fs::read(tlc_jar)?);
+    hasher.update(b"braces:tlc-toolchain:v2\0");
+    hasher.update(compute_file_sha256(tlc_jar)?.as_bytes());
     if let Some(cm) = community_jar {
         hasher.update(b"\0community\0");
-        hasher.update(&fs::read(cm)?);
+        hasher.update(compute_file_sha256(cm)?.as_bytes());
     }
     Ok(hasher.finalize().to_hex().to_string())
 }
@@ -438,13 +452,7 @@ fn is_unsafe_dir(dir: &Path) -> bool {
     if !dir.is_absolute() {
         return true;
     }
-    let s = dir.to_string_lossy();
-    let trimmed = s.trim();
-    if trimmed.is_empty()
-        || UNSAFE_DIR_PREFIXES
-            .iter()
-            .any(|p| trimmed == *p || trimmed.starts_with(&format!("{p}/")))
-    {
+    if is_unsafe_binary_dir(&dir.join("__probe__")) {
         return true;
     }
     is_world_writable(dir)

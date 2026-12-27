@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use braces_ir::{BracesManifest, ProfileKind, SandboxMode, SandboxRole};
+use braces_ir::{BracesManifest, ProfileKind, SandboxMode, Principal};
 use braces_sandbox::{
     GeneratedAgentFile, HookDecision, HookEvalContext, HookOutcome, HookPhase, StopLoopAction,
     SyncWriteMode, builtin_mcp_tools, check_and_record_stop_failure, classify_stop_payload,
@@ -47,7 +47,7 @@ fn eval_pre_tool(
     root: &Path,
     manifest: &BracesManifest,
     agent: &str,
-    role: Option<SandboxRole>,
+    role: Option<Principal>,
     payload: &str,
 ) -> Result<HookOutcome, Box<dyn std::error::Error>> {
     let decision = evaluate_hook_event(&HookEvalContext {
@@ -201,16 +201,16 @@ fn resolve_effective_hook_role_respects_cli_env_and_manifest_precedence() {
     manifest.sandbox.default_hook_role = None;
 
     assert_eq!(
-        resolve_effective_hook_role(&manifest, Some(SandboxRole::Architect), Some("worker")),
-        Some(SandboxRole::Architect)
+        resolve_effective_hook_role(&manifest, Some(Principal::Orchestrator), Some("worker")),
+        Some(Principal::Orchestrator)
     );
     assert_eq!(
         resolve_effective_hook_role(&manifest, None, Some("blind-tdd")),
-        Some(SandboxRole::BlindTdd)
+        Some(Principal::BlindTester)
     );
     assert_eq!(
         resolve_effective_hook_role(&manifest, None, None),
-        Some(SandboxRole::Worker)
+        Some(Principal::Implementer)
     );
 
     manifest.sandbox.mode = SandboxMode::Disabled;
@@ -237,7 +237,7 @@ fn evaluate_hook_event_blocks_antigravity_tool_call_reads() -> TestResult {
             root,
             &manifest,
             "antigravity",
-            Some(SandboxRole::Worker),
+            Some(Principal::Implementer),
             &agy_view_file,
         )?,
         HookOutcome::Block,
@@ -252,7 +252,7 @@ fn evaluate_hook_event_blocks_antigravity_tool_call_reads() -> TestResult {
             root,
             &manifest,
             "antigravity",
-            Some(SandboxRole::Worker),
+            Some(Principal::Implementer),
             &agy_read_file,
         )?,
         HookOutcome::Block,
@@ -301,7 +301,7 @@ fn evaluate_hook_event_blocks_claude_traversal_and_cursor_directory_reads() -> T
             root,
             &manifest,
             "claude-code",
-            Some(SandboxRole::Worker),
+            Some(Principal::Implementer),
             claude_rel_traversal,
         )?,
         HookOutcome::Block,
@@ -315,7 +315,7 @@ fn evaluate_hook_event_blocks_claude_traversal_and_cursor_directory_reads() -> T
             root,
             &manifest,
             "claude-code",
-            Some(SandboxRole::Worker),
+            Some(Principal::Implementer),
             &claude_abs_traversal,
         )?,
         HookOutcome::Block,
@@ -327,7 +327,7 @@ fn evaluate_hook_event_blocks_claude_traversal_and_cursor_directory_reads() -> T
             r#"{{"hook_event_name":"beforeReadFile","file_path":"{dir_target}"}}"#
         );
         assert_eq!(
-            eval_pre_tool(root, &manifest, "cursor", Some(SandboxRole::Worker), &payload)?,
+            eval_pre_tool(root, &manifest, "cursor", Some(Principal::Implementer), &payload)?,
             HookOutcome::Block,
             "worker directory read on {dir_target} must be blocked"
         );
@@ -357,11 +357,11 @@ fn evaluate_hook_event_guards_control_plane_locked_contracts_and_l1_paths() -> T
 
     // Control-plane writes blocked for ALL roles including Architect and None.
     let all_roles = [
-        Some(SandboxRole::Worker),
-        Some(SandboxRole::BlindTdd),
-        Some(SandboxRole::Architect),
-        Some(SandboxRole::Contract),
-        Some(SandboxRole::Verifier),
+        Some(Principal::Implementer),
+        Some(Principal::BlindTester),
+        Some(Principal::Orchestrator),
+        Some(Principal::Orchestrator),
+        Some(Principal::Orchestrator),
         None,
     ];
     for path in [
@@ -382,18 +382,15 @@ fn evaluate_hook_event_guards_control_plane_locked_contracts_and_l1_paths() -> T
         }
     }
 
-    // Stage-2 locked contract write allowed ONLY for Architect and Contract.
+    // Stage-2 locked contract write allowed for Orchestrator; denied for Implementer, BlindTester, None.
     let locked_payload = r#"{"tool":"Edit","file_path":"crates/ir/src/contracts.rs"}"#;
-    for allowed_role in [Some(SandboxRole::Architect), Some(SandboxRole::Contract)] {
-        assert_eq!(
-            eval_pre_tool(root, &manifest, "claude-code", allowed_role, locked_payload)?,
-            HookOutcome::Allow
-        );
-    }
+    assert_eq!(
+        eval_pre_tool(root, &manifest, "claude-code", Some(Principal::Orchestrator), locked_payload)?,
+        HookOutcome::Allow
+    );
     for denied_role in [
-        Some(SandboxRole::Worker),
-        Some(SandboxRole::BlindTdd),
-        Some(SandboxRole::Verifier),
+        Some(Principal::Implementer),
+        Some(Principal::BlindTester),
         None,
     ] {
         assert_eq!(
@@ -405,11 +402,11 @@ fn evaluate_hook_event_guards_control_plane_locked_contracts_and_l1_paths() -> T
     // Control-plane paths (`braces.toml`, `config/braces_fingerprints.json`) hard-Block every role.
     for cp_path in ["braces.toml", "config/braces_fingerprints.json"] {
         for (idx, role) in [
-            Some(SandboxRole::Worker),
-            Some(SandboxRole::BlindTdd),
-            Some(SandboxRole::Verifier),
-            Some(SandboxRole::Architect),
-            Some(SandboxRole::Contract),
+            Some(Principal::Implementer),
+            Some(Principal::BlindTester),
+            Some(Principal::Orchestrator),
+            Some(Principal::Orchestrator),
+            Some(Principal::Orchestrator),
             None,
         ]
         .iter()
@@ -430,7 +427,7 @@ fn evaluate_hook_event_guards_control_plane_locked_contracts_and_l1_paths() -> T
         .l1_paths
         .push("docs/architecture/specs/**".to_owned());
     let l1_path = "docs/architecture/specs/payment.md";
-    for (idx, block_role) in [Some(SandboxRole::Worker), Some(SandboxRole::BlindTdd)]
+    for (idx, block_role) in [Some(Principal::Implementer), Some(Principal::BlindTester)]
         .iter()
         .enumerate()
     {
@@ -441,9 +438,9 @@ fn evaluate_hook_event_guards_control_plane_locked_contracts_and_l1_paths() -> T
         );
     }
     for (idx, ask_role) in [
-        Some(SandboxRole::Verifier),
-        Some(SandboxRole::Architect),
-        Some(SandboxRole::Contract),
+        Some(Principal::Orchestrator),
+        Some(Principal::Orchestrator),
+        Some(Principal::Orchestrator),
         None,
     ]
     .iter()
@@ -489,17 +486,34 @@ fn evaluate_hook_event_blocks_shell_bypasses_mutations_and_cross_role_reads() ->
         })
         .to_string();
         assert_eq!(
-            eval_pre_tool(root, &manifest, "cursor", Some(SandboxRole::Worker), &payload)?,
+            eval_pre_tool(root, &manifest, "cursor", Some(Principal::Implementer), &payload)?,
             HookOutcome::Block,
             "shell command must be blocked: {cmd}"
         );
     }
 
-    // Kernel v2: non-blocked shell commands for blind roles are wrapped via `overwrite_command`
-    // for OS kernel Seatbelt enforcement.
-    let wrapped_payload = serde_json::json!({
+    // Explicit protected token inside inline python is hard-Blocked pre-flight;
+    // dynamically concatenated protected path is wrapped via `overwrite_command` into OS Seatbelt.
+    let explicit_py_payload = serde_json::json!({
         "tool": "Bash",
         "command": r#"python3 -c "open('tests/foo.rs').read()""#,
+    })
+    .to_string();
+    let explicit_py_dec = evaluate_hook_event(&HookEvalContext {
+        repo_root: root,
+        manifest: &manifest,
+        phase: HookPhase::PreTool,
+        agent: "claude-code",
+        role_opt: Some(Principal::Implementer),
+        payload_json: &explicit_py_payload,
+    })?;
+    assert_eq!(explicit_py_dec.outcome, HookOutcome::Block);
+
+    // ADR-0003: dynamically concatenated command is confined by Projected View + Agent-native
+    // sandbox, never nested into `braces sandbox run` via `overwrite_command`.
+    let wrapped_payload = serde_json::json!({
+        "tool": "Bash",
+        "command": r#"python3 -c "open('te' + 'sts/foo.rs').read()""#,
     })
     .to_string();
     let wrapped_dec = evaluate_hook_event(&HookEvalContext {
@@ -507,33 +521,30 @@ fn evaluate_hook_event_blocks_shell_bypasses_mutations_and_cross_role_reads() ->
         manifest: &manifest,
         phase: HookPhase::PreTool,
         agent: "claude-code",
-        role_opt: Some(SandboxRole::Worker),
+        role_opt: Some(Principal::Implementer),
         payload_json: &wrapped_payload,
     })?;
     assert_eq!(wrapped_dec.outcome, HookOutcome::Allow);
-    assert!(
-        wrapped_dec
-            .overwrite_command
-            .as_deref()
-            .is_some_and(|c| c.starts_with("braces sandbox run --role worker -- /bin/sh -c ")),
-        "expected overwrite_command sandbox wrapper, got: {wrapped_dec:?}"
+    assert_eq!(
+        wrapped_dec.overwrite_command, None,
+        "ADR-0003: PreTool must not nest Agent Shell into braces sandbox run: {wrapped_dec:?}"
     );
 
     // `git log -n 5` must NOT be false-positived as `git commit -n`.
     let safe_log = r#"{"tool":"Bash","command":"git log -n 5"}"#;
     assert_eq!(
-        eval_pre_tool(root, &manifest, "claude-code", Some(SandboxRole::Worker), safe_log)?,
+        eval_pre_tool(root, &manifest, "claude-code", Some(Principal::Implementer), safe_log)?,
         HookOutcome::Allow
     );
 
     // `braces ratchet init`: unconditionally hard-Blocked across all roles in Kernel v2.
     let ratchet_cmd = r#"{"tool":"Bash","command":"braces ratchet init --path ."}"#;
     for role in [
-        Some(SandboxRole::Worker),
-        Some(SandboxRole::BlindTdd),
-        Some(SandboxRole::Verifier),
-        Some(SandboxRole::Architect),
-        Some(SandboxRole::Contract),
+        Some(Principal::Implementer),
+        Some(Principal::BlindTester),
+        Some(Principal::Orchestrator),
+        Some(Principal::Orchestrator),
+        Some(Principal::Orchestrator),
         None,
     ] {
         assert_eq!(
@@ -788,12 +799,14 @@ fn stop_breaker_classifies_termination_and_bounds_retries_across_hosts() -> Test
     // Zero budget always stops immediately.
     assert!(!check_and_record_stop_failure(root, first, 0));
 
-    // Builtin MCP tools include braces_gate, braces_mutate_diff, and braces_formal_test (8 total).
+    // Builtin MCP tools include braces_gate, braces_mutate_diff, braces_formal_test, braces_dispatch_agent, and braces_codemod_apply (10 total).
     let tools = builtin_mcp_tools();
-    assert_eq!(tools.len(), 8);
+    assert_eq!(tools.len(), 10);
     assert!(tools.iter().any(|t| t.name == "braces_gate"));
     assert!(tools.iter().any(|t| t.name == "braces_mutate_diff"));
     assert!(tools.iter().any(|t| t.name == "braces_formal_test"));
+    assert!(tools.iter().any(|t| t.name == "braces_dispatch_agent"));
+    assert!(tools.iter().any(|t| t.name == "braces_codemod_apply"));
 
     Ok(())
 }
@@ -812,7 +825,7 @@ fn evaluate_hook_event_anchors_relative_dot_root_with_abs_cwd_and_new_control_pl
     })
     .to_string();
     assert_eq!(
-        eval_pre_tool(Path::new("."), &manifest, "claude-code", Some(SandboxRole::Worker), &dot_rm_payload)?,
+        eval_pre_tool(Path::new("."), &manifest, "claude-code", Some(Principal::Implementer), &dot_rm_payload)?,
         HookOutcome::Block
     );
 
@@ -824,7 +837,7 @@ fn evaluate_hook_event_anchors_relative_dot_root_with_abs_cwd_and_new_control_pl
     })
     .to_string();
     assert_eq!(
-        eval_pre_tool(Path::new("."), &manifest, "claude-code", Some(SandboxRole::Architect), &dot_write_payload)?,
+        eval_pre_tool(Path::new("."), &manifest, "claude-code", Some(Principal::Orchestrator), &dot_write_payload)?,
         HookOutcome::Block
     );
 
@@ -847,7 +860,7 @@ fn evaluate_hook_event_anchors_symlink_canonical_root_for_nonexistent_control_pl
     })
     .to_string();
     assert_eq!(
-        eval_pre_tool(raw_root, &manifest, "claude-code", Some(SandboxRole::Worker), &canon_rm)?,
+        eval_pre_tool(raw_root, &manifest, "claude-code", Some(Principal::Implementer), &canon_rm)?,
         HookOutcome::Block
     );
 
@@ -859,7 +872,7 @@ fn evaluate_hook_event_anchors_symlink_canonical_root_for_nonexistent_control_pl
     })
     .to_string();
     assert_eq!(
-        eval_pre_tool(raw_root, &manifest, "claude-code", Some(SandboxRole::Architect), &canon_write)?,
+        eval_pre_tool(raw_root, &manifest, "claude-code", Some(Principal::Orchestrator), &canon_write)?,
         HookOutcome::Block
     );
 

@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use braces_ir::{CachedFileUnit, FileSigSummary};
+use braces_ir::CachedFileUnit;
 use redb::{
     Database, ReadOnlyDatabase, ReadTransaction, ReadableDatabase, ReadableTable,
     ReadableTableMetadata, TableDefinition, WriteTransaction,
@@ -11,9 +11,8 @@ use redb::{
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-const SIG_SLOTS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("sig_slots_v3");
-const UNIT_SLOTS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("unit_slots_v3");
-const TOOLCHAIN_PASS_TABLE: TableDefinition<&str, &str> = TableDefinition::new("toolchain_pass_v3");
+const UNIT_SLOTS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("unit_slots_v4");
+const TOOLCHAIN_PASS_TABLE: TableDefinition<&str, &str> = TableDefinition::new("toolchain_pass_v4");
 const FRAMED_SLOT_TAG: u8 = 0x1e;
 
 /// Summary statistics for the content-addressed `redb` cache.
@@ -58,16 +57,16 @@ pub fn resolve_cache_dir(repo_root: &Path, explicit_cache_dir: Option<&str>) -> 
         std::env::current_dir()
             .map_or_else(|_| repo_root.to_path_buf(), |cwd| cwd.join(repo_root))
     });
-    let git_dir = canonical.join(".git");
-    if git_dir.is_dir() {
+    if let Some(git_dir) = braces_ir::resolve_git_dir_for_repo(&canonical) {
         return git_dir.join("braces");
     }
     let root_hash = blake3::hash(canonical.to_string_lossy().as_bytes())
         .to_hex()
         .to_string();
+    let root_short = root_hash.get(..16).unwrap_or(&root_hash);
     std::env::temp_dir()
         .join("braces-cache")
-        .join(&root_hash[..16])
+        .join(root_short)
 }
 
 impl SlotCache {
@@ -99,84 +98,6 @@ impl SlotCache {
         &self.db_path
     }
 
-    /// Looks up cached file signature summaries matching `(rel_path, cache_key)`.
-    #[must_use]
-    pub fn get_sig_slots(&self, queries: &[(String, String)]) -> BTreeMap<String, FileSigSummary> {
-        if queries.is_empty() {
-            return BTreeMap::new();
-        }
-        self.get_slots(SIG_SLOTS_TABLE, queries)
-    }
-
-    /// Reads stored signature summaries for specific paths regardless of cache key.
-    #[must_use]
-    pub fn get_any_sig_slots(&self, paths: &[String]) -> BTreeMap<String, FileSigSummary> {
-        let mut out = BTreeMap::new();
-        if paths.is_empty() {
-            return out;
-        }
-        let Ok(guard) = self.ro.lock() else {
-            return out;
-        };
-        let Some(ro) = guard.as_ref() else {
-            return out;
-        };
-        let Ok(read_txn) = ro.begin_read() else {
-            return out;
-        };
-        let Ok(table) = read_txn.open_table(SIG_SLOTS_TABLE) else {
-            return out;
-        };
-        for rel in paths {
-            if let Ok(Some(val)) = table.get(rel.as_str())
-                && let Some(summary) = decode_any_slot::<FileSigSummary>(val.value())
-            {
-                out.insert(rel.clone(), summary);
-            }
-        }
-        out
-    }
-
-    /// Reads all stored signature summaries regardless of key (for reverse-dependency indexing).
-    #[must_use]
-    pub fn list_all_sig_slots(&self) -> BTreeMap<String, FileSigSummary> {
-        let Ok(guard) = self.ro.lock() else {
-            return BTreeMap::new();
-        };
-        let Some(ro) = guard.as_ref() else {
-            return BTreeMap::new();
-        };
-        let Ok(read_txn) = ro.begin_read() else {
-            return BTreeMap::new();
-        };
-        let Ok(table) = read_txn.open_table(SIG_SLOTS_TABLE) else {
-            return BTreeMap::new();
-        };
-        let Ok(iter) = table.iter() else {
-            return BTreeMap::new();
-        };
-        let mut out = BTreeMap::new();
-        for item in iter.flatten() {
-            let (k, v) = item;
-            if let Some(summary) = decode_any_slot::<FileSigSummary>(v.value()) {
-                out.insert(k.value().to_string(), summary);
-            }
-        }
-        out
-    }
-
-    /// Best-effort write of signature summary slots; skips in `0ms` on write lock contention.
-    pub fn try_put_sig_slots(
-        &self,
-        entries: &[(String, String, FileSigSummary)],
-        tel: &mut CacheTelemetry,
-    ) {
-        if entries.is_empty() {
-            return;
-        }
-        self.try_put_slots(SIG_SLOTS_TABLE, entries, tel);
-    }
-
     /// Looks up cached analysis units matching `(rel_path, cache_key)`.
     #[must_use]
     pub fn get_unit_slots(&self, queries: &[(String, String)]) -> BTreeMap<String, CachedFileUnit> {
@@ -204,15 +125,14 @@ impl SlotCache {
         active_paths: &BTreeSet<String>,
         tel: &mut CacheTelemetry,
     ) -> usize {
-        let (stale_sig, stale_unit) = self.find_all_stale_keys(active_paths);
-        if stale_sig.is_empty() && stale_unit.is_empty() {
+        let stale_unit = self.find_all_stale_keys(active_paths);
+        if stale_unit.is_empty() {
             return 0;
         }
         let mut removed_count = 0usize;
         self.try_with_writable(tel, |db| {
             let write_txn = db.begin_write().ok()?;
             let mut removed = BTreeSet::new();
-            remove_keys(&write_txn, SIG_SLOTS_TABLE, &stale_sig, &mut removed)?;
             remove_keys(&write_txn, UNIT_SLOTS_TABLE, &stale_unit, &mut removed)?;
             write_txn.commit().ok()?;
             removed_count = removed.len();
@@ -275,24 +195,20 @@ impl SlotCache {
         let guard = self.ro.lock().ok()?;
         let ro = guard.as_ref()?;
         let read_txn = ro.begin_read().ok()?;
-        let sig_len = read_txn.open_table(SIG_SLOTS_TABLE).ok()?.len().ok()?;
-        let unit_len = read_txn.open_table(UNIT_SLOTS_TABLE).ok()?.len().ok()?;
-        Some(sig_len.saturating_add(unit_len))
+        read_txn.open_table(UNIT_SLOTS_TABLE).ok()?.len().ok()
     }
 
-    fn find_all_stale_keys(&self, active_paths: &BTreeSet<String>) -> (Vec<String>, Vec<String>) {
+    fn find_all_stale_keys(&self, active_paths: &BTreeSet<String>) -> Vec<String> {
         let Ok(guard) = self.ro.lock() else {
-            return (Vec::new(), Vec::new());
+            return Vec::new();
         };
         let Some(ro) = guard.as_ref() else {
-            return (Vec::new(), Vec::new());
+            return Vec::new();
         };
         let Ok(read_txn) = ro.begin_read() else {
-            return (Vec::new(), Vec::new());
+            return Vec::new();
         };
-        let sig = find_stale_keys(&read_txn, SIG_SLOTS_TABLE, active_paths);
-        let unit = find_stale_keys(&read_txn, UNIT_SLOTS_TABLE, active_paths);
-        (sig, unit)
+        find_stale_keys(&read_txn, UNIT_SLOTS_TABLE, active_paths)
     }
 
     fn get_slots<T: DeserializeOwned>(
@@ -385,15 +301,13 @@ fn all_tables_exist(db: &impl ReadableDatabase) -> bool {
     let Ok(read_txn) = db.begin_read() else {
         return false;
     };
-    read_txn.open_table(SIG_SLOTS_TABLE).is_ok()
-        && read_txn.open_table(UNIT_SLOTS_TABLE).is_ok()
+    read_txn.open_table(UNIT_SLOTS_TABLE).is_ok()
         && read_txn.open_table(TOOLCHAIN_PASS_TABLE).is_ok()
 }
 
 fn init_tables(db: &Database) -> Result<(), ()> {
     let write_txn = db.begin_write().map_err(|_| ())?;
     {
-        let _ = write_txn.open_table(SIG_SLOTS_TABLE).map_err(|_| ())?;
         let _ = write_txn.open_table(UNIT_SLOTS_TABLE).map_err(|_| ())?;
         let _ = write_txn.open_table(TOOLCHAIN_PASS_TABLE).map_err(|_| ())?;
     }
@@ -448,11 +362,5 @@ fn decode_matching_slot<T: DeserializeOwned>(raw: &[u8], expected_key: &str) -> 
     if &rest[..sep] != expected_key.as_bytes() {
         return None;
     }
-    serde_json::from_slice(&rest[sep + 1..]).ok()
-}
-
-fn decode_any_slot<T: DeserializeOwned>(raw: &[u8]) -> Option<T> {
-    let rest = raw.strip_prefix(&[FRAMED_SLOT_TAG])?;
-    let sep = rest.iter().position(|&b| b == 0)?;
     serde_json::from_slice(&rest[sep + 1..]).ok()
 }

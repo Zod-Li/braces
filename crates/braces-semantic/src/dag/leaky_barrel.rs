@@ -2,10 +2,9 @@ use std::collections::BTreeSet;
 
 use braces_ir::{
     DagConfig, DiagnosticFinding, FileSemanticFacts, FindingCategory, Severity, SourceSpan,
-    StableFingerprint, SymbolKind,
+    StableFingerprint,
 };
-
-use crate::tsconfig_paths::join_lexical;
+use braces_syntax::join_lexical;
 
 use super::norm_pkg;
 use super::seam_tree::{
@@ -35,6 +34,12 @@ fn is_public_barrel_or_seam(rel_segs: &[String], seams: &BTreeSet<&str>) -> bool
     if rel_segs.len() == 1 && ROOT_BARREL_STEMS.contains(&seg0) {
         return true;
     }
+    if rel_segs
+        .last()
+        .is_some_and(|last| strip_code_ext(last) == "__init__")
+    {
+        return true;
+    }
     seams.contains(seg0)
 }
 
@@ -45,65 +50,76 @@ fn check_file_leaky_wildcards(
     seams: &BTreeSet<&str>,
     findings: &mut Vec<DiagnosticFinding>,
 ) {
-    for sym in f.symbols.iter().filter(|s| {
-        s.kind == SymbolKind::Reexport
-            && (s.name == "*"
-                || s.reexport_target
-                    .as_deref()
-                    .is_some_and(|t| t.ends_with("::*")))
-    }) {
-        let Some(raw_target) = sym.reexport_target.as_deref() else {
+    for wc in &f.wildcard_reexports {
+        let raw_target = wc.target.as_str();
+        let line = wc.line.max(1);
+        let mod_segs = extract_leaky_wildcard_segments(f, rel_segs, raw_target)
+            .or_else(|| extract_same_pkg_import_module(f, line).map(|m| vec![m]));
+        let Some(mod_segs) = mod_segs.filter(|s| !s.is_empty()) else {
             continue;
         };
-        let mod_seg = extract_leaky_wildcard_module(f, rel_segs, raw_target)
-            .or_else(|| extract_same_pkg_import_module(f, sym.line));
-        let Some(mod_seg) = mod_seg else {
-            continue;
-        };
-        if seams.contains(mod_seg.as_str()) {
-            continue;
-        }
-        if is_explicit_private_name(&mod_seg)
-            || tree.has_non_seam_submodule(&f.package, &mod_seg, seams)
-        {
-            findings.push(make_leaky_barrel_finding(f, sym.line, &mod_seg, raw_target));
+        if let Some(bad_seg) = detect_leaky_target_segment(f, &mod_segs, tree, seams) {
+            findings.push(make_leaky_barrel_finding(f, line, &bad_seg, raw_target));
         }
     }
 }
 
-fn extract_leaky_wildcard_module(
+fn detect_leaky_target_segment(
+    f: &FileSemanticFacts,
+    mod_segs: &[String],
+    tree: &PackageModuleTree,
+    seams: &BTreeSet<&str>,
+) -> Option<String> {
+    if let Some(priv_seg) = mod_segs
+        .iter()
+        .find(|s| !seams.contains(s.as_str()) && is_explicit_private_name(s))
+    {
+        return Some(priv_seg.clone());
+    }
+    let first = mod_segs.first()?;
+    if seams.contains(first.as_str()) {
+        return None;
+    }
+    tree.has_non_seam_submodule(&f.package, first, seams)
+        .then(|| first.clone())
+}
+
+fn extract_leaky_wildcard_segments(
     f: &FileSemanticFacts,
     rel_segs: &[String],
     raw_target: &str,
-) -> Option<String> {
+) -> Option<Vec<String>> {
     let trimmed = raw_target.trim();
     let rel_dir = rel_segs[..rel_segs.len().saturating_sub(1)].join("/");
     match f.language.as_str() {
-        "rust" => extract_rust_wildcard_module(rel_segs, trimmed),
-        "typescript" | "tsx" | "javascript" => extract_ts_wildcard_module(&rel_dir, trimmed),
-        "python" => extract_py_wildcard_module(&f.package, &rel_dir, trimmed),
+        "rust" => extract_rust_wildcard_segments(rel_segs, trimmed),
+        "typescript" | "tsx" | "javascript" => extract_ts_wildcard_segments(&rel_dir, trimmed),
+        "python" => extract_py_wildcard_segments(&f.package, &rel_dir, trimmed),
         _ => None,
     }
 }
 
-fn extract_rust_wildcard_module(rel_segs: &[String], trimmed: &str) -> Option<String> {
+fn extract_rust_wildcard_segments(rel_segs: &[String], trimmed: &str) -> Option<Vec<String>> {
     let clean = trimmed.trim_end_matches("::*").trim();
     if let Some(after) = clean.strip_prefix("crate::") {
-        let first = after.split("::").next()?.trim();
+        let segs: Vec<String> = after
+            .split("::")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .collect();
+        let first = segs.first()?;
         return first
             .chars()
             .next()
-            .is_some_and(char::is_lowercase)
-            .then(|| first.to_string());
+            .is_some_and(|c| c.is_lowercase() || c == '_')
+            .then_some(segs);
     }
-    let mut parts: Vec<&str> = rel_segs[..rel_segs.len().saturating_sub(1)]
-        .iter()
-        .map(String::as_str)
-        .collect();
+    let mut parts: Vec<String> = rel_segs[..rel_segs.len().saturating_sub(1)].to_vec();
     if let Some(last) = rel_segs.last() {
         let stem = strip_code_ext(last);
         if !ROOT_BARREL_STEMS.contains(&stem) && stem != "main" {
-            parts.push(stem);
+            parts.push(stem.to_string());
         }
     }
     let mut cur = clean.strip_prefix("self::").unwrap_or(clean);
@@ -111,49 +127,76 @@ fn extract_rust_wildcard_module(rel_segs: &[String], trimmed: &str) -> Option<St
         parts.pop();
         cur = rest;
     }
-    parts.extend(cur.split("::").map(str::trim).filter(|s| !s.is_empty()));
-    let first = *parts.first()?;
+    parts.extend(
+        cur.split("::")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string),
+    );
+    let first = parts.first()?;
     first
         .chars()
         .next()
-        .is_some_and(char::is_lowercase)
-        .then(|| first.to_string())
+        .is_some_and(|c| c.is_lowercase() || c == '_')
+        .then_some(parts)
 }
 
-fn extract_ts_wildcard_module(rel_dir: &str, trimmed: &str) -> Option<String> {
+fn extract_ts_wildcard_segments(rel_dir: &str, trimmed: &str) -> Option<Vec<String>> {
     let clean = trimmed.strip_suffix("::*").unwrap_or(trimmed);
     if !clean.starts_with("./") && !clean.starts_with("../") {
         return None;
     }
     let joined = join_lexical(rel_dir, clean);
-    let first = strip_code_ext(joined.split('/').find(|s| !s.is_empty())?.trim());
-    (!first.is_empty()).then(|| first.to_string())
+    let segs: Vec<String> = joined
+        .split('/')
+        .map(|s| strip_code_ext(s.trim()).to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    (!segs.is_empty()).then_some(segs)
 }
 
-fn extract_py_wildcard_module(pkg: &str, rel_dir: &str, trimmed: &str) -> Option<String> {
+fn extract_py_wildcard_segments(pkg: &str, rel_dir: &str, trimmed: &str) -> Option<Vec<String>> {
     if trimmed.starts_with('.') {
-        let dots = trimmed.chars().take_while(|&c| c == '.').count();
-        let rem = &trimmed[dots..];
-        let mut parts: Vec<&str> = rel_dir.split('/').filter(|s| !s.is_empty()).collect();
+        let rem = trimmed.trim_start_matches('.');
+        let dots = trimmed.len().saturating_sub(rem.len());
+        let mut parts: Vec<String> = rel_dir
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .collect();
         for _ in 1..dots {
             parts.pop();
         }
-        parts.extend(rem.split('.').map(str::trim).filter(|s| !s.is_empty()));
-        let first = *parts.first()?;
+        parts.extend(
+            rem.split('.')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string),
+        );
+        let first = parts.first()?;
         return first
             .chars()
             .next()
-            .is_some_and(char::is_lowercase)
-            .then(|| first.to_string());
+            .is_some_and(|c| c.is_lowercase() || c == '_')
+            .then_some(parts);
     }
     let pkg_us = pkg.replace('-', "_");
     let without_pkg = trimmed
         .strip_prefix(&format!("{pkg_us}."))
         .or_else(|| trimmed.strip_prefix(&format!("{pkg}.")))
         .unwrap_or(trimmed);
-    let first = without_pkg.split('.').next()?.trim();
-    (!first.is_empty() && first.chars().next().is_some_and(char::is_lowercase))
-        .then(|| first.to_string())
+    let segs: Vec<String> = without_pkg
+        .split('.')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .collect();
+    let first = segs.first()?;
+    first
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_lowercase() || c == '_')
+        .then_some(segs)
 }
 
 fn extract_same_pkg_import_module(f: &FileSemanticFacts, line: u32) -> Option<String> {

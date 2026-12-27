@@ -6,34 +6,13 @@ use crate::ast_utils::is_non_comment_named;
 use crate::normalize::structural_subtree_blake3;
 
 const TEST_LOWER_SUFFIXES: &[&str] = &[
-    "_test.py",
-    "_test.go",
-    "_test.rs",
-    "_tests.rs",
-    ".test.ts",
-    ".spec.ts",
-    ".test.tsx",
-    ".spec.tsx",
-    ".test.js",
-    ".spec.js",
-    ".test.jsx",
-    ".spec.jsx",
-    ".test.mjs",
-    ".spec.mjs",
-    ".test.cjs",
-    ".spec.cjs",
-    ".test.mts",
-    ".spec.mts",
-    ".test.cts",
-    ".spec.cts",
+    "_test.py", "_test.go", "_test.rs", "_tests.rs", ".test.ts", ".spec.ts", ".test.tsx",
+    ".spec.tsx", ".test.js", ".spec.js", ".test.jsx", ".spec.jsx", ".test.mjs", ".spec.mjs",
+    ".test.cjs", ".spec.cjs", ".test.mts", ".spec.mts", ".test.cts", ".spec.cts",
 ];
 
 const TEST_JVM_EXACT_SUFFIXES: &[&str] = &[
-    "Test.java",
-    "Tests.java",
-    "IT.java",
-    "Test.kt",
-    "Tests.kt",
+    "Test.java", "Tests.java", "IT.java", "Test.kt", "Tests.kt",
 ];
 
 /// Returns `true` when `rel_path` belongs to test code rather than production code.
@@ -72,25 +51,87 @@ fn is_in_test_dir(lower: &str) -> bool {
         .any(|dir| lower.starts_with(dir) || lower.contains(&format!("/{dir}")))
 }
 
+const MAX_MACRO_REPARSE_DEPTH: u8 = 4;
+
 /// Counts effective (non-tautological) test assertion constructs inside a parsed test file,
 /// excluding assertions located inside disabled/skipped test subtrees.
 #[must_use]
 pub fn count_test_assertions(lang: BracesLang, root: &AstGrep<StrDoc<BracesLang>>) -> u32 {
     let mut count = 0u32;
-    walk_count_assertions(&root.root(), lang, &mut count);
+    walk_count_assertions(&root.root(), lang, 0, &mut count);
     count
 }
 
-fn walk_count_assertions(node: &Node<'_, StrDoc<BracesLang>>, lang: BracesLang, count: &mut u32) {
+fn walk_count_assertions(
+    node: &Node<'_, StrDoc<BracesLang>>,
+    lang: BracesLang,
+    macro_depth: u8,
+    count: &mut u32,
+) {
     if super::test_escapes::is_disabled_test_subtree(node, lang) {
         return;
     }
-    if is_assertion_node(node, lang) && !is_tautological_assertion(node, lang) {
-        *count = count.saturating_add(1);
+    if is_assertion_node(node, lang) {
+        if !is_tautological_assertion(node, lang) {
+            *count = count.saturating_add(1);
+        }
+        if lang == BracesLang::Rust {
+            return;
+        }
+    } else if lang == BracesLang::Rust
+        && macro_depth < MAX_MACRO_REPARSE_DEPTH
+        && node.kind() == "macro_invocation"
+        && reparse_rust_macro_assertions(node, macro_depth, count)
+    {
+        return;
     }
     for child in node.children() {
-        walk_count_assertions(&child, lang, count);
+        walk_count_assertions(&child, lang, macro_depth, count);
     }
+}
+
+fn reparse_rust_macro_assertions(
+    node: &Node<'_, StrDoc<BracesLang>>,
+    macro_depth: u8,
+    count: &mut u32,
+) -> bool {
+    const ALLOWED_TEST_MACROS: &[&str] = &[
+        "proptest",
+        "quickcheck",
+        "rstest",
+        "tokio::test",
+        "async_std::test",
+        "test_case",
+        "cfg_if",
+    ];
+    let Some(mac_name) = node.field("macro").map(|m| m.text().trim().to_string()) else {
+        return false;
+    };
+    let leaf = mac_name.rsplit("::").next().unwrap_or(&mac_name);
+    if !ALLOWED_TEST_MACROS.contains(&mac_name.as_str())
+        && !ALLOWED_TEST_MACROS.contains(&leaf)
+    {
+        return false;
+    }
+    let Some(tree) = node.children().find(|c| c.kind() == "token_tree") else {
+        return false;
+    };
+    let raw = tree.text();
+    let trimmed = raw.trim();
+    let Some(inner) = trimmed
+        .strip_prefix('{')
+        .and_then(|s| s.strip_suffix('}'))
+        .or_else(|| trimmed.strip_prefix('(').and_then(|s| s.strip_suffix(')')))
+        .or_else(|| trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')))
+    else {
+        return false;
+    };
+    if !inner.contains("assert") && !inner.contains('!') {
+        return false;
+    }
+    let parsed = AstGrep::new(inner, BracesLang::Rust);
+    walk_count_assertions(&parsed.root(), BracesLang::Rust, macro_depth + 1, count);
+    true
 }
 
 fn is_tautological_assertion(node: &Node<'_, StrDoc<BracesLang>>, lang: BracesLang) -> bool {
@@ -158,7 +199,8 @@ fn is_rust_eq_tautology(node: &Node<'_, StrDoc<BracesLang>>) -> bool {
     let Some(macro_name) = node.field("macro").map(|m| m.text().trim().to_string()) else {
         return false;
     };
-    if !matches!(macro_name.as_str(), "assert_eq" | "debug_assert_eq") {
+    let leaf = macro_name.rsplit("::").next().unwrap_or(&macro_name);
+    if !matches!(leaf, "assert_eq" | "debug_assert_eq" | "prop_assert_eq") {
         return false;
     }
     let Some(tree) = node.children().find(|c| c.kind() == "token_tree") else {
@@ -282,40 +324,45 @@ fn parsed_exprs_structurally_equal(lang: BracesLang, lhs: &str, rhs: &str) -> bo
 fn split_top_level_args(raw: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut depth = 0usize;
-    let mut in_str = false;
+    let mut in_quote: Option<char> = None;
     let mut escape = false;
     let mut start = 0usize;
     for (idx, ch) in raw.char_indices() {
-        if in_str {
-            advance_quoted_char(ch, &mut in_str, &mut escape);
+        if advance_delimited_char(ch, &mut in_quote, &mut escape) {
             continue;
         }
         match ch {
-            '"' => in_str = true,
+            '"' | '\'' => in_quote = Some(ch),
             '(' | '[' | '{' => depth += 1,
             ')' | ']' | '}' => depth = depth.saturating_sub(1),
             ',' if depth == 0 => {
-                out.push(raw[start..idx].trim());
+                if let Some(seg) = raw.get(start..idx) {
+                    out.push(seg.trim());
+                }
                 start = idx + 1;
             }
             _ => {}
         }
     }
-    let tail = raw[start..].trim();
+    let tail = raw.get(start..).map_or("", str::trim);
     if !tail.is_empty() {
         out.push(tail);
     }
     out
 }
 
-fn advance_quoted_char(ch: char, in_str: &mut bool, escape: &mut bool) {
+fn advance_delimited_char(ch: char, in_quote: &mut Option<char>, escape: &mut bool) -> bool {
+    let Some(q) = *in_quote else {
+        return false;
+    };
     if *escape {
         *escape = false;
     } else if ch == '\\' {
         *escape = true;
-    } else if ch == '"' {
-        *in_str = false;
+    } else if ch == q {
+        *in_quote = None;
     }
+    true
 }
 
 fn is_assertion_node(node: &Node<'_, StrDoc<BracesLang>>, lang: BracesLang) -> bool {

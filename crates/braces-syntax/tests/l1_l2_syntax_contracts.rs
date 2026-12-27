@@ -7,7 +7,7 @@ use braces_ir::{
 };
 use braces_syntax::escape_hatches::{count_test_assertions, scan_escape_hatches};
 use braces_syntax::{
-    BracesLang, ParsedSourceUnit, ScopedTypeEnv, WorkspaceTypeIndex,
+    BracesLang, ParsedSourceUnit, ScopedTypeEnv,
     alpha_normalized_subtree_blake3, load_rule_suite, normalized_subtree_blake3,
     scan_codebase_shape_with_env, scan_parsed_unit,
 };
@@ -40,22 +40,6 @@ impl Drop for TempDir {
     }
 }
 
-fn find_last_expr_types(
-    lang: BracesLang,
-    src: &str,
-    needle: &str,
-    index: Option<&WorkspaceTypeIndex>,
-) -> Result<Vec<String>, Box<dyn std::error::Error>> {
-    let root = AstGrep::new(src, lang);
-    let env = ScopedTypeEnv::build_with_index(lang, &root, index);
-    let node = root
-        .root()
-        .dfs()
-        .filter(|n| n.text() == needle)
-        .last()
-        .ok_or_else(|| format!("expression `{needle}` not found in test fixture"))?;
-    Ok(env.resolve_expr_types(&node, lang))
-}
 
 #[test]
 fn alpha_normalized_blake3_is_invariant_to_local_renames_and_sensitive_to_semantics() -> TestResult {
@@ -122,97 +106,6 @@ fn alpha_normalized_blake3_is_invariant_to_local_renames_and_sensitive_to_semant
     Ok(())
 }
 
-#[test]
-fn workspace_type_index_infers_cross_file_returns_chains_aliases_loops_and_if_let() -> TestResult {
-    let file_models = r"pub type Price = f64;
-
-pub struct Customer {
-    pub email: String,
-}
-
-impl Customer {
-    pub fn email(&self) -> String {
-        self.email.clone()
-    }
-}
-
-pub struct Order {
-    pub customer: Customer,
-}
-
-impl Order {
-    pub fn customer(&self) -> Customer {
-        self.customer
-    }
-}
-
-pub fn fetch_price() -> Price {
-    1.25
-}
-";
-    let file_consumer = r"pub fn inspect(order: Order, items: Vec<Price>, maybe_px: Option<Price>) {
-    let px = fetch_price();
-    let addr = order.customer().email();
-    for item in items {
-        let _cur = item;
-    }
-    if let Some(unwrapped) = maybe_px {
-        let _u = unwrapped;
-    }
-    let _ = (px, addr);
-}
-";
-
-    let root_models = AstGrep::new(file_models, BracesLang::Rust);
-    let mut index = WorkspaceTypeIndex::default();
-    index.extend_from_ast_with_module(Some("models"), BracesLang::Rust, &root_models);
-    assert_eq!(
-        index.type_aliases.get("Price").map(String::as_str),
-        Some("f64")
-    );
-
-    // Cross-file function return + type alias expansion (`Price` -> `f64`).
-    let px_types = find_last_expr_types(BracesLang::Rust, file_consumer, "px", Some(&index))?;
-    assert!(
-        px_types.iter().any(|t| t == "f64" || t == "Price"),
-        "expected cross-file `px` to infer `f64` (via Price alias), got: {px_types:?}"
-    );
-    assert!(
-        px_types.iter().any(|t| t == "f64"),
-        "expected type alias `Price` to expand to `f64`, got: {px_types:?}"
-    );
-
-    // Chained cross-file method call: `order.customer().email()` -> `String`.
-    let addr_types = find_last_expr_types(BracesLang::Rust, file_consumer, "addr", Some(&index))?;
-    assert!(
-        addr_types.iter().any(|t| t == "String"),
-        "expected chained call `order.customer().email()` -> `String`, got: {addr_types:?}"
-    );
-
-    // Container element unwrapping (`for item in items`).
-    let item_types = find_last_expr_types(BracesLang::Rust, file_consumer, "item", Some(&index))?;
-    assert!(
-        item_types.iter().any(|t| t == "f64" || t == "Price"),
-        "expected `for item in items` element type, got: {item_types:?}"
-    );
-
-    // Rust `if let Some(unwrapped) = maybe_px` unwrapping.
-    let unwrapped_types =
-        find_last_expr_types(BracesLang::Rust, file_consumer, "unwrapped", Some(&index))?;
-    assert!(
-        unwrapped_types.iter().any(|t| t == "f64" || t == "Price"),
-        "expected `if let Some(unwrapped)` to unwrap Option<Price>, got: {unwrapped_types:?}"
-    );
-
-    // Index sensitivity: changing exported type alias updates index state.
-    let changed_models = file_models.replace("pub type Price = f64;", "pub type Price = i64;");
-    let root_changed = AstGrep::new(&changed_models, BracesLang::Rust);
-    let mut index_changed = WorkspaceTypeIndex::default();
-    index_changed.extend_from_ast_with_module(Some("models"), BracesLang::Rust, &root_changed);
-    assert_ne!(index.type_aliases, index_changed.type_aliases);
-
-    Ok(())
-}
 
 #[test]
 fn shape_policy_enforces_sparse_tag_discriminant_monetary_seam_and_positional_clump() {

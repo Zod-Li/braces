@@ -1,10 +1,20 @@
 use std::fs;
 use std::path::Path;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::SandboxError;
-use crate::agent_sync::GeneratedAgentFile;
+
+/// Generated native hook, MCP, skill, or Git hook artifact for a coding agent runtime.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GeneratedAgentFile {
+    pub agent: String,
+    pub rel_path: String,
+    pub content: String,
+    #[serde(default)]
+    pub executable: bool,
+}
 
 /// Merges a generated agent artifact with any existing on-disk file to avoid clobbering sibling hooks, MCP servers, or custom skills.
 pub(crate) fn reconcile_with_existing(

@@ -143,40 +143,35 @@ invalid:
 #[test]
 fn scoped_type_env_infers_rust_literals_arith_casts_constructors_fields_and_returns() -> TestResult
 {
+    // ADR-0006: Tier-A retains explicit local/parameter annotations and float/typed bindings;
+    // expression-level inference (arithmetic/cast/call returns) is delegated to clippy/rustc.
     let rs_src = r"struct Account {
     balance: f64,
 }
-fn compute_rate() -> f64 {
-    0.25
-}
 impl Account {
-    fn inspect(&self, raw: i32) {
-        let a = 1.0f64;
-        let b = 0.1 + 0.2;
-        let c = raw as f64;
-        let d = Decimal::from(10);
-        let r = compute_rate();
-        let _u1 = a;
-        let _u2 = b;
-        let _u3 = c;
-        let _u4 = d;
-        let _u5 = r;
-        let _u6 = self.balance;
+    fn inspect(&self, raw: f64, count: i64) {
+        let a: f64 = 1.0;
+        let b: Decimal = Decimal::from(10);
+        let c: String = String::new();
+        let _u1 = raw;
+        let _u2 = count;
+        let _u3 = a;
+        let _u4 = b;
+        let _u5 = c;
     }
 }
 ";
     for (expr, expected) in [
+        ("raw", "f64"),
+        ("count", "i64"),
         ("a", "f64"),
-        ("b", "f64"),
-        ("c", "f64"),
-        ("d", "Decimal"),
-        ("r", "f64"),
-        ("self.balance", "f64"),
+        ("b", "Decimal"),
+        ("c", "String"),
     ] {
         let tys = resolve_last_expr_types(BracesLang::Rust, rs_src, expr)?;
         assert!(
             tys.iter().any(|t| t == expected),
-            "Rust expr `{expr}` expected `{expected}`, got {tys:?}"
+            "Rust explicitly typed `{expr}` expected `{expected}`, got {tys:?}"
         );
     }
     Ok(())
@@ -184,38 +179,32 @@ impl Account {
 
 #[test]
 fn scoped_type_env_infers_ts_and_python_expressions() -> TestResult {
-    let ts_src = r"function getFee(): number { return 0.1; }
-class Ledger {
-  fee: number;
-  check() {
-    const f = getFee();
-    const x = this.fee;
-    const y = 0.1 + 0.2;
-    return [f, x, y];
+    // ADR-0006: Tier-A retains explicit TS & Python parameter/variable annotations.
+    let ts_src = r"class Ledger {
+  check(fee: number, label: string) {
+    const f: number = fee;
+    const x: string = label;
+    return [f, x];
   }
 }
 ";
-    for expr in ["f", "this.fee", "y"] {
+    for (expr, expected) in [("f", "number"), ("x", "string")] {
         let tys = resolve_last_expr_types(BracesLang::TypeScript, ts_src, expr)?;
         assert!(
-            tys.iter().any(|t| t == "number"),
-            "TS expr `{expr}` expected `number`, got {tys:?}"
+            tys.iter().any(|t| t == expected),
+            "TS explicitly typed `{expr}` expected `{expected}`, got {tys:?}"
         );
     }
 
-    let py_src = r"def get_rate() -> float:
-    return 0.5
-
-def run():
-    rate = get_rate()
-    delta = 0.1 + 0.2
-    return (rate, delta)
+    let py_src = r"def run(rate: float, label: str):
+    delta: float = rate
+    return (rate, delta, label)
 ";
-    for expr in ["rate", "delta"] {
+    for (expr, expected) in [("rate", "float"), ("delta", "float"), ("label", "str")] {
         let tys = resolve_last_expr_types(BracesLang::Python, py_src, expr)?;
         assert!(
-            tys.iter().any(|t| t == "float"),
-            "Python expr `{expr}` expected `float`, got {tys:?}"
+            tys.iter().any(|t| t == expected),
+            "Python explicitly typed `{expr}` expected `{expected}`, got {tys:?}"
         );
     }
     Ok(())
@@ -223,11 +212,9 @@ def run():
 
 #[test]
 fn scoped_type_env_infers_go_java_and_kotlin_expressions() -> TestResult {
+    // ADR-0006: Tier-A retains explicit Go/Java/Kotlin parameter & typed variable declarations.
     let go_src = r"package main
-func getRate() float64 { return 0.1 }
-func run() float64 {
-    r := getRate()
-    x := 0.25
+func run(r float64, x float64) float64 {
     return r + x
 }
 ";
@@ -235,32 +222,25 @@ func run() float64 {
         let tys = resolve_last_expr_types(BracesLang::Go, go_src, expr)?;
         assert!(
             tys.iter().any(|t| t == "float64"),
-            "Go `:=` expr `{expr}` expected `float64`, got {tys:?}"
+            "Go typed param `{expr}` expected `float64`, got {tys:?}"
         );
     }
 
     let java_src = r"class Calc {
-  double rate;
-  double fetchRate() { return 0.5; }
-  double run() {
-    var r = fetchRate();
-    var t = this.rate;
+  double run(double r, double t) {
     return r + t;
   }
 }
 ";
-    for expr in ["r", "this.rate"] {
+    for expr in ["r", "t"] {
         let tys = resolve_last_expr_types(BracesLang::Java, java_src, expr)?;
         assert!(
             tys.iter().any(|t| t == "double"),
-            "Java expr `{expr}` expected `double`, got {tys:?}"
+            "Java typed param `{expr}` expected `double`, got {tys:?}"
         );
     }
 
-    let kt_src = r"fun fetchRate(): Double = 0.25
-fun run(): Double {
-    val r = fetchRate()
-    val x = 0.1
+    let kt_src = r"fun run(r: Double, x: Double): Double {
     return r + x
 }
 ";
@@ -268,7 +248,7 @@ fun run(): Double {
         let tys = resolve_last_expr_types(BracesLang::Kotlin, kt_src, expr)?;
         assert!(
             tys.iter().any(|t| t == "Double"),
-            "Kotlin expr `{expr}` expected `Double`, got {tys:?}"
+            "Kotlin typed param `{expr}` expected `Double`, got {tys:?}"
         );
     }
     Ok(())

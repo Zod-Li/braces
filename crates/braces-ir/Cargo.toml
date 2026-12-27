@@ -1,4 +1,5 @@
 [package]
+autotests = false
 name = "braces-ir"
 version.workspace = true
 edition.workspace = true
@@ -6,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Core contracts, manifest schema, BLAKE3 semantic fingerprints, and SARIF 2.1.0 IR for braces."
+
+[[test]]
+name = "integration"
+path = "tests/integration_suite.rs"
 
 [lints]
 workspace = true
@@ -21,3 +26,4 @@ toml.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+tempfile.workspace = true

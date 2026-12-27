@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags:
+      - "v*"
+  pull_request:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    name: Clippy, Tests & Self-Gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run workspace tests
+        run: cargo test --workspace --no-fail-fast
+
+      - name: Run fuzz harness clippy and tests
+        run: |
+          cargo clippy --manifest-path fuzz/Cargo.toml --all-targets -- -D warnings \
+            && cargo test --manifest-path fuzz/Cargo.toml --no-fail-fast
+
+      - name: Build release binary
+        run: cargo build --release --locked --package braces-cli
+
+      - name: Run braces self-governance gates
+        run: |
+          ./target/release/braces test-rules \
+            && ./target/release/braces check \
+            && ./target/release/braces dag \
+            && ./target/release/braces gate --ci
+
+      - name: Upload release binary for provenance attestation
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'release'
+        uses: actions/upload-artifact@v4
+        with:
+          name: braces-release-bin
+          path: target/release/braces
+          if-no-files-found: error
+
+  attest-provenance:
+    name: Attest Build Provenance
+    needs: ci
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download release binary
+        uses: actions/download-artifact@v4
+        with:
+          name: braces-release-bin
+          path: target/release
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: target/release/braces

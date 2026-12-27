@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
+use std::fs::{self, File};
+use std::io::{self, Read};
 use std::path::Path;
 
 use braces_ir::IgnoreMatcher;
@@ -26,13 +27,14 @@ impl MerkleWitness {
         let mut walker = WalkBuilder::new(repo_root);
         walker
             .hidden(false)
+            .follow_links(false)
             .git_ignore(true)
             .git_exclude(true)
             .filter_entry(move |entry| {
                 if entry.depth() == 0 {
                     return true;
                 }
-                if entry.file_name() == ".git" {
+                if is_skipped_walk_dir(entry.file_name()) {
                     return false;
                 }
                 if entry.file_type().is_some_and(|ft| ft.is_dir()) {
@@ -44,15 +46,17 @@ impl MerkleWitness {
 
         for entry_res in walker.build() {
             let entry = entry_res?;
-            if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+            if !entry
+                .file_type()
+                .is_some_and(|ft| ft.is_file() && !ft.is_symlink())
+            {
                 continue;
             }
             let rel = normalize_rel(repo_root, entry.path());
             if matcher.is_ignored(&rel) {
                 continue;
             }
-            let bytes = fs::read(entry.path())?;
-            let digest = blake3::hash(&bytes).to_hex().to_string();
+            let digest = hash_file_streaming(entry.path())?;
             files.insert(rel, digest);
         }
 
@@ -75,24 +79,7 @@ impl MerkleWitness {
         let mut files = BTreeMap::new();
         let mut wildcard_pats = Vec::new();
         for pat in protected_patterns {
-            let clean = pat.trim().replace('\\', "/").trim_start_matches('/').to_string();
-            if clean.is_empty() {
-                continue;
-            }
-            if !clean.contains(['*', '?', '[', '{']) {
-                let full = repo_root.join(&clean);
-                if full.is_file()
-                    && let Ok(bytes) = fs::read(&full)
-                {
-                    files.insert(clean, blake3::hash(&bytes).to_hex().to_string());
-                }
-            } else if let Some(dir_prefix) = clean.strip_suffix("/**")
-                && !dir_prefix.contains(['*', '?', '[', '{'])
-            {
-                hash_protected_subtree(repo_root, &repo_root.join(dir_prefix), &mut files);
-            } else {
-                wildcard_pats.push(clean);
-            }
+            collect_protected_pattern(repo_root, pat, &mut files, &mut wildcard_pats);
         }
         if !wildcard_pats.is_empty() {
             let set = build_glob_set(&wildcard_pats)?;
@@ -122,25 +109,105 @@ impl MerkleWitness {
     }
 }
 
-fn hash_protected_subtree(repo_root: &Path, dir: &Path, files: &mut BTreeMap<String, String>) {
-    if !dir.is_dir() {
+fn collect_protected_pattern(
+    repo_root: &Path,
+    pat: &str,
+    files: &mut BTreeMap<String, String>,
+    wildcard_pats: &mut Vec<String>,
+) {
+    let clean = pat.trim().replace('\\', "/").trim_start_matches('/').to_string();
+    if clean.is_empty() {
         return;
     }
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            hash_protected_subtree(repo_root, &path, files);
-        } else if path.is_file()
-            && !is_disposable_cache_artifact(&path)
-            && let Ok(bytes) = fs::read(&path)
-        {
-            let rel = normalize_rel(repo_root, &path);
-            files.insert(rel, blake3::hash(&bytes).to_hex().to_string());
+    if !clean.contains(['*', '?', '[', '{']) {
+        if !has_symlink_component(repo_root, &clean) {
+            let full = repo_root.join(&clean);
+            if fs::symlink_metadata(&full).is_ok_and(|m| m.is_file())
+                && let Ok(digest) = hash_file_streaming(&full)
+            {
+                files.insert(clean, digest);
+            }
+        }
+    } else if let Some(dir_prefix) = clean.strip_suffix("/**")
+        && !dir_prefix.contains(['*', '?', '[', '{'])
+    {
+        if !has_symlink_component(repo_root, dir_prefix) {
+            hash_protected_subtree(repo_root, &repo_root.join(dir_prefix), files);
+        }
+    } else {
+        wildcard_pats.push(clean);
+    }
+}
+
+fn has_symlink_component(repo_root: &Path, rel: &str) -> bool {
+    let mut cur = repo_root.to_path_buf();
+    for seg in rel.split('/').filter(|s| !s.is_empty()) {
+        cur.push(seg);
+        if fs::symlink_metadata(&cur).is_ok_and(|m| m.file_type().is_symlink()) {
+            return true;
         }
     }
+    false
+}
+
+fn hash_protected_subtree(repo_root: &Path, dir: &Path, files: &mut BTreeMap<String, String>) {
+    if !fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+        return;
+    }
+    let mut walker = WalkBuilder::new(dir);
+    walker
+        .hidden(false)
+        .follow_links(false)
+        .git_ignore(false)
+        .git_exclude(false)
+        .filter_entry(|entry| entry.depth() == 0 || !is_skipped_walk_dir(entry.file_name()));
+    for entry in walker.build().flatten() {
+        if !entry
+            .file_type()
+            .is_some_and(|ft| ft.is_file() && !ft.is_symlink())
+        {
+            continue;
+        }
+        let path = entry.path();
+        if !is_disposable_cache_artifact(path)
+            && let Ok(digest) = hash_file_streaming(path)
+        {
+            let rel = normalize_rel(repo_root, path);
+            files.insert(rel, digest);
+        }
+    }
+}
+
+fn hash_file_streaming(path: &Path) -> io::Result<String> {
+    let mut file = File::open(path)?;
+    let mut hasher = blake3::Hasher::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher.finalize().to_hex().to_string())
+}
+
+fn is_skipped_walk_dir(name: &std::ffi::OsStr) -> bool {
+    matches!(
+        name.to_str(),
+        Some(
+            ".git"
+                | "target"
+                | "node_modules"
+                | ".venv"
+                | "__pycache__"
+                | ".mypy_cache"
+                | ".ruff_cache"
+                | ".scratch"
+                | "dist"
+                | "build"
+        )
+    )
 }
 
 fn is_disposable_cache_artifact(path: &Path) -> bool {
@@ -160,25 +227,13 @@ fn hash_matching_wildcards(
     let mut walker = WalkBuilder::new(repo_root);
     walker
         .hidden(false)
+        .follow_links(false)
         .git_ignore(true)
         .filter_entry(move |e| {
             if e.depth() == 0 {
                 return true;
             }
-            if matches!(
-                e.file_name().to_str(),
-                Some(
-                    ".git"
-                        | "target"
-                        | "node_modules"
-                        | ".venv"
-                        | "__pycache__"
-                        | ".mypy_cache"
-                        | ".ruff_cache"
-                        | ".scratch"
-                        | "dist"
-                )
-            ) {
+            if is_skipped_walk_dir(e.file_name()) {
                 return false;
             }
             if e.file_type().is_some_and(|ft| ft.is_dir()) {
@@ -188,16 +243,19 @@ fn hash_matching_wildcards(
             true
         });
     for entry in walker.build().flatten() {
-        if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+        if !entry
+            .file_type()
+            .is_some_and(|ft| ft.is_file() && !ft.is_symlink())
+        {
             continue;
         }
         let rel = normalize_rel(repo_root, entry.path());
         if !ignore_matcher.is_ignored(&rel)
             && glob_set.is_match(&rel)
             && !files.contains_key(&rel)
-            && let Ok(bytes) = fs::read(entry.path())
+            && let Ok(digest) = hash_file_streaming(entry.path())
         {
-            files.insert(rel, blake3::hash(&bytes).to_hex().to_string());
+            files.insert(rel, digest);
         }
     }
 }

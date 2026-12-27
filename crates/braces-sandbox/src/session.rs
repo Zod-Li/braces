@@ -3,7 +3,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use braces_ir::SandboxRole;
+use braces_ir::Principal;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -17,12 +17,132 @@ const SESSION_ID_KEYS: &[&str] = &[
     "trajectory_id",
 ];
 
+/// Resolved absolute Git metadata directories for both normal repositories and linked worktrees.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitDirs {
+    pub git_dir: PathBuf,
+    pub common_dir: PathBuf,
+}
+
+/// Resolves the Git directory and common directory for `repo_root` (normal repo or linked worktree).
+///
+/// Uses `git -C <repo> rev-parse --path-format=absolute --git-dir --git-common-dir` first,
+/// falling back to safe `.git` directory / `gitdir:` file parsing when `git` is unavailable
+/// or the directory contains a minimal `.git` marker.
+#[must_use]
+pub fn resolve_git_dirs(repo_root: &Path) -> Option<GitDirs> {
+    let has_local_dot_git = repo_root.join(".git").exists();
+    if let Some(dirs) = resolve_git_dirs_via_cli(repo_root, has_local_dot_git) {
+        return Some(dirs);
+    }
+    resolve_git_dirs_fallback(repo_root)
+}
+
+/// Resolves `contracts.lock.json` in `<git_dir>/braces/` or `<common_dir>/braces/` (for worktrees).
+#[must_use]
+pub fn resolve_contracts_lock_path(repo_root: &Path) -> Option<PathBuf> {
+    let dirs = resolve_git_dirs(repo_root)?;
+    let local = dirs.git_dir.join("braces").join("contracts.lock.json");
+    if local.is_file() {
+        return Some(local);
+    }
+    if dirs.common_dir != dirs.git_dir {
+        let shared = dirs.common_dir.join("braces").join("contracts.lock.json");
+        if shared.is_file() {
+            return Some(shared);
+        }
+    }
+    None
+}
+
+fn resolve_git_dirs_via_cli(repo_root: &Path, require_local_root: bool) -> Option<GitDirs> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(repo_root)
+        .args([
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-dir",
+            "--git-common-dir",
+            "--show-toplevel",
+        ])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let mut lines = stdout.lines().map(str::trim).filter(|l| !l.is_empty());
+    let git_dir = resolve_abs_git_path(repo_root, lines.next()?);
+    let common_dir = resolve_abs_git_path(repo_root, lines.next()?);
+    let toplevel = resolve_abs_git_path(repo_root, lines.next()?);
+    if require_local_root && canonical_or_self(&toplevel) != canonical_or_self(repo_root) {
+        return None;
+    }
+    Some(GitDirs {
+        git_dir: canonical_or_self(&git_dir),
+        common_dir: canonical_or_self(&common_dir),
+    })
+}
+
+fn resolve_git_dirs_fallback(repo_root: &Path) -> Option<GitDirs> {
+    let dot_git = repo_root.join(".git");
+    if dot_git.is_dir() {
+        let canon = canonical_or_self(&dot_git);
+        return Some(GitDirs {
+            git_dir: canon.clone(),
+            common_dir: canon,
+        });
+    }
+    if dot_git.is_file()
+        && let Ok(raw) = fs::read_to_string(&dot_git)
+        && let Some(rest) = raw.trim().strip_prefix("gitdir:")
+    {
+        let raw_dir = PathBuf::from(rest.trim());
+        let git_dir = canonical_or_self(&if raw_dir.is_absolute() {
+            raw_dir
+        } else {
+            repo_root.join(raw_dir)
+        });
+        let common_dir = read_commondir_fallback(&git_dir).unwrap_or_else(|| git_dir.clone());
+        return Some(GitDirs {
+            git_dir,
+            common_dir,
+        });
+    }
+    None
+}
+
+fn read_commondir_fallback(git_dir: &Path) -> Option<PathBuf> {
+    let raw = fs::read_to_string(git_dir.join("commondir")).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let cp = PathBuf::from(trimmed);
+    let resolved = if cp.is_absolute() {
+        cp
+    } else {
+        git_dir.join(cp)
+    };
+    Some(canonical_or_self(&resolved))
+}
+
+fn resolve_abs_git_path(base: &Path, raw: &str) -> PathBuf {
+    let p = PathBuf::from(raw);
+    if p.is_absolute() { p } else { base.join(p) }
+}
+
+fn canonical_or_self(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
 /// Write-once session anchor and epistemic write-exclusion latch stored under `.git/braces/sessions/`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionSeal {
     pub session_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub role: Option<SandboxRole>,
+    pub role: Option<Principal>,
     pub base_tree_oid: String,
     #[serde(default)]
     pub read_tests: bool,
@@ -55,7 +175,7 @@ pub fn extract_session_id(payload_json: &str) -> String {
 pub fn load_or_init_session_seal(
     repo_root: &Path,
     session_id: &str,
-    role: Option<SandboxRole>,
+    role: Option<Principal>,
 ) -> SessionSeal {
     let seal_path = resolve_session_seal_path(repo_root, session_id);
     if let Ok(raw) = fs::read_to_string(&seal_path)
@@ -121,7 +241,7 @@ pub fn update_session_latch(repo_root: &Path, session_id: &str, delta: LatchDelt
 /// Creates a dedicated git worktree with a write-once `<gitdir>/braces_session.seal` binding `role`.
 pub fn create_sealed_worktree(
     repo_root: &Path,
-    role: SandboxRole,
+    role: Principal,
     dest_path: &Path,
     branch: Option<&str>,
 ) -> Result<SessionSeal, String> {
@@ -150,9 +270,7 @@ pub fn create_sealed_worktree(
 /// using a throwaway `GIT_INDEX_FILE` (`< 15ms`, zero mutation to `.git/index`).
 #[must_use]
 pub fn capture_worktree_oid(repo_root: &Path) -> Option<String> {
-    if !repo_root.join(".git").exists() {
-        return None;
-    }
+    resolve_git_dirs(repo_root)?;
     let tmp = tempfile::Builder::new()
         .prefix("braces-idx-")
         .tempfile()
@@ -218,29 +336,24 @@ pub fn diff_worktree_files(repo_root: &Path, base_oid: &str, curr_oid: &str) -> 
         .collect()
 }
 
-/// Resolves the seal file path: worktrees pin `<gitdir>/braces_session.seal`, normal repos use `.git/braces/sessions/<id>.seal`.
+/// Resolves the seal file path: worktrees pin `<gitdir>/braces_session.seal`, normal repos use `<gitdir>/braces/sessions/<id>.seal`.
 #[must_use]
 pub fn resolve_session_seal_path(repo_root: &Path, session_id: &str) -> PathBuf {
-    let dot_git = repo_root.join(".git");
-    if dot_git.is_file()
-        && let Ok(raw) = fs::read_to_string(&dot_git)
-        && let Some(rest) = raw.trim().strip_prefix("gitdir:")
-    {
-        let p = PathBuf::from(rest.trim());
-        let gdir = if p.is_absolute() { p } else { repo_root.join(p) };
-        return gdir.join("braces_session.seal");
+    if let Some(dirs) = resolve_git_dirs(repo_root) {
+        if dirs.git_dir != dirs.common_dir || repo_root.join(".git").is_file() {
+            return dirs.git_dir.join("braces_session.seal");
+        }
+        return dirs
+            .git_dir
+            .join("braces")
+            .join("sessions")
+            .join(format!("{}.seal", sanitize_session_id(session_id)));
     }
-    dot_git
+    repo_root
+        .join(".git")
         .join("braces")
         .join("sessions")
         .join(format!("{}.seal", sanitize_session_id(session_id)))
-}
-
-/// Shell-quotes `raw` using POSIX single quotes so `PreToolUse` overwrite wrapping cannot break tokenization.
-#[must_use]
-pub fn shell_single_quote(raw: &str) -> String {
-    let escaped = raw.replace('\'', "'\"'\"'");
-    format!("'{escaped}'")
 }
 
 fn sanitize_session_id(raw: &str) -> String {

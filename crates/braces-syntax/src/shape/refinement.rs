@@ -5,7 +5,7 @@ use braces_ir::{DiagnosticFinding, RefinementDomainKind, Severity, to_canonical_
 use crate::BracesLang;
 
 use super::ShapeCtx;
-use super::extract::TypeFieldMeta;
+use super::ts_fields::TypeFieldMeta;
 use super::helpers::{
     ShapeRuleMeta, is_raw_string_type, make_shape_finding, matches_configured_field,
 };
@@ -16,10 +16,9 @@ const NON_NEGATIVE_MONETARY_STEMS: &[&str] =
 const SIGNED_MONETARY_STEMS: &[&str] = &["amount", "balance", "pnl"];
 const MONETARY_VALUE_TAILS: &[&str] = &[
     "cents", "micros", "millis", "nanos", "bps", "ticks", "pips", "sats", "wei", "gwei",
-    "lamports", "usd", "eur", "gbp", "jpy", "cny", "cad", "aud", "chf", "hkd", "sgd",
-    "btc", "eth", "usdt", "usdc", "min", "max", "cap", "floor", "ceiling", "limit",
-    "delta", "diff", "total", "sum", "net", "gross", "val", "value", "in_cents", "in_usd",
-    "per_unit", "per_share",
+    "lamports", "usd", "eur", "gbp", "jpy", "cny", "cad", "aud", "chf", "hkd", "sgd", "btc",
+    "eth", "usdt", "usdc", "min", "max", "cap", "floor", "ceiling", "limit", "delta", "diff",
+    "total", "sum", "net", "gross", "val", "value", "in_cents", "in_usd", "per_unit", "per_share",
 ];
 
 pub(super) fn check_stringly_typed_discriminants(

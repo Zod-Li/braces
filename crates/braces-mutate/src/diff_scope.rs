@@ -6,7 +6,7 @@ use std::process::Command;
 
 use ast_grep_core::tree_sitter::StrDoc;
 use ast_grep_core::{AstGrep, Node};
-use braces_ir::IgnoreMatcher;
+use braces_ir::{IgnoreMatcher, read_bounded_regular_file};
 use braces_syntax::{BracesLang, is_non_comment_named, is_test_path};
 use serde::{Deserialize, Serialize};
 
@@ -14,9 +14,9 @@ use crate::MutateError;
 
 const GIT_EMPTY_TREE_OID: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const MAX_UNTRACKED_FILE_BYTES: u64 = 2 * 1024 * 1024;
-const MAX_ENVELOPE_SPAN_LINES: u32 = 5;
+const MAX_EXPLICIT_DIFF_BYTES: u64 = 16 * 1024 * 1024;
 
-/// Inclusive 1-based line interval covering an enclosing AST statement or expression.
+/// Inclusive 1-based line interval covering an enclosing AST statement, guard, or expression.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct LineRange {
     pub start: u32,
@@ -31,7 +31,7 @@ impl LineRange {
     }
 }
 
-/// Production diff hunk with enclosing statement spans and mutable-AST classification.
+/// Production diff hunk with complete enclosing AST spans and mutable-AST classification.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct DiffFileHunk {
     pub file_path: String,
@@ -77,9 +77,9 @@ pub fn parse_unified_diff(diff_text: &str) -> Vec<DiffFileHunk> {
     for line in diff_text.lines() {
         if st.in_hunk() {
             advance_hunk_cursor(line, &mut st, &mut added_by_file, &mut del_by_file);
-            continue;
+        } else {
+            process_non_hunk_line(line, &mut st);
         }
-        process_non_hunk_line(line, &mut st);
     }
 
     let mut all_files: BTreeSet<String> = added_by_file.keys().cloned().collect();
@@ -111,13 +111,9 @@ fn process_non_hunk_line(line: &str, st: &mut HunkCursorState) {
             HeaderFile::DevNull => None,
         };
         st.new_line = None;
-        return;
-    }
-    if line.starts_with("--- ") || line.starts_with("diff --git ") {
+    } else if line.starts_with("--- ") || line.starts_with("diff --git ") {
         st.new_line = None;
-        return;
-    }
-    if line.starts_with("@@ ")
+    } else if line.starts_with("@@ ")
         && let Some((old_c, new_s, new_c)) = parse_hunk_header(line)
     {
         st.new_line = Some(new_s);
@@ -135,7 +131,8 @@ pub fn build_production_diff_bundle(
 ) -> Result<ScopedDiffBundle, MutateError> {
     let ignore_matcher = IgnoreMatcher::compile_lossy(ignores);
     let raw_diff = match explicit_diff {
-        Some(path) => fs::read_to_string(path)?,
+        Some(path) => read_bounded_regular_file(path, MAX_EXPLICIT_DIFF_BYTES, "explicit diff file")
+            .map_err(|e| MutateError::GitDiff(e.to_string()))?,
         None => collect_git_diff_with_untracked(repo_root, base_ref, &ignore_matcher)?,
     };
     let filtered_diff = filter_production_diff_sections(&raw_diff, &ignore_matcher);
@@ -165,17 +162,16 @@ fn collect_git_diff_with_untracked(
     ignore_matcher: &IgnoreMatcher,
 ) -> Result<String, MutateError> {
     let mut combined = run_git_diff(repo_root, base_ref)?;
-    let untracked = list_untracked_files(repo_root)?;
-    for rel in untracked {
+    for rel in list_untracked_files(repo_root)? {
         let norm = rel.replace('\\', "/");
         if is_test_path(&norm) || ignore_matcher.is_ignored(&norm) {
             continue;
         }
         let abs = repo_root.join(&norm);
-        if BracesLang::from_extension(&abs).is_none() || !abs.is_file() {
-            continue;
-        }
-        if fs::metadata(&abs).is_ok_and(|m| m.len() > MAX_UNTRACKED_FILE_BYTES) {
+        if BracesLang::from_extension(&abs).is_none()
+            || !abs.is_file()
+            || fs::metadata(&abs).is_ok_and(|m| m.len() > MAX_UNTRACKED_FILE_BYTES)
+        {
             continue;
         }
         if let Ok(content) = fs::read_to_string(&abs) {
@@ -293,9 +289,7 @@ fn filter_production_diff_sections(raw_diff: &str, ignore_matcher: &IgnoreMatche
             section.push('\n');
             continue;
         }
-        let starts_new_section =
-            line.starts_with("diff --git ") || (line.starts_with("--- ") && current_rel.is_some());
-        if starts_new_section {
+        if line.starts_with("diff --git ") || (line.starts_with("--- ") && current_rel.is_some()) {
             flush_diff_section(&section, current_rel.as_deref(), ignore_matcher, &mut kept);
             section.clear();
             current_rel = None;
@@ -335,13 +329,12 @@ fn flush_diff_section(
     ignore_matcher: &IgnoreMatcher,
     out: &mut String,
 ) {
-    let Some(path) = rel else {
-        return;
-    };
-    if is_test_path(path) || ignore_matcher.is_ignored(path) {
-        return;
+    if let Some(path) = rel
+        && !is_test_path(path)
+        && !ignore_matcher.is_ignored(path)
+    {
+        out.push_str(section);
     }
-    out.push_str(section);
 }
 
 fn enrich_hunk_ast(repo_root: &Path, hunk: &mut DiffFileHunk) {
@@ -379,29 +372,64 @@ fn inspect_ast_node_for_hunk(
     if !changed_set.iter().any(|&l| l >= start && l <= end) {
         return;
     }
-    let kind = node.kind();
-    if is_function_envelope(kind.as_ref()) {
-        let brace_line = find_body_open_line(node, start);
-        ranges.insert(LineRange {
-            start,
-            end: brace_line,
-        });
-    } else if is_compact_stmt_envelope(kind.as_ref())
-        && end.saturating_sub(start) <= MAX_ENVELOPE_SPAN_LINES
-    {
-        ranges.insert(LineRange { start, end });
-    }
+    record_node_envelope(node, start, end, changed_set, ranges);
     if !*has_mutable
         && is_executable_changed_node(node, changed_set)
         && !is_non_executable_context(node)
-        && !is_inside_pure_logging_call(node)
     {
         *has_mutable = true;
     }
 }
 
-fn find_body_open_line(fn_node: &Node<'_, StrDoc<BracesLang>>, fallback: u32) -> u32 {
-    if let Some(body) = fn_node.field("body") {
+fn record_node_envelope(
+    node: &Node<'_, StrDoc<BracesLang>>,
+    start: u32,
+    end: u32,
+    changed_set: &BTreeSet<u32>,
+    ranges: &mut BTreeSet<LineRange>,
+) {
+    let kind = node.kind();
+    if is_function_envelope(kind.as_ref()) {
+        let brace_line = find_header_end_line(node, start);
+        ranges.insert(LineRange { start, end: brace_line });
+    } else if is_branch_header_envelope(kind.as_ref()) {
+        let header_end = find_header_end_line(node, start);
+        if changed_set.iter().any(|&l| l >= start && l <= header_end) {
+            ranges.insert(LineRange { start, end: header_end });
+        }
+    } else if is_stmt_or_expr_envelope(kind.as_ref()) && !has_compound_control_child(node) {
+        ranges.insert(LineRange { start, end });
+    }
+}
+
+fn has_compound_control_child(node: &Node<'_, StrDoc<BracesLang>>) -> bool {
+    node.children().any(|child| {
+        matches!(
+            child.kind().as_ref(),
+            "if_expression"
+                | "if_statement"
+                | "match_expression"
+                | "switch_statement"
+                | "while_expression"
+                | "while_statement"
+                | "for_expression"
+                | "for_statement"
+                | "loop_expression"
+                | "block"
+                | "statement_block"
+                | "compound_statement"
+                | "closure_expression"
+                | "arrow_function"
+        )
+    })
+}
+
+fn find_header_end_line(node: &Node<'_, StrDoc<BracesLang>>, fallback: u32) -> u32 {
+    if let Some(cond) = node.field("condition") {
+        let cond_end = u32::try_from(cond.end_pos().line() + 1).unwrap_or(fallback);
+        return cond_end.max(fallback);
+    }
+    if let Some(body) = node.field("body").or_else(|| node.field("consequence")) {
         let line = u32::try_from(body.start_pos().line() + 1).unwrap_or(fallback);
         return line.max(fallback);
     }
@@ -419,7 +447,19 @@ fn is_function_envelope(kind: &str) -> bool {
     )
 }
 
-fn is_compact_stmt_envelope(kind: &str) -> bool {
+fn is_branch_header_envelope(kind: &str) -> bool {
+    matches!(
+        kind,
+        "if_expression"
+            | "if_statement"
+            | "while_expression"
+            | "while_statement"
+            | "for_expression"
+            | "for_statement"
+    )
+}
+
+fn is_stmt_or_expr_envelope(kind: &str) -> bool {
     matches!(
         kind,
         "expression_statement"
@@ -431,6 +471,8 @@ fn is_compact_stmt_envelope(kind: &str) -> bool {
             | "binary_expression"
             | "comparison_operator"
             | "boolean_operator"
+            | "conditional_expression"
+            | "ternary_expression"
             | "match_arm"
     )
 }
@@ -447,45 +489,17 @@ fn is_executable_changed_node(
     if !changed_set.contains(&start) && !changed_set.contains(&end) {
         return false;
     }
-    let kind = node.kind();
     matches!(
-        kind.as_ref(),
-        "if_expression"
-            | "if_statement"
-            | "match_expression"
-            | "match_arm"
-            | "switch_statement"
-            | "while_expression"
-            | "while_statement"
-            | "for_expression"
-            | "for_statement"
-            | "loop_expression"
-            | "conditional_expression"
-            | "ternary_expression"
-            | "binary_expression"
-            | "unary_expression"
-            | "not_operator"
-            | "boolean_operator"
-            | "comparison_operator"
-            | "assignment_expression"
-            | "compound_assignment_expr"
-            | "augmented_assignment"
-            | "call_expression"
-            | "call"
-            | "method_invocation"
-            | "macro_invocation"
-            | "return_expression"
-            | "return_statement"
-            | "const_item"
-            | "static_item"
-            | "let_declaration"
-            | "true"
-            | "false"
-            | "boolean_literal"
-            | "integer_literal"
-            | "float_literal"
-            | "number"
-            | "string_literal"
+        node.kind().as_ref(),
+        "if_expression" | "if_statement" | "match_expression" | "match_arm" | "switch_statement"
+            | "while_expression" | "while_statement" | "for_expression" | "for_statement"
+            | "loop_expression" | "conditional_expression" | "ternary_expression"
+            | "binary_expression" | "unary_expression" | "not_operator" | "boolean_operator"
+            | "comparison_operator" | "assignment_expression" | "compound_assignment_expr"
+            | "augmented_assignment" | "call_expression" | "call" | "method_invocation"
+            | "macro_invocation" | "return_expression" | "return_statement" | "const_item"
+            | "static_item" | "let_declaration" | "true" | "false" | "boolean_literal"
+            | "integer_literal" | "float_literal" | "number" | "string_literal"
     ) && is_inside_executable_owner(node)
 }
 
@@ -494,15 +508,9 @@ fn is_inside_executable_owner(node: &Node<'_, StrDoc<BracesLang>>) -> bool {
     while let Some(n) = cur {
         if matches!(
             n.kind().as_ref(),
-            "function_item"
-                | "function_declaration"
-                | "function_definition"
-                | "method_declaration"
-                | "method_definition"
-                | "const_item"
-                | "static_item"
-                | "arrow_function"
-                | "closure_expression"
+            "function_item" | "function_declaration" | "function_definition"
+                | "method_declaration" | "method_definition" | "const_item" | "static_item"
+                | "arrow_function" | "closure_expression"
         ) {
             return true;
         }
@@ -516,129 +524,15 @@ fn is_non_executable_context(node: &Node<'_, StrDoc<BracesLang>>) -> bool {
     while let Some(n) = cur {
         if matches!(
             n.kind().as_ref(),
-            "attribute_item"
-                | "inner_attribute_item"
-                | "decorator"
-                | "use_declaration"
-                | "import_statement"
-                | "import_from_statement"
-                | "import_declaration"
-                | "package_clause"
-                | "parameters"
-                | "formal_parameters"
+            "attribute_item" | "inner_attribute_item" | "decorator" | "use_declaration"
+                | "import_statement" | "import_from_statement" | "import_declaration"
+                | "package_clause" | "parameters" | "formal_parameters"
         ) {
             return true;
         }
         cur = n.parent();
     }
     false
-}
-
-const LOGGING_MACROS: &[&str] = &[
-    "info", "debug", "warn", "error", "trace", "println", "eprintln", "print", "eprint",
-];
-const LOGGING_RECEIVERS: &[&str] = &["console", "log", "logger", "logging"];
-const LOGGING_METHODS: &[&str] = &[
-    "info", "debug", "warn", "warning", "error", "trace", "log", "fatal", "critical",
-];
-
-fn is_inside_pure_logging_call(node: &Node<'_, StrDoc<BracesLang>>) -> bool {
-    let mut cur = Some(node.clone());
-    while let Some(p) = cur {
-        if is_logging_invocation(&p) {
-            return !subtree_has_side_effect_or_logic(&p);
-        }
-        cur = p.parent();
-    }
-    false
-}
-
-fn is_logging_invocation(node: &Node<'_, StrDoc<BracesLang>>) -> bool {
-    let kind = node.kind();
-    if kind == "macro_invocation"
-        && let Some(m) = node.field("macro")
-    {
-        let txt = m.text();
-        let trimmed = txt.trim();
-        let is_known_ns = trimmed.starts_with("tracing::")
-            || trimmed.starts_with("log::")
-            || !trimmed.contains("::");
-        let leaf = trimmed.rsplit("::").next().unwrap_or("");
-        return is_known_ns && LOGGING_MACROS.contains(&leaf);
-    }
-    if matches!(kind.as_ref(), "call_expression" | "call" | "method_invocation") {
-        let txt = node.text();
-        let head = txt.split('(').next().unwrap_or("").trim();
-        if let Some((recv, meth)) = head.rsplit_once('.') {
-            let recv_leaf = recv.rsplit('.').next().unwrap_or(recv).trim();
-            return LOGGING_RECEIVERS.contains(&recv_leaf)
-                && LOGGING_METHODS.contains(&meth.trim());
-        }
-    }
-    false
-}
-
-fn subtree_has_side_effect_or_logic(logging_node: &Node<'_, StrDoc<BracesLang>>) -> bool {
-    if logging_node.kind() == "macro_invocation" {
-        return macro_invocation_has_logic(&logging_node.text());
-    }
-    for desc in logging_node.dfs().skip(1) {
-        if matches!(
-            desc.kind().as_ref(),
-            "call_expression"
-                | "call"
-                | "method_invocation"
-                | "assignment_expression"
-                | "compound_assignment_expr"
-                | "augmented_assignment"
-                | "if_expression"
-                | "if_statement"
-                | "match_expression"
-                | "while_expression"
-                | "for_expression"
-                | "closure_expression"
-                | "arrow_function"
-                | "binary_expression"
-                | "comparison_operator"
-                | "boolean_operator"
-        ) {
-            return true;
-        }
-    }
-    false
-}
-
-fn macro_invocation_has_logic(raw_text: &str) -> bool {
-    let Some(open) = raw_text.find(['(', '[', '{']) else {
-        return false;
-    };
-    let inner = &raw_text[open + 1..raw_text.len().saturating_sub(1)];
-    let stripped = strip_double_quoted_literals(inner);
-    stripped
-        .bytes()
-        .any(|b| matches!(b, b'(' | b'{' | b'|' | b'+' | b'-' | b'*' | b'/' | b'<' | b'>' | b'!'))
-        || stripped.contains("==")
-        || stripped.contains("&&")
-}
-
-fn strip_double_quoted_literals(src: &str) -> String {
-    let mut out = String::with_capacity(src.len());
-    let mut chars = src.chars();
-    let mut in_str = false;
-    while let Some(c) = chars.next() {
-        if in_str {
-            if c == '\\' {
-                let _ = chars.next();
-            } else if c == '"' {
-                in_str = false;
-            }
-        } else if c == '"' {
-            in_str = true;
-        } else {
-            out.push(c);
-        }
-    }
-    out
 }
 
 enum HeaderFile {
@@ -706,20 +600,15 @@ fn advance_hunk_cursor(
     };
     if let Some(deleted_text) = line.strip_prefix('-') {
         st.rem_old = st.rem_old.saturating_sub(1);
-        if is_meaningful_deleted_line(deleted_text) {
-            del_by_file
-                .entry(file.to_string())
-                .or_default()
-                .push(line_num.max(1));
+        let t = deleted_text.trim();
+        if !t.is_empty() && !t.starts_with("//") && !t.starts_with('#') && !t.starts_with("/*") && !t.starts_with('*') {
+            del_by_file.entry(file.to_string()).or_default().push(line_num.max(1));
         }
         return;
     }
     if line.starts_with('+') {
         st.rem_new = st.rem_new.saturating_sub(1);
-        added_by_file
-            .entry(file.to_string())
-            .or_default()
-            .push(line_num.max(1));
+        added_by_file.entry(file.to_string()).or_default().push(line_num.max(1));
         st.new_line = Some(line_num.saturating_add(1));
         return;
     }
@@ -728,35 +617,18 @@ fn advance_hunk_cursor(
     st.new_line = Some(line_num.saturating_add(1));
 }
 
-fn is_meaningful_deleted_line(line: &str) -> bool {
-    let t = line.trim();
-    !t.is_empty()
-        && !t.starts_with("//")
-        && !t.starts_with('#')
-        && !t.starts_with("/*")
-        && !t.starts_with('*')
-}
-
 fn parse_hunk_header(header: &str) -> Option<(u32, u32, u32)> {
     let rest = header.strip_prefix("@@ ")?;
     let mut parts = rest.split_whitespace();
     let old_tok = parts.next()?.strip_prefix('-')?;
     let new_tok = parts.next()?.strip_prefix('+')?;
-    let old_count = parse_range_count(old_tok)?;
-    let (new_start, new_count) = parse_range_start_count(new_tok)?;
+    let old_count = match old_tok.split_once(',') {
+        Some((_, c)) => c.parse::<u32>().ok()?,
+        None => 1,
+    };
+    let (new_start, new_count) = match new_tok.split_once(',') {
+        Some((s, c)) => (s.parse::<u32>().ok()?, c.parse::<u32>().ok()?),
+        None => (new_tok.parse::<u32>().ok()?, 1),
+    };
     Some((old_count, new_start, new_count))
-}
-
-fn parse_range_count(tok: &str) -> Option<u32> {
-    match tok.split_once(',') {
-        Some((_, c)) => c.parse::<u32>().ok(),
-        None => Some(1),
-    }
-}
-
-fn parse_range_start_count(tok: &str) -> Option<(u32, u32)> {
-    match tok.split_once(',') {
-        Some((s, c)) => Some((s.parse::<u32>().ok()?, c.parse::<u32>().ok()?)),
-        None => Some((tok.parse::<u32>().ok()?, 1)),
-    }
 }

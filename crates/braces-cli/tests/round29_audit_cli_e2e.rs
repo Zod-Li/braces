@@ -74,30 +74,31 @@ fn round29_s36_cli_pre_tool_blocks_governance_bypasses_and_wraps_shell_in_kernel
         );
     }
 
-    // Kernel v2: non-blocked shell commands (including obfuscated ones) are kernel-wrapped via updatedInput.command.
-    for wrapped in [
+    // ADR-0003: non-blocked shell commands exit 0 WITHOUT nesting `braces sandbox run`
+    // in `updatedInput.command`.
+    for allowed in [
         "cargo test --workspace 2>&1",
         "git status .",
         "(cd crates/braces-ir/src && ls)",
-        r#"git commit --no-ver"i"fy -m x"#,
     ] {
-        let out = run_pre_tool_hook(dir.path(), wrapped)?;
+        let out = run_pre_tool_hook(dir.path(), allowed)?;
         assert_eq!(
             out.status.code(),
             Some(0),
-            "`braces hook pre-tool` must exit 0 (Allow + sandbox wrap) for `{wrapped}`: stdout={} stderr={}",
+            "`braces hook pre-tool` must exit 0 (Allow) for `{allowed}`: stdout={} stderr={}",
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
-        let parsed: serde_json::Value = serde_json::from_slice(&out.stdout)?;
-        let rewritten = parsed
-            .pointer("/hookSpecificOutput/updatedInput/command")
-            .and_then(serde_json::Value::as_str)
-            .ok_or("expected updatedInput.command sandbox wrapper")?;
-        assert!(
-            rewritten.starts_with("braces sandbox run --role worker -- /bin/sh -c "),
-            "expected OS sandbox wrapper for `{wrapped}`, got: {rewritten}"
-        );
+        let stdout_trimmed = String::from_utf8_lossy(&out.stdout);
+        if !stdout_trimmed.trim().is_empty() {
+            let parsed: serde_json::Value = serde_json::from_str(stdout_trimmed.trim())?;
+            assert!(
+                parsed
+                    .pointer("/hookSpecificOutput/updatedInput/command")
+                    .is_none(),
+                "ADR-0003: PreTool must NOT emit updatedInput.command sandbox wrapper for `{allowed}`: {parsed}"
+            );
+        }
     }
     Ok(())
 }

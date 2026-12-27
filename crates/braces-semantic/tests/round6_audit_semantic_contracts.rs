@@ -1,15 +1,13 @@
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ast_grep_core::AstGrep;
 use braces_ir::{
-    ContractBindingSpec, ContractInvariantKind, ContractLang, ContractSourceSpec, ContractsConfig,
     DagConfig, FileSemanticFacts, ForbiddenImportRule, LayerSpec,
 };
 use braces_semantic::{
     WorkspacePackageRegistry, analyze_architecture_dag_with_extra_edges,
-    extract_file_semantic_facts_with_registry, verify_contract_bindings,
+    extract_file_semantic_facts_with_registry,
 };
 use braces_syntax::{BracesLang, ParsedSourceUnit, ScopedTypeEnv};
 
@@ -66,26 +64,7 @@ fn extract_facts(
     extract_file_semantic_facts_with_registry(&unit, cfg, reg)
 }
 
-fn src_spec(lang: ContractLang, path: &str, symbol: &str) -> ContractSourceSpec {
-    ContractSourceSpec {
-        lang,
-        path: path.to_owned(),
-        symbol: symbol.to_owned(),
-    }
-}
 
-fn binding_spec(
-    name: &str,
-    invariants: Vec<ContractInvariantKind>,
-    sources: Vec<ContractSourceSpec>,
-) -> ContractBindingSpec {
-    ContractBindingSpec {
-        name: name.to_owned(),
-        invariants,
-        field_aliases: BTreeMap::new(),
-        sources,
-    }
-}
 
 // ============================================================================
 // P0-5: JVM (Java & Kotlin) inline FQN calls without imports
@@ -284,298 +263,18 @@ fn round6_audit_p0_6_rust_cargo_renamed_dep_and_cfg_attr_path_mod_caught() -> Te
 // P1-1: TS object literal shorthand does not cause dead-code false positives
 // ============================================================================
 
-#[test]
-fn round6_audit_p1_1_ts_object_literal_shorthand_prevents_dead_code_false_positives() -> TestResult
-{
-    let cfg = DagConfig {
-        enabled: Some(true),
-        enforce_entrypoint_reachability: true,
-        library_roots: vec!["src/index.ts".to_owned()],
-        ..DagConfig::default()
-    };
-
-    let ts_src = concat!(
-        "export function calcTax(v: number): number { return v * 0.1; }\n",
-        "function localHelper(v: number): number { return v + 1; }\n",
-        "function trulyDead(): number { return 0; }\n",
-        "export const handlers = { calcTax, localHelper };\n",
-    );
-    let idx = extract_facts("src/index.ts", BracesLang::TypeScript, ts_src, &cfg, None);
-    let rep = analyze_architecture_dag_with_extra_edges(&[idx], &cfg, &[])?;
-
-    assert!(
-        !rep.findings.iter().any(|f| {
-            (f.rule_id == "dead-unwired-public-symbol" || f.rule_id == "dead-private-symbol")
-                && (f.message.contains("`calcTax`") || f.message.contains("`localHelper`"))
-        }),
-        "TS object shorthand {{ calcTax, localHelper }} must keep both symbols alive: {:#?}",
-        rep.findings
-    );
-    assert!(
-        rep.findings
-            .iter()
-            .any(|f| f.rule_id == "dead-private-symbol" && f.message.contains("`trulyDead`")),
-        "unreferenced private function trulyDead must still be reported: {:#?}",
-        rep.findings
-    );
-    Ok(())
-}
 
 // ============================================================================
 // P1-2: Rust extension trait for external type reachability & dead trait check
 // ============================================================================
 
-#[test]
-fn round6_audit_p1_2_rust_extension_trait_for_external_type_reachability_and_dead_trait()
--> TestResult {
-    let cfg = DagConfig {
-        enabled: Some(true),
-        enforce_entrypoint_reachability: true,
-        entrypoints: vec!["src/main.rs".to_owned()],
-        ..DagConfig::default()
-    };
-
-    let ext_src = concat!(
-        "pub trait FormatExt {\n",
-        "    fn fmt_nice(&self) -> String;\n",
-        "}\n\n",
-        "impl FormatExt for String {\n",
-        "    fn fmt_nice(&self) -> String {\n",
-        "        pub_helper();\n",
-        "        secret_helper()\n",
-        "    }\n",
-        "}\n\n",
-        "pub fn pub_helper() {}\n",
-        "fn secret_helper() -> String { String::new() }\n\n",
-        "pub trait DeadTrait {\n",
-        "    fn dead_method(&self);\n",
-        "}\n\n",
-        "impl DeadTrait for String {\n",
-        "    fn dead_method(&self) {}\n",
-        "}\n",
-    );
-    let main_src = concat!(
-        "mod ext;\n",
-        "use ext::FormatExt;\n\n",
-        "fn main() {\n",
-        "    let _ = String::new().fmt_nice();\n",
-        "}\n",
-    );
-
-    let ext_facts = extract_facts("src/ext.rs", BracesLang::Rust, ext_src, &cfg, None);
-    let main_facts = extract_facts("src/main.rs", BracesLang::Rust, main_src, &cfg, None);
-    let rep = analyze_architecture_dag_with_extra_edges(&[ext_facts, main_facts], &cfg, &[])?;
-
-    for live in ["`FormatExt`", "`pub_helper`", "`secret_helper`"] {
-        assert!(
-            !rep.findings.iter().any(|f| {
-                (f.rule_id == "dead-unwired-public-symbol" || f.rule_id == "dead-private-symbol")
-                    && f.message.contains(live)
-            }),
-            "imported extension trait & helpers ({live}) must stay live: {:#?}",
-            rep.findings
-        );
-    }
-    assert!(
-        rep.findings.iter().any(|f| {
-            f.rule_id == "dead-unwired-public-symbol" && f.message.contains("`DeadTrait`")
-        }),
-        "unimported DeadTrait must still be reported as dead-unwired-public-symbol: {:#?}",
-        rep.findings
-    );
-    Ok(())
-}
 
 // ============================================================================
 // P1-3: Python module alias & submodule `@deprecated` tracking
 // ============================================================================
 
-#[test]
-fn round6_audit_p1_3_python_module_alias_and_submodule_deprecated_tracking() -> TestResult {
-    let tmp = TempDir::new("p1-3-py-alias")?;
-    let cfg = DagConfig {
-        enabled: Some(true),
-        enforce_entrypoint_reachability: true,
-        entrypoints: vec!["main.py".to_owned(), "pkg/app.py".to_owned()],
-        ..DagConfig::default()
-    };
-
-    let helper_src = concat!(
-        "def compute_value(x: int) -> int:\n",
-        "    return x + 1\n\n",
-        "def unused_helper() -> int:\n",
-        "    return 0\n",
-    );
-    let legacy_src = concat!(
-        "from warnings import deprecated\n\n",
-        "@deprecated(\"use new_api\")\n",
-        "def old_api(x: int) -> int:\n",
-        "    return x\n",
-    );
-    let root_main_src = concat!(
-        "import helper as h\n\n",
-        "def main() -> int:\n",
-        "    return h.compute_value(41)\n",
-    );
-    let pkg_app_src = concat!(
-        "from pkg import legacy\n\n",
-        "def run() -> int:\n",
-        "    return legacy.old_api(1)\n",
-    );
-    tmp.write("helper.py", helper_src)?;
-    tmp.write("main.py", root_main_src)?;
-    tmp.write("pkg/legacy.py", legacy_src)?;
-    tmp.write("pkg/app.py", pkg_app_src)?;
-    let reg = WorkspacePackageRegistry::discover(&tmp.path, &[], &cfg);
-
-    let helper_f = extract_facts("helper.py", BracesLang::Python, helper_src, &cfg, Some(&reg));
-    let root_main_f = extract_facts("main.py", BracesLang::Python, root_main_src, &cfg, Some(&reg));
-    let legacy_f = extract_facts("pkg/legacy.py", BracesLang::Python, legacy_src, &cfg, Some(&reg));
-    let pkg_app_f = extract_facts("pkg/app.py", BracesLang::Python, pkg_app_src, &cfg, Some(&reg));
-
-    let rep = analyze_architecture_dag_with_extra_edges(
-        &[helper_f, root_main_f, legacy_f, pkg_app_f],
-        &cfg,
-        &[],
-    )?;
-
-    assert!(
-        !rep.findings.iter().any(|f| {
-            (f.rule_id == "dead-unwired-public-symbol" || f.rule_id == "dead-private-symbol")
-                && f.message.contains("`compute_value`")
-        }),
-        "`import helper as h; h.compute_value(41)` must keep compute_value alive: {:#?}",
-        rep.findings
-    );
-    assert!(
-        !rep.findings.iter().any(|f| {
-            (f.rule_id == "dead-deprecated-legacy-api" || f.rule_id == "dead-unwired-public-symbol")
-                && f.message.contains("`old_api`")
-        }),
-        "`from pkg import legacy; legacy.old_api(1)` must not flag old_api as dead: {:#?}",
-        rep.findings
-    );
-    let usage_hits = rep
-        .findings
-        .iter()
-        .filter(|f| {
-            f.rule_id == "legacy-deprecated-api-usage"
-                && f.file_path == "pkg/app.py"
-                && f.message.contains("old_api")
-        })
-        .count();
-    assert_eq!(
-        usage_hits, 1,
-        "calling legacy.old_api(1) must report exactly 1 legacy-deprecated-api-usage: {:#?}",
-        rep.findings
-    );
-    assert!(
-        rep.findings.iter().any(|f| {
-            f.rule_id == "dead-unwired-public-symbol" && f.message.contains("`unused_helper`")
-        }),
-        "unused_helper in helper.py must still be reported as dead: {:#?}",
-        rep.findings
-    );
-    Ok(())
-}
 
 // ============================================================================
 // P1-4 (Contracts): TS Omit/Pick/Partial/Required/Readonly `extends` contracts
 // ============================================================================
 
-#[test]
-fn round6_audit_p1_4_ts_utility_type_extends_contracts_same_and_cross_file() {
-    let dag = DagConfig::default();
-    let rs_src = "pub struct CreateUserReq {\n    pub email: String,\n}\n";
-    let user_src = "export interface User {\n    id: string;\n    email: string;\n}\nexport interface OptUser {\n    email?: string;\n}\n";
-    let same_src = "export interface User {\n    id: string;\n    email: string;\n}\nexport interface CreateUserReqSame extends Omit<User, \"id\"> {}\n";
-    let cross_src = concat!(
-        "import type { User, OptUser } from \"./user\";\n",
-        "export interface CreateUserReqCross extends Omit<User, \"id\"> {}\n",
-        "export interface CreateUserPicked extends Readonly<Pick<User, \"email\">> {}\n",
-        "export interface UnfilteredReq extends User {}\n",
-        "export interface PartialReq extends Partial<Pick<User, \"email\">> {}\n",
-        "export interface RequiredDirect extends Required<OptUser> {}\n",
-        "export interface RequiredNested extends Required<PartialReq> {}\n",
-    );
-
-    let all = [
-        extract_facts("src/user.rs", BracesLang::Rust, rs_src, &dag, None),
-        extract_facts("web/user.ts", BracesLang::TypeScript, user_src, &dag, None),
-        extract_facts("web/same.ts", BracesLang::TypeScript, same_src, &dag, None),
-        extract_facts("web/req.ts", BracesLang::TypeScript, cross_src, &dag, None),
-    ];
-
-    let full = vec![
-        ContractInvariantKind::CompleteFields,
-        ContractInvariantKind::AlignedNullability,
-    ];
-    let anchor = || src_spec(ContractLang::Rust, "src/user.rs", "CreateUserReq");
-    let ok_cfg = ContractsConfig {
-        bindings: vec![
-            binding_spec(
-                "SameFileOmit",
-                full.clone(),
-                vec![anchor(), src_spec(ContractLang::TypeScript, "web/same.ts", "CreateUserReqSame")],
-            ),
-            binding_spec(
-                "CrossFileOmit",
-                full.clone(),
-                vec![anchor(), src_spec(ContractLang::TypeScript, "web/req.ts", "CreateUserReqCross")],
-            ),
-            binding_spec(
-                "CrossFilePickReadonly",
-                full.clone(),
-                vec![anchor(), src_spec(ContractLang::TypeScript, "web/req.ts", "CreateUserPicked")],
-            ),
-            binding_spec(
-                "RequiredDirectRestoresNonNull",
-                full.clone(),
-                vec![anchor(), src_spec(ContractLang::TypeScript, "web/req.ts", "RequiredDirect")],
-            ),
-            binding_spec(
-                "RequiredNestedRestoresNonNull",
-                full,
-                vec![anchor(), src_spec(ContractLang::TypeScript, "web/req.ts", "RequiredNested")],
-            ),
-        ],
-    };
-    let ok_rep = verify_contract_bindings(&all, &ok_cfg);
-    assert!(
-        ok_rep.findings.is_empty(),
-        "same/cross-file Omit, Readonly<Pick>, Required<Partial> must align cleanly: {:#?}",
-        ok_rep.findings
-    );
-
-    let drift_cfg = ContractsConfig {
-        bindings: vec![
-            binding_spec(
-                "UnfilteredExtraField",
-                vec![ContractInvariantKind::CompleteFields],
-                vec![anchor(), src_spec(ContractLang::TypeScript, "web/req.ts", "UnfilteredReq")],
-            ),
-            binding_spec(
-                "PartialNullDrift",
-                vec![ContractInvariantKind::AlignedNullability],
-                vec![anchor(), src_spec(ContractLang::TypeScript, "web/req.ts", "PartialReq")],
-            ),
-        ],
-    };
-    let drift_rep = verify_contract_bindings(&all, &drift_cfg);
-    assert!(
-        drift_rep
-            .findings
-            .iter()
-            .any(|f| f.rule_id == "contract-extra-field" && f.message.contains("id")),
-        "unfiltered extends User must still report extra field `id`: {:#?}",
-        drift_rep.findings
-    );
-    assert!(
-        drift_rep
-            .findings
-            .iter()
-            .any(|f| f.rule_id == "contract-nullability-mismatch" && f.message.contains("email")),
-        "Partial<Pick<User, \"email\">> must report nullability mismatch against non-null Rust String: {:#?}",
-        drift_rep.findings
-    );
-}

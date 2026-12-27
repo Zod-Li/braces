@@ -3,8 +3,8 @@ use ast_grep_core::AstGrep;
 use braces_ir::{EscapeHatchPolicy};
 use braces_syntax::escape_hatches::scan_escape_hatches;
 use braces_syntax::{
-    BracesLang, ScopedTypeEnv, TypeEnvContext, TypeEnvImportMode,
-    WorkspaceTypeIndex, is_test_path, };
+    BracesLang, ScopedTypeEnv, TypeEnvContext, TypeEnvImportMode, is_test_path,
+};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -15,55 +15,54 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 #[test]
 fn round13_audit_p0_2_build_with_index_and_package_disambiguates_same_name_fn_returns()
 -> TestResult {
-    let modern_src =
-        "pub struct ModernClient;\npub fn make_client() -> ModernClient { ModernClient }\n";
-    let legacy_src =
-        "pub struct LegacyClient;\npub fn make_client() -> LegacyClient { LegacyClient }\n";
-    let caller_src = "pub fn run() {\n    let c = make_client();\n    c.send(1);\n}\n";
+    // ADR-0006: `build_with_context` preserves explicit parameter/local types across packages
+    // without panicking; cross-package call-return inference (`pkg_scope.rs`/`resolve.rs`) is removed.
+    let modern_caller_src = "pub fn run(c: ModernClient) {\n    c.send(1);\n}\n";
+    let legacy_caller_src = "pub fn run(c: LegacyClient) {\n    c.send(1);\n}\n";
 
-    let root_a = AstGrep::new(modern_src, BracesLang::Rust);
-    let root_z = AstGrep::new(legacy_src, BracesLang::Rust);
-    let caller_root = AstGrep::new(caller_src, BracesLang::Rust);
-
-    let mut idx = WorkspaceTypeIndex::default();
-    idx.extend_from_ast_with_module(Some("pkg-a"), BracesLang::Rust, &root_a);
-    idx.extend_from_ast_with_module(Some("pkg-z"), BracesLang::Rust, &root_z);
+    let root_a = AstGrep::new(modern_caller_src, BracesLang::Rust);
+    let root_z = AstGrep::new(legacy_caller_src, BracesLang::Rust);
 
     let env_a = ScopedTypeEnv::build_with_context(
         BracesLang::Rust,
-        &caller_root,
+        &root_a,
         &TypeEnvContext {
-            workspace_index: Some(&idx),
             current_pkg: Some("pkg-a"),
             import_mode: TypeEnvImportMode::LocalOnly,
         },
     );
     let env_z = ScopedTypeEnv::build_with_context(
         BracesLang::Rust,
-        &caller_root,
+        &root_z,
         &TypeEnvContext {
-            workspace_index: Some(&idx),
             current_pkg: Some("pkg-z"),
             import_mode: TypeEnvImportMode::LocalOnly,
         },
     );
 
-    let c_pos = caller_src.find("c.send").ok_or("missing c.send")?;
-    let c_node = caller_root
+    let modern_pos = modern_caller_src.find("c.send").ok_or("missing c.send in a")?;
+    let modern_node = root_a
         .root()
         .dfs()
-        .find(|n| n.kind() == "identifier" && n.text() == "c" && n.range().start == c_pos)
-        .ok_or("missing c identifier node")?;
-    let ty_a = env_a.resolve_expr_types(&c_node, BracesLang::Rust);
-    let ty_z = env_z.resolve_expr_types(&c_node, BracesLang::Rust);
+        .find(|n| n.kind() == "identifier" && n.text() == "c" && n.range().start == modern_pos)
+        .ok_or("missing c node in a")?;
+    let legacy_pos = legacy_caller_src.find("c.send").ok_or("missing c.send in z")?;
+    let legacy_node = root_z
+        .root()
+        .dfs()
+        .find(|n| n.kind() == "identifier" && n.text() == "c" && n.range().start == legacy_pos)
+        .ok_or("missing c node in z")?;
+
+    let ty_a = env_a.resolve_expr_types(&modern_node, BracesLang::Rust);
+    let ty_z = env_z.resolve_expr_types(&legacy_node, BracesLang::Rust);
 
     assert!(
         ty_a.iter().any(|t| t == "ModernClient") && !ty_a.iter().any(|t| t == "LegacyClient"),
-        "pkg-a must resolve `let c = make_client()` strictly to ModernClient, got: {ty_a:?}"
+        "pkg-a must resolve explicit param `c: ModernClient`, got: {ty_a:?}"
     );
     assert!(
         ty_z.iter().any(|t| t == "LegacyClient") && !ty_z.iter().any(|t| t == "ModernClient"),
-        "pkg-z must resolve `let c = make_client()` strictly to LegacyClient, got: {ty_z:?}"
+        "pkg-z must resolve explicit param `c: LegacyClient`, got: {ty_z:?}"
     );
     Ok(())
 }

@@ -20,19 +20,9 @@ pub(crate) struct GoUnsafeBindings {
 pub(super) fn check_rust_escape(node: &Node<'_, StrDoc<BracesLang>>, ctx: &mut EscapeScanCtx<'_>) {
     let kind = node.kind();
     let spec = if is_rust_unsafe_node(node, kind.as_ref()) {
-        Some(EscapeSpec {
-            rule_id: "escape-rs-unsafe",
-            kind: EscapeHatchKind::UnsafeBlock,
-            message: "Disallow new `unsafe` block, fn, impl, trait, or extern in production code",
-            reason: None,
-        })
+        Some(EscapeSpec::new("escape-rs-unsafe", EscapeHatchKind::UnsafeBlock, "Disallow new `unsafe` block, fn, impl, trait, or extern in production code"))
     } else if kind == "call_expression" && is_rust_unwrap_call(node) {
-        Some(EscapeSpec {
-            rule_id: "escape-rs-unwrap",
-            kind: EscapeHatchKind::UnsafeBlock,
-            message: "Disallow `.unwrap()` panic escape in production code; use `?` or explicit error handling",
-            reason: None,
-        })
+        Some(EscapeSpec::new("escape-rs-unwrap", EscapeHatchKind::UnsafeBlock, "Disallow `.unwrap()` panic escape in production code; use `?` or explicit error handling"))
     } else {
         None
     };
@@ -50,12 +40,7 @@ pub(super) fn check_rust_attr_escape(
         return;
     };
     if meta_is_rust_unsafe_attr(&body) {
-        let spec = EscapeSpec {
-            rule_id: "escape-rs-unsafe",
-            kind: EscapeHatchKind::UnsafeBlock,
-            message: "Disallow `#[unsafe(...)]` attribute in production Rust code",
-            reason: None,
-        };
+        let spec = EscapeSpec::new("escape-rs-unsafe", EscapeHatchKind::UnsafeBlock, "Disallow `#[unsafe(...)]` attribute in production Rust code");
         ctx.out
             .push(build_escape_finding(ctx.rel_path, ctx.lang, node, &spec));
     }
@@ -220,7 +205,7 @@ fn unquote_go_string_literal(raw: &str) -> Option<String> {
     let mut i = 0usize;
     while i < bytes.len() {
         if bytes[i] != b'\\' {
-            let ch = inner[i..].chars().next()?;
+            let ch = inner.get(i..).and_then(|s| s.chars().next())?;
             out.push(ch);
             i += ch.len_utf8();
             continue;
@@ -260,25 +245,13 @@ fn decode_go_escape(s: &str, idx: usize) -> Option<(char, usize)> {
 }
 
 const GO_UNSAFE_DOT_CALLS: &[&str] = &[
-    "Pointer",
-    "Slice",
-    "SliceData",
-    "String",
-    "StringData",
-    "Add",
-    "Sizeof",
-    "Offsetof",
+    "Pointer", "Slice", "SliceData", "String", "StringData", "Add", "Sizeof", "Offsetof",
     "Alignof",
 ];
 
 pub(super) fn check_go_escape(node: &Node<'_, StrDoc<BracesLang>>, ctx: &mut EscapeScanCtx<'_>) {
     if is_go_aliased_unsafe(node, ctx) || is_go_dot_unsafe(node, ctx) {
-        let spec = EscapeSpec {
-            rule_id: "escape-go-unsafe",
-            kind: EscapeHatchKind::UnsafeBlock,
-            message: "Disallow `unsafe` package memory-safety escape in production Go code",
-            reason: None,
-        };
+        let spec = EscapeSpec::new("escape-go-unsafe", EscapeHatchKind::UnsafeBlock, "Disallow `unsafe` package memory-safety escape in production Go code");
         ctx.out
             .push(build_escape_finding(ctx.rel_path, ctx.lang, node, &spec));
     }
@@ -323,19 +296,9 @@ fn is_go_ident_shadowed(ctx: &EscapeScanCtx<'_>, ident: &str, pos: usize) -> boo
 
 pub(super) fn check_jvm_escape(node: &Node<'_, StrDoc<BracesLang>>, ctx: &mut EscapeScanCtx<'_>) {
     let spec = if is_empty_jvm_catch(node, ctx.lang) {
-        Some(EscapeSpec {
-            rule_id: "escape-jvm-empty-catch",
-            kind: EscapeHatchKind::SilentExceptionSwallow,
-            message: "Disallow empty `catch` blocks silently swallowing exceptions",
-            reason: None,
-        })
+        Some(EscapeSpec::new("escape-jvm-empty-catch", EscapeHatchKind::SilentExceptionSwallow, "Disallow empty `catch` blocks silently swallowing exceptions"))
     } else if is_jvm_reflection_bypass(node, ctx.lang) {
-        Some(EscapeSpec {
-            rule_id: "escape-jvm-reflection-bypass",
-            kind: EscapeHatchKind::ReflectionBypass,
-            message: "Disallow bypassing encapsulation via `setAccessible(true)`, `trySetAccessible()`, or `isAccessible = true`",
-            reason: None,
-        })
+        Some(EscapeSpec::new("escape-jvm-reflection-bypass", EscapeHatchKind::ReflectionBypass, "Disallow bypassing encapsulation via `setAccessible(true)`, `trySetAccessible()`, or `isAccessible = true`"))
     } else {
         None
     };

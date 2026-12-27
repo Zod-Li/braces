@@ -1,5 +1,5 @@
 use crate::NewtypeFacts;
-use crate::type_unwrap::{skip_type_literal_quote, split_top_level_type_args};
+use crate::type_lex::{skip_type_literal_quote, split_top_level_args};
 use crate::type_utils::{is_rust_lifetime_arg, split_outer_generic, strip_outer_parens};
 
 /// Rewrites standalone type-parameter identifiers in `body` into positional `$0`/`$1` template
@@ -30,12 +30,14 @@ pub fn templatize_type_params_with_defaults(
     let mut i = 0usize;
     while i < bytes.len() {
         if let Some(next) = skip_type_literal_quote(bytes, i) {
-            out.push_str(&body[i..next]);
+            if let Some(seg) = body.get(i..next) {
+                out.push_str(seg);
+            }
             i = next;
         } else if is_ident_start(bytes[i]) {
             i = push_templatized_ident(body, i, params, &placeholders, &mut out);
         } else {
-            let ch = body[i..].chars().next().unwrap_or(' ');
+            let ch = body.get(i..).and_then(|s| s.chars().next()).unwrap_or(' ');
             out.push(ch);
             i += ch.len_utf8();
         }
@@ -69,9 +71,9 @@ fn push_templatized_ident(
     while end < bytes.len() && is_ident_cont(bytes[end]) {
         end += 1;
     }
-    let ident = &body[start..end];
-    let preceded_by_dot_or_tick = start > 0 && matches!(bytes[start - 1], b'.' | b'\'');
-    if !preceded_by_dot_or_tick
+    let ident = body.get(start..end).unwrap_or("");
+    let preceded_by_sigil = start > 0 && matches!(bytes[start - 1], b'.' | b'\'' | b'$' | b':');
+    if !preceded_by_sigil
         && let Some(idx) = params.iter().position(|(p, _)| p == ident)
     {
         out.push_str(&placeholders[idx]);
@@ -94,7 +96,7 @@ pub fn substitute_type_template(template: &str, applied_type: &str) -> Option<St
     }
     let args: Vec<&str> = split_outer_generic(strip_outer_parens(applied_type.trim()))
         .map(|(_, inner)| {
-            split_top_level_type_args(inner)
+            split_top_level_args(inner, b',')
                 .into_iter()
                 .filter(|a| !is_rust_lifetime_arg(a))
                 .collect()
@@ -147,7 +149,9 @@ fn expand_template_with_args(template: &str, args: &[&str], depth: u8) -> Option
     let mut i = 0usize;
     while i < bytes.len() {
         if let Some(next) = skip_type_literal_quote(bytes, i) {
-            out.push_str(&template[i..next]);
+            if let Some(seg) = template.get(i..next) {
+                out.push_str(seg);
+            }
             i = next;
             continue;
         }
@@ -155,7 +159,10 @@ fn expand_template_with_args(template: &str, args: &[&str], depth: u8) -> Option
             i = expand_single_placeholder(template, i, args, depth, &mut out)?;
             continue;
         }
-        let ch = template[i..].chars().next().unwrap_or(' ');
+        let ch = template
+            .get(i..)
+            .and_then(|s| s.chars().next())
+            .unwrap_or(' ');
         out.push(ch);
         i += ch.len_utf8();
     }
@@ -177,7 +184,7 @@ fn expand_single_placeholder(
     while end < bytes.len() && bytes[end].is_ascii_digit() {
         end += 1;
     }
-    let idx = template[i + 1..end].parse::<usize>().ok()?;
+    let idx = template.get(i + 1..end)?.parse::<usize>().ok()?;
     out.push_str(args.get(idx)?);
     Some(end)
 }
@@ -197,12 +204,13 @@ fn expand_defaulted_placeholder(
     if bytes.get(eq) != Some(&b'=') {
         return None;
     }
-    let idx = template[i + 2..eq].parse::<usize>().ok()?;
+    let idx = template.get(i + 2..eq)?.parse::<usize>().ok()?;
     let close = find_matching_brace(bytes, eq + 1)?;
     if let Some(arg) = args.get(idx) {
         out.push_str(arg);
     } else {
-        let def_expanded = expand_template_with_args(&template[eq + 1..close], args, depth + 1)?;
+        let inner = template.get(eq + 1..close)?;
+        let def_expanded = expand_template_with_args(inner, args, depth + 1)?;
         out.push_str(&def_expanded);
     }
     Some(close + 1)

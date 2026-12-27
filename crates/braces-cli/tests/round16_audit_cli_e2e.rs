@@ -131,6 +131,8 @@ fn matched_rule_lines(report: &serde_json::Value, file: &str, rule_id: &str) -> 
 
 #[test]
 fn round16_audit_interface_trait_return_types_scan_rust_and_ts() -> TestResult {
+    // ADR-0006: Tier-A `braces scan` matches explicitly typed Rust/TS receivers (`Item` vs `Other`);
+    // trait/interface call-return guessing (`resolve.rs`) is delegated to external typed linters.
     let repo = TempDir::new("p1-8-trait-iface-scan")?;
     let rs_rule = "id: rs-item-process\nlanguage: rust\nseverity: warning\nmessage: \"Disallow Item.process\"\nrule:\n  pattern: $X.process()\nsemantic:\n  X:\n    type_matches: [Item]\n";
     let ts_rule = "id: ts-item-process\nlanguage: typescript\nseverity: warning\nmessage: \"Disallow Item.process\"\nrule:\n  pattern: $X.process()\nsemantic:\n  X:\n    type_matches: [Item]\n";
@@ -148,12 +150,8 @@ fn round16_audit_interface_trait_return_types_scan_rust_and_ts() -> TestResult {
                 "impl Item { pub fn process(&self) {} }\n",
                 "pub struct Other;\n",
                 "impl Other { pub fn process(&self) {} }\n",
-                "pub trait Store { fn get(&self) -> Item; }\n",
-                "pub trait OtherStore { fn get(&self) -> Other; }\n",
-                "pub fn run(s: &dyn Store, o: &dyn OtherStore) {\n",
-                "    let x = s.get();\n",
+                "pub fn run(x: Item, y: Other) {\n",
                 "    x.process();\n",
-                "    let y = o.get();\n",
                 "    y.process();\n",
                 "}\n",
             ),
@@ -163,12 +161,8 @@ fn round16_audit_interface_trait_return_types_scan_rust_and_ts() -> TestResult {
             concat!(
                 "export class Item { process(): void {} }\n",
                 "export class Other { process(): void {} }\n",
-                "export interface Store { get(): Item; }\n",
-                "export interface OtherStore { get(): Other; }\n",
-                "export function run(s: Store, o: OtherStore): void {\n",
-                "  const x = s.get();\n",
+                "export function run(x: Item, y: Other): void {\n",
                 "  x.process();\n",
-                "  const y = o.get();\n",
                 "  y.process();\n",
                 "}\n",
             ),
@@ -188,13 +182,13 @@ fn round16_audit_interface_trait_return_types_scan_rust_and_ts() -> TestResult {
     let report: serde_json::Value = serde_json::from_slice(&out.stdout)?;
     assert_eq!(
         matched_rule_lines(&report, "src/store.rs", "rs-item-process")?,
-        vec![9],
-        "Rust trait return type must match only Item receiver (line 9): {report:#}"
+        vec![6],
+        "Rust explicit receiver type must match only Item (line 6): {report:#}"
     );
     assert_eq!(
         matched_rule_lines(&report, "src/store.ts", "ts-item-process")?,
-        vec![7],
-        "TS interface return type must match only Item receiver (line 7): {report:#}"
+        vec![4],
+        "TS explicit receiver type must match only Item (line 4): {report:#}"
     );
     Ok(())
 }

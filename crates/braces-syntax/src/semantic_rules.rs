@@ -4,9 +4,7 @@ use ast_grep_core::NodeMatch;
 use ast_grep_core::tree_sitter::StrDoc;
 use serde::{Deserialize, Serialize};
 
-pub use crate::type_infer::{
-    ScopedTypeEnv, TypeEnvContext, TypeEnvImportMode, WorkspaceTypeIndex,
-};
+pub use crate::type_infer::{ScopedTypeEnv, TypeEnvContext, TypeEnvImportMode};
 use crate::ast_utils::is_non_comment_named;
 use crate::{BracesLang, SyntaxError};
 

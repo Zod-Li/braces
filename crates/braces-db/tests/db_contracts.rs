@@ -5,8 +5,8 @@ use std::thread;
 
 use braces_db::{CacheTelemetry, SlotCache, resolve_cache_dir};
 use braces_ir::{
-    CachedFileUnit, DiagnosticFinding, FileEntropyReport, FileSemanticFacts, FileSigSummary,
-    FindingCategory, Severity, SourceSpan, StableFingerprint, TestAssertionFileCount,
+    CachedFileUnit, DiagnosticFinding, FileEntropyReport, FileSemanticFacts, FindingCategory,
+    Severity, SourceSpan, StableFingerprint, TestAssertionFileCount,
 };
 use redb::Database;
 
@@ -152,71 +152,62 @@ fn slot_cache_put_get_stats_and_persistence() -> TestResult {
 }
 
 #[test]
-fn slot_cache_sig_slots_any_list_prune_and_toolchain_pass() -> TestResult {
-    let tmp = TempDir::new("sig-v3")?;
+fn slot_cache_prune_and_toolchain_pass() -> TestResult {
+    let tmp = TempDir::new("unit-v3")?;
     let cache_dir = tmp.path.join("cache-v3");
     let cache_str = cache_dir.to_str().ok_or("non-utf8 cache dir")?;
 
     let cache = SlotCache::open_lossy(&tmp.path, Some(cache_str));
     let mut tel = CacheTelemetry::default();
-    assert_eq!(cache.get_sig_slots(&[]).len(), 0);
-    assert_eq!(cache.get_any_sig_slots(&[]).len(), 0);
-    assert_eq!(cache.list_all_sig_slots().len(), 0);
+    assert_eq!(cache.get_unit_slots(&[]).len(), 0);
 
-    let sig_key_a = test_slot_key("cfg1", "src/a.rs", "pub fn a() {}");
-    let sig_key_b = test_slot_key("cfg1", "src/b.rs", "pub fn b() {}");
-    let sig_a = FileSigSummary {
-        file_path: "src/a.rs".to_owned(),
-        package: "core".to_owned(),
-        ..FileSigSummary::default()
+    let key_a = test_slot_key("cfg1", "src/a.rs", "pub fn a() {}");
+    let key_b = test_slot_key("cfg1", "src/b.rs", "pub fn b() {}");
+    let unit_a = CachedFileUnit {
+        findings: Vec::new(),
+        entropy: None,
+        assertions: None,
+        semantic: FileSemanticFacts {
+            file_path: "src/a.rs".to_owned(),
+            language: "rust".to_owned(),
+            package: "core".to_owned(),
+            ..FileSemanticFacts::default()
+        },
     };
-    let sig_b = FileSigSummary {
-        file_path: "src/b.rs".to_owned(),
-        package: "core".to_owned(),
-        ..FileSigSummary::default()
+    let unit_b = CachedFileUnit {
+        findings: Vec::new(),
+        entropy: None,
+        assertions: None,
+        semantic: FileSemanticFacts {
+            file_path: "src/b.rs".to_owned(),
+            language: "rust".to_owned(),
+            package: "core".to_owned(),
+            ..FileSemanticFacts::default()
+        },
     };
-    cache.try_put_sig_slots(
+    cache.try_put_unit_slots(
         &[
-            ("src/a.rs".to_owned(), sig_key_a.clone(), sig_a.clone()),
-            ("src/b.rs".to_owned(), sig_key_b.clone(), sig_b.clone()),
+            ("src/a.rs".to_owned(), key_a.clone(), unit_a),
+            ("src/b.rs".to_owned(), key_b.clone(), unit_b),
         ],
         &mut tel,
     );
     assert!(!tel.write_skipped_contention);
 
-    let got_sigs = cache.get_sig_slots(&[
-        ("src/a.rs".to_owned(), sig_key_a.clone()),
-        ("src/b.rs".to_owned(), sig_key_b.clone()),
-    ]);
-    assert_eq!(got_sigs.len(), 2);
-    assert_eq!(got_sigs.get("src/a.rs"), Some(&sig_a));
-    assert_eq!(got_sigs.get("src/b.rs"), Some(&sig_b));
-
-    let any_sigs = cache.get_any_sig_slots(&["src/b.rs".to_owned(), "src/none.rs".to_owned()]);
-    assert_eq!(any_sigs.len(), 1);
-    assert_eq!(any_sigs.get("src/b.rs"), Some(&sig_b));
-    assert!(!any_sigs.contains_key("src/none.rs"));
-
-    let all_sigs = cache.list_all_sig_slots();
-    assert_eq!(all_sigs.len(), 2);
-
-    // Pruning when all paths are active is a zero-write no-op.
     let all_active = BTreeSet::from(["src/a.rs".to_owned(), "src/b.rs".to_owned()]);
     assert_eq!(cache.try_prune_stale_paths(&all_active, &mut tel), 0);
 
-    // Prune `src/b.rs` and verify it is removed.
     let active = BTreeSet::from(["src/a.rs".to_owned()]);
     let pruned = cache.try_prune_stale_paths(&active, &mut tel);
     assert_eq!(pruned, 1);
-    let after_prune = cache.get_sig_slots(&[
-        ("src/a.rs".to_owned(), sig_key_a),
-        ("src/b.rs".to_owned(), sig_key_b),
+    let after_prune = cache.get_unit_slots(&[
+        ("src/a.rs".to_owned(), key_a),
+        ("src/b.rs".to_owned(), key_b),
     ]);
     assert_eq!(after_prune.len(), 1);
     assert!(after_prune.contains_key("src/a.rs"));
     assert!(!after_prune.contains_key("src/b.rs"));
 
-    // Toolchain pass cache roundtrip.
     assert!(!cache.check_toolchain_pass("tc:0:cargo", "merkle-v1"));
     cache.try_record_toolchain_pass("tc:0:cargo", "merkle-v1", &mut tel);
     assert!(cache.check_toolchain_pass("tc:0:cargo", "merkle-v1"));
@@ -232,7 +223,6 @@ fn slot_cache_concurrent_readers_contention_skip_and_dir_resolution() -> TestRes
     let cache_dir = tmp.path.join("cache-lock");
     let cache_str = cache_dir.to_str().ok_or("non-utf8 cache dir")?.to_owned();
 
-    // Verify `resolve_cache_dir` honors explicit absolute/relative paths, `.git/braces`, and temp fallback.
     assert_eq!(resolve_cache_dir(&tmp.path, Some(&cache_str)), cache_dir);
     assert_eq!(
         resolve_cache_dir(&tmp.path, Some(".custom-cache")),
@@ -246,33 +236,37 @@ fn slot_cache_concurrent_readers_contention_skip_and_dir_resolution() -> TestRes
     let git_cache_dir = resolve_cache_dir(&git_repo.path, None);
     assert!(git_cache_dir.ends_with(".git/braces"));
 
-    // Seed initial database.
     let seed = SlotCache::open_lossy(&tmp.path, Some(&cache_str));
     let mut seed_tel = CacheTelemetry::default();
     let key = test_slot_key("cfg1", "src/shared.rs", "pub fn shared() {}");
-    let sig = FileSigSummary {
-        file_path: "src/shared.rs".to_owned(),
-        package: "core".to_owned(),
-        ..FileSigSummary::default()
+    let unit = CachedFileUnit {
+        findings: Vec::new(),
+        entropy: None,
+        assertions: None,
+        semantic: FileSemanticFacts {
+            file_path: "src/shared.rs".to_owned(),
+            language: "rust".to_owned(),
+            package: "core".to_owned(),
+            ..FileSemanticFacts::default()
+        },
     };
-    seed.try_put_sig_slots(
-        &[("src/shared.rs".to_owned(), key.clone(), sig.clone())],
+    seed.try_put_unit_slots(
+        &[("src/shared.rs".to_owned(), key.clone(), unit.clone())],
         &mut seed_tel,
     );
     assert!(!seed_tel.write_skipped_contention);
     let db_path = seed.db_path().to_path_buf();
     drop(seed);
 
-    // Multiple concurrent read-only handles must read without lock errors.
     let mut handles = Vec::new();
     for _ in 0..4 {
         let root = tmp.path.clone();
         let cdir = cache_str.clone();
         let k = key.clone();
-        let expected = sig.clone();
+        let expected = unit.clone();
         handles.push(thread::spawn(move || {
             let reader = SlotCache::open_lossy(&root, Some(&cdir));
-            let got = reader.get_sig_slots(&[("src/shared.rs".to_owned(), k)]);
+            let got = reader.get_unit_slots(&[("src/shared.rs".to_owned(), k)]);
             got.get("src/shared.rs") == Some(&expected)
         }));
     }
@@ -281,12 +275,11 @@ fn slot_cache_concurrent_readers_contention_skip_and_dir_resolution() -> TestRes
         assert!(ok, "concurrent SlotCache reader must hit cached slot");
     }
 
-    // Hold an exclusive redb write handle to simulate contention; SlotCache write must skip cleanly.
     let exclusive_writer = Database::open(&db_path)?;
     let contended = SlotCache::open_lossy(&tmp.path, Some(&cache_str));
     let mut tel = CacheTelemetry::default();
-    contended.try_put_sig_slots(
-        &[("src/other.rs".to_owned(), "k2".to_owned(), sig)],
+    contended.try_put_unit_slots(
+        &[("src/other.rs".to_owned(), "k2".to_owned(), unit)],
         &mut tel,
     );
     assert!(
@@ -295,9 +288,8 @@ fn slot_cache_concurrent_readers_contention_skip_and_dir_resolution() -> TestRes
     );
     drop(exclusive_writer);
 
-    // After exclusive writer releases lock, subsequent reads still see the original entry intact.
     let after = SlotCache::open_lossy(&tmp.path, Some(&cache_str));
-    assert_eq!(after.get_sig_slots(&[("src/shared.rs".to_owned(), key)]).len(), 1);
+    assert_eq!(after.get_unit_slots(&[("src/shared.rs".to_owned(), key)]).len(), 1);
     assert_eq!(after.stats().entries, 1);
 
     Ok(())

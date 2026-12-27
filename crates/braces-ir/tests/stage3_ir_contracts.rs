@@ -1,4 +1,4 @@
-use braces_ir::{BracesManifest, FormalConfig, FormalProfile, SandboxConfig, SandboxRole};
+use braces_ir::{BracesManifest, FormalConfig, FormalProfile, SandboxConfig, Principal};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -90,14 +90,14 @@ fn sandbox_default_control_plane_and_roles_lock_formal_tools_and_specs() {
             "control_plane_paths missing `{required}`"
         );
     }
-    let worker = cfg.policy_for_role(SandboxRole::Worker);
+    let worker = cfg.policy_for_role(Principal::Implementer);
     for required in [".braces/tools/**", "tools/**/*.jar"] {
         assert!(
             worker.deny_write.iter().any(|p| p == required),
             "Worker deny_write missing `{required}`"
         );
     }
-    let blind_tdd = cfg.policy_for_role(SandboxRole::BlindTdd);
+    let blind_tdd = cfg.policy_for_role(Principal::BlindTester);
     for required in [".braces/tools/**", "tools/**/*.jar", "**/*.tla", "**/*.cfg"] {
         assert!(
             blind_tdd.deny_write.iter().any(|p| p == required),

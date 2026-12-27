@@ -5,9 +5,20 @@ use std::path::Path;
 use ast_grep_config::{CombinedScan, GlobalRules, RuleCollection, RuleConfig};
 use ast_grep_core::tree_sitter::StrDoc;
 use ast_grep_core::{AstGrep, Node};
+use braces_ir::Severity;
 use braces_syntax::{BracesLang, ScopedTypeEnv, SemanticBlock, matches_semantic_constraints};
+use serde::{Deserialize, Serialize};
 
-use crate::synthesizer::LearnRequest;
+/// Input counterexample pair (`bad` violating pattern -> `good` compliant pattern).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LearnRequest {
+    pub rule_id: String,
+    pub lang: BracesLang,
+    pub bad_snippet: String,
+    pub good_snippet: String,
+    pub message: String,
+    pub severity: Severity,
+}
 
 const CANDIDATE_METAVARS: &[&str] = &["X", "Y", "Z", "W", "V0", "V1", "V2", "V3"];
 

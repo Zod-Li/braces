@@ -1,14 +1,7 @@
-mod dead_report;
-mod deprecated_hygiene;
+mod intra_pkg_cycle;
 mod leaky_barrel;
 mod policy;
-mod reachability;
-mod rta;
 mod seam_tree;
-mod symbol_graph;
-mod symbol_resolve;
-mod type_hierarchy;
-mod wildcard_reexport;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -20,12 +13,12 @@ use petgraph::graph::DiGraph;
 
 use crate::SemanticError;
 
+use self::intra_pkg_cycle::detect_intra_package_cycles;
+use self::leaky_barrel::check_leaky_barrel_wildcards;
 use self::policy::{
     EdgePolicyCtx, check_edge_policies, check_forbidden_imports,
     check_member_binding_seam_bypasses, make_dag_finding,
 };
-use self::leaky_barrel::check_leaky_barrel_wildcards;
-use self::reachability::detect_unreachable_symbols;
 use self::seam_tree::PackageModuleTree;
 
 /// Summary of architectural DAG, seam firewall, and reachability checks.
@@ -68,7 +61,8 @@ pub fn analyze_architecture_dag_with_extra_edges(
         report.edges_count = internal_edges.len();
         let (cycle_edges, cycle_count) =
             detect_package_cycles(&internal_edges, &mut report.findings);
-        report.cycle_count = cycle_count;
+        let intra_cycles = detect_intra_package_cycles(&prod_facts, &mut report.findings);
+        report.cycle_count = cycle_count.saturating_add(intra_cycles);
         let policy_ctx = EdgePolicyCtx {
             ranks: &layer_ranks,
             cycle_edges: &cycle_edges,
@@ -81,29 +75,34 @@ pub fn analyze_architecture_dag_with_extra_edges(
         check_forbidden_imports(&all_edges, &prod_facts, cfg, &mut report.findings);
     }
 
-    if cfg.enforce_entrypoint_reachability {
-        let ep_globs = resolve_effective_root_globs(&prod_facts, &cfg.entrypoints)?;
-        let pkg_reach = build_transitive_pkg_deps(&internal_edges);
-        let dead = detect_unreachable_symbols(&prod_facts, &ep_globs, &public_root_globs, &pkg_reach);
-        report.dead_symbols_count = dead.len();
-        report.findings.extend(dead);
-    }
-
     Ok(report)
+}
+
+/// Fast package-level cycle detection (Tarjan SCC) over full-workspace package edges.
+///
+/// Designed for `braces check --slice` (Tier-A): detects same-layer cross-package cycles
+/// deterministically even when only a single modified file is scanned.
+#[must_use]
+pub fn detect_cross_package_cycles(
+    pkg_edges: &[ImportEdge],
+    cfg: &DagConfig,
+) -> Vec<DiagnosticFinding> {
+    let mut known: BTreeSet<String> = build_layer_rank_map(cfg).into_keys().collect();
+    for edge in pkg_edges {
+        let src = norm_pkg(&edge.source_package);
+        if !src.is_empty() && src != "<root>" {
+            known.insert(src);
+        }
+    }
+    let edge_refs: Vec<&ImportEdge> = pkg_edges.iter().collect();
+    let internal = filter_internal_edges(&edge_refs, &known);
+    let mut findings = Vec::new();
+    let _ = detect_package_cycles(&internal, &mut findings);
+    findings
 }
 
 pub(crate) fn norm_pkg(raw: &str) -> String {
     raw.trim().replace('_', "-")
-}
-
-pub(crate) fn pkg_can_reach(
-    src_pkg: &str,
-    dst_pkg: &str,
-    pkg_reach: &BTreeMap<String, BTreeSet<String>>,
-) -> bool {
-    let s = norm_pkg(src_pkg);
-    let d = norm_pkg(dst_pkg);
-    s == d || pkg_reach.get(&s).is_some_and(|set| set.contains(&d))
 }
 
 fn build_layer_rank_map(cfg: &DagConfig) -> BTreeMap<String, (String, u32)> {
@@ -291,36 +290,6 @@ fn record_cycle_edges(
             ));
         }
     }
-}
-
-fn build_transitive_pkg_deps(edges: &[&ImportEdge]) -> BTreeMap<String, BTreeSet<String>> {
-    let mut direct: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for e in edges {
-        direct
-            .entry(norm_pkg(&e.source_package))
-            .or_default()
-            .insert(norm_pkg(&e.target_package));
-    }
-    direct
-        .keys()
-        .map(|src| (src.clone(), bfs_pkg_closure(src, &direct)))
-        .collect()
-}
-
-fn bfs_pkg_closure(src: &str, direct: &BTreeMap<String, BTreeSet<String>>) -> BTreeSet<String> {
-    let mut seen = BTreeSet::new();
-    let mut q = VecDeque::from([src.to_string()]);
-    while let Some(cur) = q.pop_front() {
-        let Some(nexts) = direct.get(&cur) else {
-            continue;
-        };
-        for nxt in nexts {
-            if seen.insert(nxt.clone()) {
-                q.push_back(nxt.clone());
-            }
-        }
-    }
-    seen
 }
 
 fn resolve_effective_root_globs(

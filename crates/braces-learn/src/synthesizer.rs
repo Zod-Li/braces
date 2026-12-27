@@ -8,6 +8,7 @@ use braces_syntax::{BracesLang, extract_l2_rule_metadata, is_non_comment_named};
 use serde::{Deserialize, Serialize};
 
 use crate::LearnError;
+pub use crate::semantic_synth::LearnRequest;
 use crate::semantic_synth::{
     count_semantic_matches, generalize_differing_leaf, render_semantic_yaml_block,
     render_test_yaml, serde_saphyr_quote, try_synthesize_semantic_block,
@@ -18,17 +19,11 @@ const KEYWORDS: &[&str] = &[
     "new", "return", "let", "var", "const", "def", "fn", "func", "self", "this", "true", "false",
     "null", "none", "None", "True", "False", "if", "else", "for", "while", "async", "await",
 ];
-
-/// Input counterexample pair (`bad` violating pattern -> `good` compliant pattern).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LearnRequest {
-    pub rule_id: String,
-    pub lang: BracesLang,
-    pub bad_snippet: String,
-    pub good_snippet: String,
-    pub message: String,
-    pub severity: Severity,
-}
+const ANCHORED_API_SYMBOLS: &[&str] = &[
+    "yaml", "pickle", "marshal", "shelve", "eval", "exec", "subprocess", "os", "shutil",
+    "tempfile", "hashlib", "md5", "sha1", "xml", "sqlite3", "child_process", "vm", "fs",
+    "transmute", "system", "popen", "loads", "load", "deserialize", "unsafe",
+];
 
 /// Self-verified YAML rule and paired `valid`/`invalid` rule tests synthesized from a counterexample pair.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +54,7 @@ struct SynthesisCandidates<'a> {
 
 /// Synthesizes a sound, anti-unified `ast-grep` YAML rule + persuasive counterexample `description` + self-tests.
 pub fn synthesize_rule_from_pair(req: &LearnRequest) -> Result<SynthesizedRuleBundle, LearnError> {
+    crate::backtest::validate_rule_id(&req.rule_id)?;
     if req.bad_snippet.trim() == req.good_snippet.trim() {
         return Err(LearnError::Synthesis(
             "bad_snippet and good_snippet must differ".to_string(),
@@ -260,7 +256,7 @@ fn classify_lower_ident(cur: &Node<'_, StrDoc<BracesLang>>, text: String) -> Opt
     let ok = cur.children().count() == 0
         && matches!(kind.as_ref(), "identifier" | "simple_identifier")
         && text.chars().next().is_some_and(|c| c.is_ascii_lowercase())
-        && !is_callee_or_property(cur);
+        && !is_anchored_symbol(cur, &text);
     ok.then_some(text)
 }
 
@@ -272,7 +268,7 @@ fn classify_const_or_literal(cur: &Node<'_, StrDoc<BracesLang>>, text: String) -
     let is_const = cur.children().count() == 0
         && matches!(kind.as_ref(), "identifier" | "simple_identifier")
         && is_upper_snake_constant(&text)
-        && !is_callee_or_property(cur);
+        && !is_anchored_symbol(cur, &text);
     is_const.then_some(text)
 }
 
@@ -307,25 +303,116 @@ fn is_scalar_literal_kind(kind: &str) -> bool {
     )
 }
 
-fn is_callee_or_property(node: &Node<'_, StrDoc<BracesLang>>) -> bool {
+fn is_anchored_symbol(node: &Node<'_, StrDoc<BracesLang>>, trimmed: &str) -> bool {
+    if ANCHORED_API_SYMBOLS.contains(&trimmed) {
+        return true;
+    }
+    is_declaration_name(node, trimmed)
+        || is_call_target_or_receiver(node, trimmed)
+        || is_import_symbol(node)
+}
+
+fn is_declaration_name(node: &Node<'_, StrDoc<BracesLang>>, trimmed: &str) -> bool {
+    let Some(parent) = node.parent() else {
+        return false;
+    };
+    let is_decl = matches!(
+        parent.kind().as_ref(),
+        "function_definition"
+            | "function_item"
+            | "function_declaration"
+            | "method_definition"
+            | "method_declaration"
+            | "class_definition"
+            | "class_declaration"
+            | "struct_item"
+            | "enum_item"
+            | "trait_item"
+            | "type_spec"
+    );
+    is_decl
+        && parent
+            .field("name")
+            .is_some_and(|n| n.text().trim() == trimmed)
+}
+
+fn is_call_target_or_receiver(node: &Node<'_, StrDoc<BracesLang>>, trimmed: &str) -> bool {
     let Some(parent) = node.parent() else {
         return false;
     };
     let pk = parent.kind();
-    let text = node.text();
-    let trimmed = text.trim();
-    if matches!(pk.as_ref(), "call_expression" | "method_invocation" | "call")
-        && let Some(func) = parent.field("function").or_else(|| parent.field("name"))
-    {
-        return func.text().trim() == trimmed;
+    if matches!(pk.as_ref(), "call_expression" | "method_invocation" | "call") {
+        let is_func = parent
+            .field("function")
+            .or_else(|| parent.field("name"))
+            .is_some_and(|f| f.text().trim() == trimmed);
+        let is_obj = parent
+            .field("object")
+            .is_some_and(|o| o.text().trim() == trimmed);
+        return is_func || is_obj;
     }
-    if matches!(pk.as_ref(), "attribute" | "field_expression" | "member_expression")
-        && let Some(prop) = parent
+    if matches!(
+        pk.as_ref(),
+        "attribute"
+            | "field_expression"
+            | "member_expression"
+            | "selector_expression"
+            | "scoped_identifier"
+    ) {
+        let is_prop = parent
             .field("attribute")
             .or_else(|| parent.field("field"))
             .or_else(|| parent.field("property"))
-    {
-        return prop.text().trim() == trimmed;
+            .or_else(|| parent.field("name"))
+            .is_some_and(|p| p.text().trim() == trimmed);
+        if is_prop {
+            return true;
+        }
+        return is_part_of_call_callee(&parent);
+    }
+    false
+}
+
+fn is_part_of_call_callee(member_node: &Node<'_, StrDoc<BracesLang>>) -> bool {
+    let mut cur = member_node.clone();
+    while let Some(parent) = cur.parent() {
+        let pk = parent.kind();
+        if matches!(pk.as_ref(), "call_expression" | "method_invocation" | "call") {
+            return parent
+                .field("function")
+                .is_some_and(|f| f.range() == cur.range());
+        }
+        if matches!(
+            pk.as_ref(),
+            "attribute"
+                | "field_expression"
+                | "member_expression"
+                | "selector_expression"
+                | "scoped_identifier"
+        ) {
+            cur = parent;
+            continue;
+        }
+        break;
+    }
+    false
+}
+
+fn is_import_symbol(node: &Node<'_, StrDoc<BracesLang>>) -> bool {
+    let mut cur = node.parent();
+    while let Some(parent) = cur {
+        if matches!(
+            parent.kind().as_ref(),
+            "import_statement"
+                | "import_from_statement"
+                | "dotted_name"
+                | "aliased_import"
+                | "use_declaration"
+                | "import_declaration"
+        ) {
+            return true;
+        }
+        cur = parent.parent();
     }
     false
 }
@@ -342,14 +429,14 @@ fn generalize_snippet(
     let mut edits = Vec::new();
     for cur in root.dfs() {
         let kind = cur.kind();
+        let text = cur.text().trim().to_string();
         let is_lit = is_scalar_literal_kind(kind.as_ref());
         let is_ident = cur.children().count() == 0
             && matches!(kind.as_ref(), "identifier" | "simple_identifier")
-            && !is_callee_or_property(&cur);
+            && !is_anchored_symbol(&cur, &text);
         if !is_lit && !is_ident {
             continue;
         }
-        let text = cur.text().trim().to_string();
         if let Some(meta) = mapping.get(&text) {
             let range = cur.range();
             let rel_s = range.start.saturating_sub(base_offset);

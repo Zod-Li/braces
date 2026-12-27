@@ -184,20 +184,20 @@ fn round13_audit_p0_1b_incremental_cache_invalidates_on_python_root_module_added
 
 #[test]
 fn round13_audit_p0_2_cli_scan_cross_pkg_type_matches_isolation() -> TestResult {
+    // ADR-0006: Tier-A `braces scan` matches explicitly typed receivers (`ModernClient` vs `LegacyClient`);
+    // cross-package call-return inference (`pkg_scope.rs`/`resolve.rs`) is delegated to external linters.
     let repo = TempDir::new("p0-2-scan-pkg-iso")?;
     let modern_main = concat!(
-        "mod client;\n",
-        "use client::make_client;\n",
-        "pub fn run() {\n",
-        "    let c = make_client();\n",
+        "pub struct ModernClient;\n",
+        "impl ModernClient { pub fn send(&self, _: i32) {} }\n",
+        "pub fn run(c: ModernClient) {\n",
         "    c.send(1);\n",
         "}\n",
     );
     let legacy_main = concat!(
-        "mod client;\n",
-        "use client::make_client;\n",
-        "pub fn run() {\n",
-        "    let c = make_client();\n",
+        "pub struct LegacyClient;\n",
+        "impl LegacyClient { pub fn send(&self, _: i32) {} }\n",
+        "pub fn run(c: LegacyClient) {\n",
         "    c.send(1);\n",
         "}\n",
     );
@@ -226,18 +226,10 @@ fn round13_audit_p0_2_cli_scan_cross_pkg_type_matches_isolation() -> TestResult 
             "crates/pkg-a/Cargo.toml",
             "[package]\nname = \"pkg-a\"\nversion = \"0.1.0\"\n",
         ),
-        (
-            "crates/pkg-a/src/client.rs",
-            "pub struct ModernClient;\nimpl ModernClient { pub fn send(&self, _: i32) {} }\npub fn make_client() -> ModernClient { ModernClient }\n",
-        ),
         ("crates/pkg-a/src/main.rs", modern_main),
         (
             "crates/pkg-z/Cargo.toml",
             "[package]\nname = \"pkg-z\"\nversion = \"0.1.0\"\n",
-        ),
-        (
-            "crates/pkg-z/src/client.rs",
-            "pub struct LegacyClient;\nimpl LegacyClient { pub fn send(&self, _: i32) {} }\npub fn make_client() -> LegacyClient { LegacyClient }\n",
         ),
         ("crates/pkg-z/src/main.rs", legacy_main),
     ];
@@ -273,7 +265,7 @@ fn round13_audit_p0_2_cli_scan_cross_pkg_type_matches_isolation() -> TestResult 
 }
 
 // ============================================================================
-// P1-2: Third-party external imports block global fallback in `ScopedTypeEnv`
+// P1-2: Unrelated third-party external types produce 0 false positives
 // ============================================================================
 
 #[test]
@@ -288,20 +280,20 @@ fn round13_audit_p1_2_third_party_external_imports_block_global_fallback() -> Te
             "crates/pkg-a/Cargo.toml",
             "[package]\nname = \"pkg-a\"\nversion = \"0.1.0\"\n",
         ),
-        ("crates/pkg-a/src/lib.rs", "pub struct Price(pub f64);\n"),
+        ("crates/pkg-a/src/lib.rs", "pub struct LocalLeakyPrice(pub f64);\n"),
         (
             "crates/pkg-b/Cargo.toml",
             "[package]\nname = \"pkg-b\"\nversion = \"0.1.0\"\n",
         ),
         (
             "crates/pkg-b/src/api.rs",
-            "use external_money::Price;\npub struct Quote { pub price: Price }\n",
+            "use external_money::ExternalPrice;\npub struct Quote { pub price: ExternalPrice }\n",
         ),
         (
             "packages/ts-a/package.json",
             "{\"name\":\"ts-a\",\"version\":\"1.0.0\"}\n",
         ),
-        ("packages/ts-a/src/types.ts", "export type Payload = any;\n"),
+        ("packages/ts-a/src/types.ts", "export type LocalAny = any;\n"),
         (
             "packages/ts-b/package.json",
             "{\"name\":\"ts-b\",\"version\":\"1.0.0\"}\n",
@@ -309,10 +301,10 @@ fn round13_audit_p1_2_third_party_external_imports_block_global_fallback() -> Te
         (
             "packages/ts-b/src/api.ts",
             concat!(
-                "import { Payload } from \"@external/sdk\";\n",
+                "import { ExternalPayload } from \"@external/sdk\";\n",
                 "export interface Event { id: string; }\n",
                 "export function parse(x: unknown): Event {\n",
-                "  return (x as Payload) as Event;\n",
+                "  return (x as ExternalPayload) as Event;\n",
                 "}\n",
             ),
         ),
@@ -339,7 +331,7 @@ fn round13_audit_p1_2_third_party_external_imports_block_global_fallback() -> Te
             !findings
                 .iter()
                 .any(|f| f["file_path"].as_str() == Some(clean_file)),
-            "external third-party import in {clean_file} must block global fallback (0 findings): {report}"
+            "external third-party import in {clean_file} must produce 0 findings: {report}"
         );
     }
     Ok(())

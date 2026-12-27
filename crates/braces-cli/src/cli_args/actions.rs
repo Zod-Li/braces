@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use braces_ir::{FormalProfile, MutationReportFormat, SandboxRole};
+use braces_ir::{FormalProfile, MutationReportFormat, Principal};
 use braces_sandbox::HookPhase;
 use braces_wasm_host::CiProvider;
 use clap::{Subcommand, ValueEnum};
@@ -13,21 +13,28 @@ pub enum OutputFormat {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum RoleArg {
+    #[value(alias = "orchestrator")]
     Architect,
     Contract,
+    #[value(alias = "implementer")]
     Worker,
+    #[value(alias = "blind-tester")]
     BlindTdd,
     Verifier,
 }
 
-impl From<RoleArg> for SandboxRole {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum DispatchChannelArg {
+    Acp,
+    Print,
+}
+
+impl From<RoleArg> for Principal {
     fn from(value: RoleArg) -> Self {
         match value {
-            RoleArg::Architect => Self::Architect,
-            RoleArg::Contract => Self::Contract,
-            RoleArg::Worker => Self::Worker,
-            RoleArg::BlindTdd => Self::BlindTdd,
-            RoleArg::Verifier => Self::Verifier,
+            RoleArg::Architect | RoleArg::Contract | RoleArg::Verifier => Self::Orchestrator,
+            RoleArg::Worker => Self::Implementer,
+            RoleArg::BlindTdd => Self::BlindTester,
         }
     }
 }
@@ -88,10 +95,63 @@ impl From<CiProviderArg> for CiProvider {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Subcommand)]
+pub enum ContractsAction {
+    Check,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum CodemodTxModeArg {
+    PartialVerified,
+    Atomic,
+    DryRun,
+}
+
+impl CodemodTxModeArg {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::PartialVerified => "partial-verified",
+            Self::Atomic => "atomic",
+            Self::DryRun => "dry-run",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum CodemodAction {
+    Apply {
+        #[arg(long)]
+        spec: PathBuf,
+        #[arg(long, value_enum, default_value_t = CodemodTxModeArg::PartialVerified)]
+        tx_mode: CodemodTxModeArg,
+        #[arg(long)]
+        verify_cmd: Option<String>,
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
+    },
+    Rename {
+        #[arg(long)]
+        file: PathBuf,
+        #[arg(long)]
+        line: u32,
+        #[arg(long)]
+        col: u32,
+        #[arg(long)]
+        new_name: String,
+        #[arg(long)]
+        server: Option<String>,
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Subcommand)]
 pub enum RatchetAction {
     Init,
     Tighten,
     Stats,
+    SuppressAll,
+    PruneSuppressions,
 }
 
 #[derive(Debug, Clone, Subcommand)]
@@ -137,6 +197,15 @@ pub enum SandboxAction {
         dest: PathBuf,
         #[arg(long)]
         branch: Option<String>,
+    },
+    #[command(name = "__landlock-exec", hide = true)]
+    LandlockExec {
+        #[arg(long)]
+        work_dir: PathBuf,
+        #[arg(long)]
+        allow_read: Vec<PathBuf>,
+        #[arg(last = true, required = true)]
+        cmd: Vec<String>,
     },
 }
 
@@ -224,6 +293,27 @@ impl From<FormalProfileArg> for FormalProfile {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ProverDriverArg {
+    Kani,
+    Verus,
+    AeneasLean4,
+    Rocq,
+    Crosshair,
+}
+
+impl From<ProverDriverArg> for braces_formal::ProverDriver {
+    fn from(value: ProverDriverArg) -> Self {
+        match value {
+            ProverDriverArg::Kani => Self::Kani,
+            ProverDriverArg::Verus => Self::Verus,
+            ProverDriverArg::AeneasLean4 => Self::AeneasLean4,
+            ProverDriverArg::Rocq => Self::Rocq,
+            ProverDriverArg::Crosshair => Self::Crosshair,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Subcommand)]
 pub enum FormalAction {
     Inspect {
@@ -257,5 +347,33 @@ pub enum FormalAction {
         tlc_jar: Option<PathBuf>,
         #[arg(long)]
         no_cache: bool,
+    },
+    GenHarness {
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
+    },
+    Apalache {
+        #[arg(long)]
+        spec: PathBuf,
+        #[arg(long, default_value = "Init")]
+        init: String,
+        #[arg(long, default_value = "Next")]
+        next: String,
+        #[arg(long, default_value = "IndInv")]
+        ind_inv: String,
+        #[arg(long)]
+        expected_sha256: Option<String>,
+    },
+    Verify {
+        #[arg(long, value_enum)]
+        driver: ProverDriverArg,
+        #[arg(long)]
+        target: PathBuf,
+        #[arg(long)]
+        proof: Option<PathBuf>,
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
     },
 }

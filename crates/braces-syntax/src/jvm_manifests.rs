@@ -95,11 +95,13 @@ fn extract_pom_dependencies(raw: &str) -> Vec<(String, u32)> {
     let mut offset = 0usize;
     while let Some(start) = search.find("<dependency>") {
         let abs_start = offset + start;
-        let tail = &search[start + "<dependency>".len()..];
+        let Some(tail) = search.get(start + "<dependency>".len()..) else {
+            break;
+        };
         let Some(end) = tail.find("</dependency>") else {
             break;
         };
-        let block = &tail[..end];
+        let block = tail.get(..end).unwrap_or("");
         let group = extract_first_xml_tag(block, "groupId").unwrap_or_default();
         if let Some(artifact) = extract_first_xml_tag(block, "artifactId") {
             let line = line_number_at_offset(raw, abs_start);
@@ -111,7 +113,7 @@ fn extract_pom_dependencies(raw: &str) -> Vec<(String, u32)> {
             deps.push((coord, line));
         }
         let advance = start + "<dependency>".len() + end + "</dependency>".len();
-        search = &search[advance..];
+        search = search.get(advance..).unwrap_or("");
         offset += advance;
     }
     deps
@@ -120,14 +122,19 @@ fn extract_pom_dependencies(raw: &str) -> Vec<(String, u32)> {
 fn extract_gradle_project_refs(code: &str, line_no: u32, out: &mut Vec<(String, u32)>) {
     let mut rest = code;
     while let Some(pos) = rest.find("project(") {
-        rest = &rest[pos + "project(".len()..];
+        let Some(after) = rest.get(pos + "project(".len()..) else {
+            break;
+        };
+        rest = after;
         let trimmed = rest.trim_start();
         let quote = match trimmed.as_bytes().first() {
             Some(b'"') => '"',
             Some(b'\'') => '\'',
             _ => continue,
         };
-        if let Some((proj, tail)) = trimmed[1..].split_once(quote) {
+        if let Some(inner) = trimmed.get(1..)
+            && let Some((proj, tail)) = inner.split_once(quote)
+        {
             let clean = proj.trim();
             if !clean.is_empty() {
                 out.push((clean.to_string(), line_no));
@@ -171,8 +178,9 @@ fn extract_first_xml_tag(xml: &str, tag: &str) -> Option<String> {
     let open = format!("<{tag}>");
     let close = format!("</{tag}>");
     let start = xml.find(&open)? + open.len();
-    let end = xml[start..].find(&close)?;
-    let val = xml[start..start + end].trim();
+    let rest = xml.get(start..)?;
+    let end = rest.find(&close)?;
+    let val = rest.get(..end)?.trim();
     (!val.is_empty()).then(|| val.to_string())
 }
 
@@ -181,7 +189,7 @@ fn strip_xml_section(xml: &str, tag: &str) -> String {
     let close = format!("</{tag}>");
     let mut cur = xml.to_string();
     while let Some(s) = cur.find(&open) {
-        let Some(rel_e) = cur[s..].find(&close) else {
+        let Some(rel_e) = cur.get(s..).and_then(|rest| rest.find(&close)) else {
             break;
         };
         cur.replace_range(s..s + rel_e + close.len(), "");
@@ -192,7 +200,7 @@ fn strip_xml_section(xml: &str, tag: &str) -> String {
 fn strip_xml_comments(xml: &str) -> String {
     let mut cur = xml.to_string();
     while let Some(s) = cur.find("<!--") {
-        let Some(rel_e) = cur[s..].find("-->") else {
+        let Some(rel_e) = cur.get(s..).and_then(|rest| rest.find("-->")) else {
             break;
         };
         cur.replace_range(s..s + rel_e + 3, "");
@@ -201,6 +209,8 @@ fn strip_xml_comments(xml: &str) -> String {
 }
 
 fn line_number_at_offset(raw: &str, byte_offset: usize) -> u32 {
-    let prefix = &raw[..byte_offset.min(raw.len())];
-    u32::try_from(prefix.bytes().filter(|&b| b == b'\n').count() + 1).unwrap_or(1)
+    let end = byte_offset.min(raw.len());
+    let prefix = raw.as_bytes().get(..end).unwrap_or_default();
+    let newlines = prefix.iter().fold(0usize, |acc, &b| acc + usize::from(b == b'\n'));
+    u32::try_from(newlines + 1).unwrap_or(1)
 }

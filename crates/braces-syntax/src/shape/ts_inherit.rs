@@ -7,9 +7,10 @@ use crate::BracesLang;
 use crate::ast_utils::is_non_comment_named;
 use crate::type_infer::ScopedTypeEnv;
 
-use super::extract::{TypeFieldMeta, collect_ts_properties_from_container};
 use super::helpers::{is_nullable_type, peel_non_tuple_parens, unwrap_nullable_type};
-use super::sum_types::append_named_type_fields;
+use super::ts_fields::{
+    TypeFieldMeta, append_named_type_fields, collect_ts_properties_from_container,
+};
 
 /// Evaluates a TypeScript `extends_type_clause` using direct supertype children (never `.dfs()`).
 pub(super) fn collect_ts_extends_clause_fields(

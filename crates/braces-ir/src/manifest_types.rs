@@ -1,83 +1,9 @@
-use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
-use schemars::JsonSchema;
 use crate::workspace_model::PackageSurfaceSpec;
-use serde::{Deserialize, Deserializer, Serialize};
-
-/// Supported cross-language contract source language (`[[contracts.bindings.sources]]`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum ContractLang {
-    Sql,
-    ClickHouse,
-    Rust,
-    Python,
-    Go,
-    Java,
-    Kotlin,
-    TypeScript,
-    Tsx,
-    JavaScript,
-}
-
-impl ContractLang {
-    /// Canonical lowercase language identifier.
-    #[must_use]
-    pub fn canonical_name(self) -> &'static str {
-        CONTRACT_LANG_ALIASES
-            .iter()
-            .find(|(_, lang)| *lang == self)
-            .and_then(|(aliases, _)| aliases.first().copied())
-            .unwrap_or("sql")
-    }
-
-    /// Alias for [`Self::canonical_name`].
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        self.canonical_name()
-    }
-}
-
-impl fmt::Display for ContractLang {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.canonical_name())
-    }
-}
-
-const CONTRACT_LANG_ALIASES: &[(&[&str], ContractLang)] = &[
-    (&["sql", "postgres", "postgresql"], ContractLang::Sql),
-    (&["clickhouse", "ch"], ContractLang::ClickHouse),
-    (&["rust", "rs"], ContractLang::Rust),
-    (&["python", "py"], ContractLang::Python),
-    (&["go", "golang"], ContractLang::Go),
-    (&["java"], ContractLang::Java),
-    (&["kotlin", "kt"], ContractLang::Kotlin),
-    (&["typescript", "ts"], ContractLang::TypeScript),
-    (&["tsx"], ContractLang::Tsx),
-    (&["javascript", "js"], ContractLang::JavaScript),
-];
-
-impl FromStr for ContractLang {
-    type Err = String;
-
-    fn from_str(raw: &str) -> Result<Self, Self::Err> {
-        let key = raw.trim().to_ascii_lowercase();
-        CONTRACT_LANG_ALIASES
-            .iter()
-            .find(|(aliases, _)| aliases.contains(&key.as_str()))
-            .map(|(_, lang)| *lang)
-            .ok_or_else(|| format!("unknown contract language `{key}`"))
-    }
-}
-
-impl<'de> Deserialize<'de> for ContractLang {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let raw = String::deserialize(deserializer)?;
-        Self::from_str(&raw).map_err(serde::de::Error::custom)
-    }
-}
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
 /// Supported coding-agent integration targets configured under `[project].agents`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
@@ -135,6 +61,66 @@ impl FromStr for AgentKind {
             "opencode" => Ok(Self::OpenCode),
             other => Err(format!(
                 "unsupported agent target `{other}` (expected: claude-code, antigravity, cursor, codex, opencode)"
+            )),
+        }
+    }
+}
+
+/// Built-in canonical agent workflow skills configurable under `[project].skills`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum SkillKind {
+    BlindTdd,
+    CodeReview,
+    RetroLearn,
+    TlaModelCheck,
+    ZenArchitecture,
+}
+
+impl SkillKind {
+    /// Returns all built-in workflow skills in deterministic order.
+    #[must_use]
+    pub const fn all() -> &'static [Self] {
+        &[
+            Self::BlindTdd,
+            Self::CodeReview,
+            Self::RetroLearn,
+            Self::TlaModelCheck,
+            Self::ZenArchitecture,
+        ]
+    }
+
+    /// Canonical kebab-case skill identifier.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::BlindTdd => "blind-tdd",
+            Self::CodeReview => "code-review",
+            Self::RetroLearn => "retro-learn",
+            Self::TlaModelCheck => "tla-model-check",
+            Self::ZenArchitecture => "zen-architecture",
+        }
+    }
+}
+
+impl fmt::Display for SkillKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for SkillKind {
+    type Err = String;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "blind-tdd" => Ok(Self::BlindTdd),
+            "code-review" => Ok(Self::CodeReview),
+            "retro-learn" => Ok(Self::RetroLearn),
+            "tla-model-check" => Ok(Self::TlaModelCheck),
+            "zen-architecture" => Ok(Self::ZenArchitecture),
+            other => Err(format!(
+                "unsupported built-in skill `{other}` (expected: blind-tdd, code-review, retro-learn, tla-model-check, zen-architecture)"
             )),
         }
     }
@@ -237,7 +223,7 @@ pub struct ForbiddenImportRule {
     pub reason: String,
 }
 
-/// Cross-language unidirectional layer DAG and entrypoint reachability settings.
+/// Cross-language unidirectional layer DAG firewall settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct DagConfig {
@@ -245,8 +231,6 @@ pub struct DagConfig {
     pub public_seam_names: Vec<String>,
     pub layers: Vec<LayerSpec>,
     pub deny_imports: Vec<ForbiddenImportRule>,
-    pub entrypoints: Vec<String>,
-    pub enforce_entrypoint_reachability: bool,
     #[serde(default)]
     pub library_roots: Vec<String>,
     #[serde(default)]
@@ -256,14 +240,11 @@ pub struct DagConfig {
 }
 
 impl DagConfig {
-    /// Returns whether DAG / reachability enforcement is active.
+    /// Returns whether DAG enforcement is active.
     #[must_use]
     pub fn is_enabled(&self) -> bool {
-        self.enabled.unwrap_or(
-            !self.layers.is_empty()
-                || !self.deny_imports.is_empty()
-                || self.enforce_entrypoint_reachability,
-        )
+        self.enabled
+            .unwrap_or(!self.layers.is_empty() || !self.deny_imports.is_empty())
     }
 
     /// Returns unified public-root globs merging `library_roots` and `public_roots`.
@@ -297,8 +278,6 @@ impl Default for DagConfig {
             ],
             layers: Vec::new(),
             deny_imports: Vec::new(),
-            entrypoints: Vec::new(),
-            enforce_entrypoint_reachability: false,
             library_roots: Vec::new(),
             public_roots: Vec::new(),
             packages: Vec::new(),
@@ -314,25 +293,49 @@ pub struct LayerSpec {
     pub packages: Vec<String>,
 }
 
-/// Polyglot algebraic contract binding configuration.
+/// Single-source schema + deterministic codegen contract spec (`[[contracts.codegen]]`, `ADR-0007`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct CodegenContractSpec {
+    pub name: String,
+    pub schema_path: String,
+    pub command: Vec<String>,
+    pub output_paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evolution_tool: Option<String>,
+    #[serde(default)]
+    pub evolution_args: Vec<String>,
+}
+
+/// External typed linter and dead-code tool orchestration settings (`[external_tools]`, `ADR-0006`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct ExternalToolsConfig {
+    pub enabled: bool,
+    pub linters: Vec<String>,
+    pub dead_code_tools: Vec<String>,
+    pub sarif_paths: Vec<String>,
+    pub timeout_secs: u64,
+}
+
+impl Default for ExternalToolsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            linters: Vec::new(),
+            dead_code_tools: Vec::new(),
+            sarif_paths: Vec::new(),
+            timeout_secs: 60,
+        }
+    }
+}
+
+/// Codegen-first polyglot contract verification configuration (`ADR-0007`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct ContractsConfig {
-    pub bindings: Vec<ContractBindingSpec>,
-}
-
-/// Structural invariants enforced across bound multi-language contracts.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum ContractInvariantKind {
-    BijectiveEnums,
-    LosslessNumericPrecision,
-    AlignedNullability,
-    CompleteFields,
-    UnixNanosOnly,
-    PreservedRefinements,
+    #[serde(default)]
+    pub codegen: Vec<CodegenContractSpec>,
 }
 
 /// External compiler typechecker and formatter gate settings (`[toolchain]`).
@@ -358,23 +361,4 @@ impl ToolchainConfig {
     pub fn should_enforce_in_gate(&self) -> bool {
         self.enforce_in_gate.unwrap_or(self.enforce_in_check)
     }
-}
-
-/// Concrete source declaration bound into a polyglot contract.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct ContractSourceSpec {
-    pub lang: ContractLang,
-    pub path: String,
-    pub symbol: String,
-}
-
-/// Polyglot algebraic contract binding across SQL / Rust / Python / Go / Java / TS.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct ContractBindingSpec {
-    pub name: String,
-    #[serde(default)]
-    pub invariants: Vec<ContractInvariantKind>,
-    pub sources: Vec<ContractSourceSpec>,
-    #[serde(default)]
-    pub field_aliases: BTreeMap<String, String>,
 }

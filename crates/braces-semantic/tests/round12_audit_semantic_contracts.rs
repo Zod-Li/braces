@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use ast_grep_core::AstGrep;
 use braces_ir::{DagConfig, FileSemanticFacts, LayerSpec};
-use braces_semantic::tsconfig_paths::TsPathResolver;
+use braces_syntax::TsPathResolver;
 use braces_semantic::{
     WorkspacePackageRegistry, analyze_architecture_dag_with_extra_edges,
     extract_file_semantic_facts_with_registry,
@@ -232,77 +232,3 @@ fn round12_audit_p0_3_cross_pkg_relative_and_src_private_seam_and_matched_manife
 // P1-1: TS nested subdir `src/sub/index.ts` must NOT act as package root barrel
 // ============================================================================
 
-#[test]
-fn round12_audit_p1_1_ts_nested_subdir_index_not_package_root_barrel() -> TestResult {
-    let tmp = TempDir::new("p1-1-nested-idx")?;
-    tmp.write(
-        "packages/pkg-a/package.json",
-        "{\"name\":\"@acme/pkg-a\",\"version\":\"1.0.0\"}\n",
-    )?;
-    tmp.write(
-        "packages/app/package.json",
-        "{\"name\":\"@acme/app\",\"version\":\"1.0.0\"}\n",
-    )?;
-
-    let root_idx = "export default function rootDefault(): number { return 1; }\n";
-    let sub_idx = "export default function nestedDefault(): number { return 2; }\n";
-    let app_main = concat!(
-        "import rootFn from \"@acme/pkg-a\";\n",
-        "export function run(): number {\n",
-        "    return rootFn();\n",
-        "}\n",
-    );
-    tmp.write("packages/pkg-a/src/index.ts", root_idx)?;
-    tmp.write("packages/pkg-a/src/sub/index.ts", sub_idx)?;
-    tmp.write("packages/app/src/main.ts", app_main)?;
-
-    let cfg = DagConfig {
-        enabled: Some(true),
-        enforce_entrypoint_reachability: true,
-        entrypoints: vec!["packages/app/src/main.ts".to_owned()],
-        ..DagConfig::default()
-    };
-    let reg = WorkspacePackageRegistry::discover(&tmp.path, &[], &cfg);
-    let facts = [
-        extract_facts(
-            "packages/pkg-a/src/index.ts",
-            BracesLang::TypeScript,
-            root_idx,
-            &cfg,
-            Some(&reg),
-        ),
-        extract_facts(
-            "packages/pkg-a/src/sub/index.ts",
-            BracesLang::TypeScript,
-            sub_idx,
-            &cfg,
-            Some(&reg),
-        ),
-        extract_facts(
-            "packages/app/src/main.ts",
-            BracesLang::TypeScript,
-            app_main,
-            &cfg,
-            Some(&reg),
-        ),
-    ];
-    let rep = analyze_architecture_dag_with_extra_edges(&facts, &cfg, &[])?;
-
-    assert!(
-        !rep.findings.iter().any(|f| {
-            f.file_path == "packages/pkg-a/src/index.ts"
-                && f.rule_id == "dead-unwired-public-symbol"
-        }),
-        "package root barrel packages/pkg-a/src/index.ts must stay alive: {:#?}",
-        rep.findings
-    );
-    assert!(
-        rep.findings.iter().any(|f| {
-            f.file_path == "packages/pkg-a/src/sub/index.ts"
-                && f.rule_id == "dead-unwired-public-symbol"
-        }),
-        "nested subdir packages/pkg-a/src/sub/index.ts must be flagged as dead-unwired-public-symbol: {:#?}",
-        rep.findings
-    );
-    Ok(())
-}

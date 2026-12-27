@@ -74,7 +74,7 @@ fn strip_jvm_comments_and_normalize_ws(raw: &str, nested: bool) -> String {
             i += 1;
             push_single_space(&mut out);
         } else {
-            let ch = raw[i..].chars().next().unwrap_or(' ');
+            let ch = raw.get(i..).and_then(|s| s.chars().next()).unwrap_or(' ');
             out.push(ch);
             i += ch.len_utf8();
         }
@@ -83,7 +83,7 @@ fn strip_jvm_comments_and_normalize_ws(raw: &str, nested: bool) -> String {
 }
 
 fn push_backtick_char(raw: &str, i: usize, in_backtick: &mut bool, out: &mut String) -> usize {
-    let ch = raw[i..].chars().next().unwrap_or('`');
+    let ch = raw.get(i..).and_then(|s| s.chars().next()).unwrap_or('`');
     if ch == '`' {
         *in_backtick = false;
     }
@@ -97,30 +97,12 @@ fn push_single_space(out: &mut String) {
     }
 }
 
-fn skip_line_comment(bytes: &[u8], mut i: usize) -> usize {
-    while i < bytes.len() && bytes[i] != b'\n' {
-        i += 1;
-    }
-    i
+fn skip_line_comment(bytes: &[u8], i: usize) -> usize {
+    crate::ast_utils::skip_line_comment_bytes(bytes, i)
 }
 
-fn skip_block_comment(bytes: &[u8], mut i: usize, nested: bool) -> usize {
-    let mut depth = 1usize;
-    while i + 1 < bytes.len() {
-        if nested && bytes[i] == b'/' && bytes[i + 1] == b'*' {
-            depth += 1;
-            i += 2;
-        } else if bytes[i] == b'*' && bytes[i + 1] == b'/' {
-            depth -= 1;
-            i += 2;
-            if depth == 0 {
-                return i;
-            }
-        } else {
-            i += 1;
-        }
-    }
-    bytes.len()
+fn skip_block_comment(bytes: &[u8], i: usize, nested: bool) -> usize {
+    crate::ast_utils::skip_block_comment_bytes(bytes, i, nested).unwrap_or(bytes.len())
 }
 
 fn split_unquoted_as_alias(body: &str) -> (&str, Option<&str>) {
@@ -134,10 +116,10 @@ fn split_unquoted_as_alias(body: &str) -> (&str, Option<&str>) {
             continue;
         }
         if !in_backtick
-            && bytes[i..].starts_with(b" as ")
-            && let Some(rhs) = Some(body[i + 4..].trim()).filter(|s| !s.is_empty())
+            && bytes.get(i..).is_some_and(|s| s.starts_with(b" as "))
+            && let Some(rhs) = body.get(i + 4..).map(str::trim).filter(|s| !s.is_empty())
         {
-            return (body[..i].trim(), Some(rhs));
+            return (body.get(..i).map_or("", str::trim), Some(rhs));
         }
         i += 1;
     }
@@ -152,18 +134,21 @@ fn split_unquoted_dots(target: &str) -> Vec<String> {
         if ch == '`' {
             in_backtick = !in_backtick;
         } else if ch == '.' && !in_backtick {
-            let seg = unquote_backtick_ident(&target[start..idx]);
-            if !seg.is_empty() {
-                out.push(seg);
-            }
+            push_ident_segment(target, start, idx, &mut out);
             start = idx + 1;
         }
     }
-    let tail = unquote_backtick_ident(&target[start..]);
-    if !tail.is_empty() {
-        out.push(tail);
-    }
+    push_ident_segment(target, start, target.len(), &mut out);
     out
+}
+
+fn push_ident_segment(target: &str, start: usize, end: usize, out: &mut Vec<String>) {
+    if let Some(slice) = target.get(start..end) {
+        let seg = unquote_backtick_ident(slice);
+        if !seg.is_empty() {
+            out.push(seg);
+        }
+    }
 }
 
 fn unquote_backtick_ident(raw: &str) -> String {

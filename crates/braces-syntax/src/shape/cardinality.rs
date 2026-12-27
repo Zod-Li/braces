@@ -6,7 +6,7 @@ use crate::BracesLang;
 use crate::type_infer::ScopedTypeEnv;
 
 use super::ShapeCtx;
-use super::extract::TypeFieldMeta;
+use super::ts_fields::TypeFieldMeta;
 use super::helpers::{
     ShapeFindingDetails, ShapeRuleMeta, has_partial_default_marker, is_bool_type, is_nullable_type,
     is_public_type_record, make_shape_finding, make_shape_finding_with_metric,

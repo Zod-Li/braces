@@ -5,7 +5,7 @@ use braces_ir::{BracesManifest, EscapeHatchPolicy, ShapePolicy};
 use braces_syntax::escape_hatches::scan_escape_hatches;
 use braces_syntax::{
     BracesLang, LoadedRuleSuite, ParsedSourceUnit, ScopedTypeEnv,
-    WorkspaceTypeIndex, load_rule_suite, scan_codebase_shape_with_env,
+    load_rule_suite, scan_codebase_shape_with_env,
     scan_parsed_unit,
 };
 
@@ -64,69 +64,6 @@ fn round12_audit_p1_5_python_case_insensitive_noqa_suppression() {
 // P1-6: Python forward-ref strings, unannotated alias, cross-file `t.Any` & Literal["Any"]
 // ============================================================================
 
-#[test]
-fn round12_audit_p1_6_python_forward_ref_unannotated_alias_and_literal_any_control() {
-    let mod1_src = concat!(
-        "import typing as t\n",
-        "from typing import TypeAlias\n",
-        "CrossPayload: TypeAlias = dict[str, t.Any]\n",
-        "UnannotAlias = dict[str, t.Any]\n",
-    );
-    let mod2_src = concat!(
-        "from mod1 import CrossPayload\n",
-        "from typing import Any, Literal, Literal as Lit\n\n",
-        "def handle(\n",
-        "    x: \"Any\",\n",
-        "    y: \"dict[str, Any]\",\n",
-        "    z: CrossPayload,\n",
-        "    a: Literal[\"Any\"],\n",
-        "    b: Lit[\"Any\"],\n",
-        ") -> int:\n",
-        "    return 1\n",
-    );
-
-    let root1 = AstGrep::new(mod1_src, BracesLang::Python);
-    let root2 = AstGrep::new(mod2_src, BracesLang::Python);
-
-    let mut idx = WorkspaceTypeIndex::default();
-    idx.extend_from_ast_with_module(Some("mod1"), BracesLang::Python, &root1);
-
-    let env1 = ScopedTypeEnv::build_with_index(BracesLang::Python, &root1, Some(&idx));
-    let hits1 = scan_escape_hatches(
-        "mod1.py",
-        BracesLang::Python,
-        &root1,
-        &EscapeHatchPolicy::default(),
-        Some(&env1),
-    );
-    let dyn1 = hits1
-        .iter()
-        .filter(|f| f.rule_id == "escape-py-dynamic-any")
-        .count();
-    assert_eq!(
-        dyn1, 2,
-        "mod1.py CrossPayload and UnannotAlias must both trigger escape-py-dynamic-any: {hits1:#?}"
-    );
-
-    let env2 = ScopedTypeEnv::build_with_index(BracesLang::Python, &root2, Some(&idx));
-    let hits2 = scan_escape_hatches(
-        "mod2.py",
-        BracesLang::Python,
-        &root2,
-        &EscapeHatchPolicy::default(),
-        Some(&env2),
-    );
-    let dyn2: Vec<u32> = hits2
-        .iter()
-        .filter(|f| f.rule_id == "escape-py-dynamic-any")
-        .map(|f| f.span.start_line)
-        .collect();
-    assert_eq!(
-        dyn2,
-        vec![5, 6, 7],
-        "mod2.py must flag x:\"Any\" (L5), y:\"dict[str, Any]\" (L6), z:CrossPayload (L7), and 0 on Literal/Lit[\"Any\"] (L8/L9): {hits2:#?}"
-    );
-}
 
 // ============================================================================
 // P2-1: TS `readonly [T, U]` & Python `typing.Tuple[T, U]` anonymous tuple params

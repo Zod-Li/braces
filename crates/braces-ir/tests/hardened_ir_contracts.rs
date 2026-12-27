@@ -1,7 +1,6 @@
 use braces_ir::{
-    AlgebraicType, BracesManifest, ContractField, DiagnosticFinding, FindingCategory, NumericMeta,
-    RefinementKind, ScanReport, Severity, SourceSpan, StableFingerprint, from_sarif_json,
-    to_sarif_json,
+    BracesManifest, DiagnosticFinding, FindingCategory, ScanReport, Severity, SourceSpan,
+    StableFingerprint, from_sarif_json, to_sarif_json,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -18,11 +17,6 @@ ignores = ["[unclosed"]
 schema_version = "2.0"
 [ratchet.escape_hatches]
 zero_tolerance_in = ["src/[broken"]
-"#,
-        r#"
-schema_version = "2.0"
-[architecture.dag]
-entrypoints = ["crates/[bad/main.rs"]
 "#,
         r#"
 schema_version = "2.0"
@@ -152,21 +146,6 @@ deny = ["  "]
     assert!(
         BracesManifest::parse_toml(blank_deny_item).is_err(),
         "blank deny_imports.deny entry must fail closed"
-    );
-
-    let unknown_contract_lang = r#"
-schema_version = "2.0"
-[[contracts.bindings]]
-name = "Order"
-invariants = ["complete_fields"]
-[[contracts.bindings.sources]]
-lang = "cobol"
-path = "src/order.cbl"
-symbol = "Order"
-"#;
-    assert!(
-        BracesManifest::parse_toml(unknown_contract_lang).is_err(),
-        "unknown ContractSourceSpec.lang must fail closed"
     );
 
     let unicode_edge = braces_ir::to_canonical_snake_case("-\u{202f}ወ");
@@ -300,96 +279,6 @@ fn sarif_roundtrip_preserves_shape_violation_and_toolchain_gate_categories() -> 
     assert_eq!(decoded_tc.tool, "braces-toolchain");
     assert_eq!(decoded_tc.severity, Severity::Error);
     assert_eq!(decoded_tc.fingerprint.exact_id, toolchain_finding.fingerprint.exact_id);
-
-    Ok(())
-}
-
-#[test]
-fn contract_field_numeric_meta_and_refinement_kind_json_roundtrip() -> TestResult {
-    let cases = vec![
-        ContractField {
-            original_name: "qty".to_owned(),
-            canonical_name: "qty".to_owned(),
-            ty: AlgebraicType::Integer,
-            numeric_meta: Some(NumericMeta::IntBits {
-                bits: 64,
-                signed: false,
-            }),
-            refinement: Some(RefinementKind::NonZero),
-        },
-        ContractField {
-            original_name: "price".to_owned(),
-            canonical_name: "price".to_owned(),
-            ty: AlgebraicType::Decimal,
-            numeric_meta: Some(NumericMeta::DecimalScale {
-                precision: 18,
-                scale: 8,
-            }),
-            refinement: Some(RefinementKind::Positive),
-        },
-        ContractField {
-            original_name: "count".to_owned(),
-            canonical_name: "count".to_owned(),
-            ty: AlgebraicType::Integer,
-            numeric_meta: Some(NumericMeta::ArbitraryInt),
-            refinement: Some(RefinementKind::NonNegative),
-        },
-        ContractField {
-            original_name: "ratio".to_owned(),
-            canonical_name: "ratio".to_owned(),
-            ty: AlgebraicType::Float,
-            numeric_meta: None,
-            refinement: Some(RefinementKind::BoundedRange),
-        },
-        ContractField {
-            original_name: "symbol".to_owned(),
-            canonical_name: "symbol".to_owned(),
-            ty: AlgebraicType::Text,
-            numeric_meta: None,
-            refinement: Some(RefinementKind::NonEmptyText),
-        },
-        ContractField {
-            original_name: "email".to_owned(),
-            canonical_name: "email".to_owned(),
-            ty: AlgebraicType::Text,
-            numeric_meta: None,
-            refinement: Some(RefinementKind::PatternConstrained),
-        },
-        ContractField {
-            original_name: "orderId".to_owned(),
-            canonical_name: "order_id".to_owned(),
-            ty: AlgebraicType::Text,
-            numeric_meta: None,
-            refinement: Some(RefinementKind::BrandedNewtype),
-        },
-        ContractField {
-            original_name: "amount".to_owned(),
-            canonical_name: "amount".to_owned(),
-            ty: AlgebraicType::Integer,
-            numeric_meta: Some(NumericMeta::IntBits {
-                bits: 32,
-                signed: true,
-            }),
-            refinement: Some(RefinementKind::SqlCheck("amount > 0".to_owned())),
-        },
-        ContractField {
-            original_name: "note".to_owned(),
-            canonical_name: "note".to_owned(),
-            ty: AlgebraicType::Text,
-            numeric_meta: None,
-            refinement: None,
-        },
-    ];
-
-    for field in &cases {
-        let json = serde_json::to_string(field)?;
-        let decoded: ContractField = serde_json::from_str(&json)?;
-        assert_eq!(&decoded, field);
-    }
-
-    let plain_json = serde_json::to_string(&cases[8])?;
-    assert!(!plain_json.contains("numeric_meta"));
-    assert!(!plain_json.contains("refinement"));
 
     Ok(())
 }

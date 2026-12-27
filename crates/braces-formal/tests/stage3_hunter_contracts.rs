@@ -40,6 +40,14 @@ impl Drop for CleanupFile {
     }
 }
 
+struct CleanupDir(PathBuf);
+
+impl Drop for CleanupDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 #[test]
 fn hunter_p0_1_comma_formatted_thousand_plus_states_and_action_hits_parse_cleanly() -> TestResult {
     let Some(tlc_jar) = resolve_tlc_jar() else {
@@ -69,7 +77,6 @@ Bounded == n >= 0 /\ n <= 1199
     let formal_cfg = FormalConfig::default();
     let daemon_cfg = DaemonConfig {
         enabled: true,
-        idle_timeout_secs: 60,
         cache_dir: Some(obs.path().join("cache").to_string_lossy().into_owned()),
     };
     let toolchain = discover_tlc_toolchain(ws.path(), Some(&tlc_jar))?;
@@ -114,12 +121,33 @@ fn hunter_p0_2_toolchain_rejects_tmp_jar_and_blocks_implicit_repo_community_jar(
         "jar under /tmp must fail closed with ToolchainMissing, got: {tmp_err:?}"
     );
 
-    // 2. Explicit --tlc-jar must NOT implicitly load repo-local `.braces/tools/CommunityModules-deps.jar`.
+    // 2. TempDir (/var/folders or /tmp) jar MUST also be rejected fail-closed.
     let Some(real_jar) = resolve_tlc_jar() else {
         return Ok(());
     };
-    let isolated_dir = TempDir::new()?;
-    let isolated_jar = isolated_dir.path().join("tla2tools.jar");
+    let tmp_dir = TempDir::new()?;
+    let tmp_copy = tmp_dir.path().join("tla2tools.jar");
+    fs::copy(&real_jar, &tmp_copy)?;
+    assert!(
+        matches!(
+            discover_tlc_toolchain(ws.path(), Some(&tmp_copy)),
+            Err(FormalError::ToolchainMissing(_))
+        ),
+        "jar in TempDir must fail closed with ToolchainMissing"
+    );
+
+    // 3. Explicit --tlc-jar in a safe non-temp dir must NOT implicitly load repo-local `.braces/tools/CommunityModules-deps.jar`.
+    let safe_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target")
+        .join(format!("hunter_p0_2_{}", std::process::id()));
+    fs::create_dir_all(&safe_dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&safe_dir, fs::Permissions::from_mode(0o700))?;
+    }
+    let _dir_guard = CleanupDir(safe_dir.clone());
+    let isolated_jar = safe_dir.join("tla2tools.jar");
     fs::copy(&real_jar, &isolated_jar)?;
     write_rel(ws.path(), ".braces/tools/CommunityModules-deps.jar", "untrusted-repo-jar")?;
 
@@ -153,7 +181,6 @@ fn hunter_p0_3_auto_trace_rejects_empty_object_frame_and_unknown_top_level_key()
     let formal_cfg = FormalConfig::default();
     let daemon_cfg = DaemonConfig {
         enabled: true,
-        idle_timeout_secs: 60,
         cache_dir: Some(obs.path().join("cache").to_string_lossy().into_owned()),
     };
     let toolchain = discover_tlc_toolchain(ws.path(), Some(&tlc_jar))?;
@@ -208,42 +235,48 @@ fn hunter_p0_4_diamond_instance_then_extends_collects_transitive_variables_and_c
         "MidExt.tla",
         "---- MODULE MidExt ----\nEXTENDS Common\nVARIABLES mid_ext_var\n====\n",
     )?;
-    // `INSTANCE MidInst` appears BEFORE `EXTENDS MidExt` so `Common` is first visited via INSTANCE!
+    // `RootDiamond`: `EXTENDS MidExt` + named `M == INSTANCE MidInst` where both reach `Common`.
     write_rel(
         &specs,
         "RootDiamond.tla",
         "---- MODULE RootDiamond ----\nEXTENDS MidExt\nM == INSTANCE MidInst\nVARIABLES root_var\n====\n",
     )?;
-    // Also test reverse source order where INSTANCE precedes EXTENDS in another module.
+    // `EXTENDS` after a definition is invalid TLA+ syntax under tree-sitter-tlaplus / SANY.
     write_rel(
         &specs,
-        "RootInstFirst.tla",
-        "---- MODULE RootInstFirst ----\nM == INSTANCE MidInst\nEXTENDS MidExt\nVARIABLES root_var\n====\n",
+        "RootInvalidExtendsOrder.tla",
+        "---- MODULE RootInvalidExtendsOrder ----\nM == INSTANCE MidInst\nEXTENDS MidExt\nVARIABLES root_var\n====\n",
     )?;
+    assert!(
+        scan_spec_closure(
+            &specs.join("RootInvalidExtendsOrder.tla"),
+            std::slice::from_ref(&specs)
+        )
+        .is_err(),
+        "EXTENDS appearing after a definition must be rejected as invalid TLA+ syntax"
+    );
 
-    for root_file in ["RootDiamond.tla", "RootInstFirst.tla"] {
-        let closure = scan_spec_closure(&specs.join(root_file), std::slice::from_ref(&specs))?;
-        assert!(
-            closure.variables.contains(&"common_var".to_owned()),
-            "{root_file} must retain Common's variable via EXTENDS path: {:?}",
-            closure.variables
-        );
-        assert!(
-            closure.variables.contains(&"leaf_var".to_owned()),
-            "{root_file} must retain LeafExt's transitive variable: {:?}",
-            closure.variables
-        );
-        assert!(
-            closure.constants.iter().any(|c| c.name == "CommonCap"),
-            "{root_file} must retain CommonCap constant: {:?}",
-            closure.constants
-        );
-        assert!(
-            !closure.variables.contains(&"mid_inst_private".to_owned()),
-            "{root_file} must not leak MidInst private variable: {:?}",
-            closure.variables
-        );
-    }
+    let closure = scan_spec_closure(&specs.join("RootDiamond.tla"), std::slice::from_ref(&specs))?;
+    assert!(
+        closure.variables.contains(&"common_var".to_owned()),
+        "RootDiamond.tla must retain Common's variable via EXTENDS path: {:?}",
+        closure.variables
+    );
+    assert!(
+        closure.variables.contains(&"leaf_var".to_owned()),
+        "RootDiamond.tla must retain LeafExt's transitive variable: {:?}",
+        closure.variables
+    );
+    assert!(
+        closure.constants.iter().any(|c| c.name == "CommonCap"),
+        "RootDiamond.tla must retain CommonCap constant: {:?}",
+        closure.constants
+    );
+    assert!(
+        !closure.variables.contains(&"mid_inst_private".to_owned()),
+        "RootDiamond.tla must not leak MidInst private variable: {:?}",
+        closure.variables
+    );
     Ok(())
 }
 
@@ -289,7 +322,6 @@ EventuallyDone == <>done
     let formal_cfg = FormalConfig::default();
     let daemon_cfg = DaemonConfig {
         enabled: true,
-        idle_timeout_secs: 60,
         cache_dir: Some(obs.path().join("cache").to_string_lossy().into_owned()),
     };
     let toolchain = discover_tlc_toolchain(ws.path(), Some(&tlc_jar))?;
@@ -472,7 +504,6 @@ Next == TLCSet(1, TLCGet(1) + 1) /\ idx' = idx + 1 /\ frame' = frame + 1
     let formal_cfg = FormalConfig::default();
     let daemon_cfg = DaemonConfig {
         enabled: true,
-        idle_timeout_secs: 60,
         cache_dir: Some(obs.path().join("cache").to_string_lossy().into_owned()),
     };
     let toolchain = discover_tlc_toolchain(ws.path(), Some(&tlc_jar))?;

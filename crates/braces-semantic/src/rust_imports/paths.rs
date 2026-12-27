@@ -6,7 +6,7 @@ use braces_ir::ImportEdge;
 use braces_syntax::{BracesLang, strip_rust_comments};
 
 use crate::import_extract::{ImportCtx, ImportSink, strip_package_prefix_segments};
-use crate::tsconfig_paths::join_lexical;
+use braces_syntax::join_lexical;
 
 use super::{is_rust_stdlib_crate, strip_pkg_and_src_prefix};
 
@@ -217,9 +217,10 @@ pub(super) fn unquote_rust_str_lit(raw: &str) -> Option<String> {
         return (!quoted.trim().is_empty()).then(|| quoted.trim().to_string());
     }
     let after_r = raw.strip_prefix('r')?;
-    let hashes = after_r.bytes().take_while(|&b| b == b'#').count();
+    let after_hashes = after_r.trim_start_matches('#');
+    let hashes = after_r.len().saturating_sub(after_hashes.len());
     let suffix = format!("\"{}", "#".repeat(hashes));
-    let inner = after_r[hashes..].strip_prefix('"')?.strip_suffix(&suffix)?;
+    let inner = after_hashes.strip_prefix('"')?.strip_suffix(&suffix)?;
     (!inner.trim().is_empty()).then(|| inner.trim().to_string())
 }
 

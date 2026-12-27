@@ -6,10 +6,9 @@ use ast_grep_core::tree_sitter::StrDoc;
 use crate::BracesLang;
 use crate::ast_utils::is_non_comment_named;
 
-use super::shallow::extract_top_level_arg_nodes;
 use super::shallow_bind::{
-    EvalState, SymVal, is_bare_param_callee, is_binding_stmt_kind, peel_await_and_parens,
-    step_binding_stmt,
+    EvalState, SymVal, extract_top_level_arg_nodes, is_bare_param_callee, is_binding_stmt_kind,
+    peel_await_and_parens, step_binding_stmt,
 };
 
 pub(super) fn call_has_closure_or_trailing_lambda(call: &Node<'_, StrDoc<BracesLang>>) -> bool {

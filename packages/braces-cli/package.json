@@ -1,0 +1,42 @@
+{
+  "name": "braces-cli",
+  "version": "1.1.0",
+  "description": "Deterministic multi-language quality ratchet and AI coding agent governance engine (interactive installer + native binary wrapper)",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "braces": "./bin/braces.mjs",
+    "braces-cli": "./bin/braces.mjs"
+  },
+  "files": [
+    "bin",
+    "src",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18.18.0"
+  },
+  "keywords": [
+    "braces",
+    "ai-agents",
+    "claude-code",
+    "cursor",
+    "antigravity",
+    "codex",
+    "opencode",
+    "skills",
+    "linter",
+    "quality-ratchet",
+    "ast-grep"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Zod-Li/braces.git",
+    "directory": "packages/braces-cli"
+  },
+  "homepage": "https://github.com/Zod-Li/braces",
+  "bugs": "https://github.com/Zod-Li/braces/issues",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs"
+  }
+}

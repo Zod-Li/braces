@@ -1,4 +1,4 @@
-use braces_ir::{BracesManifest, EscapeHatchKind, SandboxConfig, SandboxRole};
+use braces_ir::{BracesManifest, EscapeHatchKind, SandboxConfig, Principal};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -42,7 +42,7 @@ reason = "legacy"
 fn sandbox_default_role_boundaries_lock_snapshots_tests_formal_and_mutation_configs() {
     let cfg = SandboxConfig::default();
 
-    let worker = cfg.policy_for_role(SandboxRole::Worker);
+    let worker = cfg.policy_for_role(Principal::Implementer);
     for required_read in ["**/*.snap", "**/golden/**"] {
         assert!(
             worker.deny_read.iter().any(|p| p == required_read),
@@ -70,7 +70,7 @@ fn sandbox_default_role_boundaries_lock_snapshots_tests_formal_and_mutation_conf
         );
     }
 
-    for role in [SandboxRole::Architect, SandboxRole::Contract] {
+    for role in [Principal::Orchestrator, Principal::Orchestrator] {
         let policy = cfg.policy_for_role(role);
         assert!(
             policy.deny_write.iter().any(|p| p == "braces.toml"),
@@ -79,7 +79,7 @@ fn sandbox_default_role_boundaries_lock_snapshots_tests_formal_and_mutation_conf
         );
     }
 
-    let blind_tdd = cfg.policy_for_role(SandboxRole::BlindTdd);
+    let blind_tdd = cfg.policy_for_role(Principal::BlindTester);
     for required_write in [
         "src/**",
         "crates/*/src/**",
@@ -101,7 +101,7 @@ fn sandbox_policy_for_role_fallback_matches_default_role_boundaries() {
     let mut cfg = SandboxConfig::default();
     cfg.roles.clear();
 
-    let worker = cfg.policy_for_role(SandboxRole::Worker);
+    let worker = cfg.policy_for_role(Principal::Implementer);
     assert!(worker.deny_read.iter().any(|p| p == "**/*.snap"));
     assert!(worker.deny_read.iter().any(|p| p == "**/golden/**"));
     assert!(worker.deny_write.iter().any(|p| p == "**/*.tla"));
@@ -109,19 +109,19 @@ fn sandbox_policy_for_role_fallback_matches_default_role_boundaries() {
     assert!(worker.deny_write.iter().any(|p| p == "**/mutants.toml"));
 
     assert!(
-        cfg.policy_for_role(SandboxRole::Architect)
+        cfg.policy_for_role(Principal::Orchestrator)
             .deny_write
             .iter()
             .any(|p| p == "braces.toml")
     );
     assert!(
-        cfg.policy_for_role(SandboxRole::Contract)
+        cfg.policy_for_role(Principal::Orchestrator)
             .deny_write
             .iter()
             .any(|p| p == "braces.toml")
     );
     assert!(
-        cfg.policy_for_role(SandboxRole::BlindTdd)
+        cfg.policy_for_role(Principal::BlindTester)
             .deny_write
             .iter()
             .any(|p| p == "src/**")

@@ -4,7 +4,7 @@ use braces_ir::{EntropyLimits, EscapeHatchPolicy, ShapePolicy};
 use braces_syntax::entropy::analyze_file_entropy;
 use braces_syntax::escape_hatches::scan_escape_hatches;
 use braces_syntax::{
-    BracesLang, ParsedSourceUnit, ScopedTypeEnv, WorkspaceTypeIndex,
+    BracesLang, ParsedSourceUnit, ScopedTypeEnv,
     scan_codebase_shape_with_env,
 };
 
@@ -31,65 +31,6 @@ fn run_shape(rel_path: &str, lang: BracesLang, source: &str) -> Vec<braces_ir::D
 // P0-2: Unscoped global `type_aliases` do not pollute explicit/local newtypes
 // ============================================================================
 
-#[test]
-fn round9_audit_p0_2_unscoped_type_aliases_do_not_pollute_explicit_or_local_newtype() {
-    let good_src = concat!(
-        "pub struct Price(u64);\n",
-        "impl Price {\n",
-        "    pub fn try_new(v: u64) -> Result<Self, &'static str> {\n",
-        "        if v == 0 { return Err(\"zero\"); }\n",
-        "        Ok(Self(v))\n",
-        "    }\n",
-        "}\n",
-    );
-    let bad_src = "pub type Price = f64;\n";
-
-    let good_root = AstGrep::new(good_src, BracesLang::Rust);
-    let bad_root = AstGrep::new(bad_src, BracesLang::Rust);
-    let mut index = WorkspaceTypeIndex::default();
-    index.extend_from_ast_with_module(Some("good"), BracesLang::Rust, &good_root);
-    index.extend_from_ast_with_module(Some("bad"), BracesLang::Rust, &bad_root);
-
-    let policy = ShapePolicy::default();
-    let seams = vec!["api".to_owned()];
-
-    let app_good = "use good::Price;\npub struct GoodOrder { pub price: Price }\n";
-    let app_local = concat!(
-        "pub struct Price(u64);\n",
-        "impl Price {\n",
-        "    pub fn try_new(v: u64) -> Result<Self, &'static str> {\n",
-        "        if v == 0 { return Err(\"zero\"); }\n",
-        "        Ok(Self(v))\n",
-        "    }\n",
-        "}\n",
-        "pub struct LocalGoodOrder { pub price: Price }\n",
-    );
-    let app_bad = "use bad::Price;\npub struct BadOrder { pub price: Price }\n";
-
-    for (rel, src, expect_violation) in [
-        ("crates/app/src/api/good.rs", app_good, false),
-        ("crates/app/src/api/local.rs", app_local, false),
-        ("crates/app/src/api/bad.rs", app_bad, true),
-    ] {
-        let root = AstGrep::new(src, BracesLang::Rust);
-        let env = ScopedTypeEnv::build_with_index(BracesLang::Rust, &root, Some(&index));
-        let unit = ParsedSourceUnit {
-            rel_path: rel,
-            lang: BracesLang::Rust,
-            source: src,
-            root: &root,
-            type_env: &env,
-        };
-        let findings = scan_codebase_shape_with_env(&unit, &policy, &seams);
-        let has_prim = findings
-            .iter()
-            .any(|f| f.rule_id == "shape-unrefined-seam-primitive");
-        assert_eq!(
-            has_prim, expect_violation,
-            "{rel} expected shape-unrefined-seam-primitive={expect_violation}, got: {findings:#?}"
-        );
-    }
-}
 
 // ============================================================================
 // P1-1: Kotlin empty `catch_block` escape hatch detection

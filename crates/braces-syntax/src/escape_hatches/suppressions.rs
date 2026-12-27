@@ -138,7 +138,9 @@ pub(super) fn detect_comment_suppression(raw: &str, lang: BracesLang) -> Option<
 
 fn detect_python_comment_suppression(raw: &str) -> Option<SuppressionHit> {
     for (idx, _) in raw.match_indices('#') {
-        if let Some(hit) = detect_python_comment_segment(raw[idx + 1..].trim_start()) {
+        if let Some(after) = raw.get(idx + 1..)
+            && let Some(hit) = detect_python_comment_segment(after.trim_start())
+        {
             return Some(hit);
         }
     }
@@ -418,7 +420,7 @@ fn strip_colon_directive_ci<'a>(body: &'a str, key: &str) -> Option<&'a str> {
     if !head.eq_ignore_ascii_case(key) {
         return None;
     }
-    let after_colon = body[key.len()..].trim_start().strip_prefix(':')?;
+    let after_colon = body.get(key.len()..)?.trim_start().strip_prefix(':')?;
     Some(after_colon.trim_start())
 }
 
@@ -436,7 +438,7 @@ fn strip_prefix_word_ci<'a>(body: &'a str, word: &str) -> Option<&'a str> {
     if !head.eq_ignore_ascii_case(word) {
         return None;
     }
-    let tail = &body[word.len()..];
+    let tail = body.get(word.len()..)?;
     is_word_boundary_after(tail).then_some(tail)
 }
 
@@ -461,17 +463,17 @@ pub(super) fn extract_rust_string_value(after_eq: &str) -> Option<&str> {
             } else if b == b'\\' {
                 esc = true;
             } else if b == b'"' {
-                return Some(&quoted[..idx]);
+                return quoted.get(..idx);
             }
         }
         return None;
     }
     let after_r = after_eq.strip_prefix('r')?;
     let hashes = after_r.bytes().take_while(|&b| b == b'#').count();
-    let rest = after_r[hashes..].strip_prefix('"')?;
+    let rest = after_r.get(hashes..)?.strip_prefix('"')?;
     let end_pat = format!("\"{}", "#".repeat(hashes));
     let end_idx = rest.find(&end_pat)?;
-    Some(&rest[..end_idx])
+    rest.get(..end_idx)
 }
 
 /// Extracts an explicit human rationale following `--`, `because`, or `reason:` (case-insensitive).
@@ -485,11 +487,11 @@ pub(super) fn extract_comment_rationale(raw: &str) -> Option<String> {
     }
     let lower = cleaned.to_ascii_lowercase();
     for marker in ["because", "reason:"] {
-        if let Some(pos) = lower.find(marker) {
-            let text = cleaned[pos + marker.len()..].trim();
-            if text.len() >= 4 {
-                return Some(text.to_string());
-            }
+        if let Some(pos) = lower.find(marker)
+            && let Some(text) = cleaned.get(pos + marker.len()..).map(str::trim)
+            && text.len() >= 4
+        {
+            return Some(text.to_string());
         }
     }
     None

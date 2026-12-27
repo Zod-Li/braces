@@ -1,4 +1,4 @@
-use braces_ir::{BracesManifest, SandboxRole};
+use braces_ir::{BracesManifest, Principal};
 use braces_sandbox::{HookDecision, HookEvalContext, HookOutcome, HookPhase, evaluate_hook_event};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -18,7 +18,7 @@ fn eval_bash_pre_tool(
         manifest,
         phase: HookPhase::PreTool,
         agent: "claude-code",
-        role_opt: Some(SandboxRole::Worker),
+        role_opt: Some(Principal::Implementer),
         payload_json: &payload,
     })?;
     Ok(decision)
@@ -56,20 +56,31 @@ fn round28_s29_pre_tool_shell_guard_blocks_explicit_and_wraps_dynamic_for_worker
         );
     }
 
-    // Kernel v2 delegates obfuscated/subshell/inline-script isolation to OS Seatbelt via `overwrite_command`.
-    let kernel_wrapped_commands = [
+    // ADR-0003: PreTool blocks explicit protected tokens pre-flight and NEVER nests Agent Shell
+    // commands inside `braces sandbox run` (`overwrite_command == None`); dynamic scripts are
+    // confined by Projected View + Agent-native sandboxes instead.
+    let explicit_wrapped_commands = [
         r#"env -S "rm -f braces.toml""#,
         "sh -c 'rm -f braces.toml'",
-        r#"python3 -c 'from pathlib import Path; Path("braces.toml").write_text("x")'"#,
     ];
-    for cmd in kernel_wrapped_commands {
+    for cmd in explicit_wrapped_commands {
         let dec = eval_bash_pre_tool(dir.path(), &manifest, cmd)?;
-        assert_eq!(dec.outcome, HookOutcome::Allow);
-        assert!(
-            dec.overwrite_command
-                .as_deref()
-                .is_some_and(|w| w.starts_with("braces sandbox run --role worker -- /bin/sh -c ")),
-            "dynamic/subshell command MUST be wrapped in OS kernel sandbox: `{cmd}`, got {dec:?}"
+        assert_eq!(
+            dec.outcome,
+            HookOutcome::Block,
+            "explicit protected command MUST be blocked pre-flight: `{cmd}`, got {dec:?}"
+        );
+        assert_eq!(dec.overwrite_command, None);
+    }
+
+    for dynamic_cmd in [
+        r#"python3 -c 'from pathlib import Path; Path("braces.toml").write_text("x")'"#,
+        r#"python3 -c 'p = "bra" + "ces.toml"; print(p)'"#,
+    ] {
+        let dyn_dec = eval_bash_pre_tool(dir.path(), &manifest, dynamic_cmd)?;
+        assert_eq!(
+            dyn_dec.overwrite_command, None,
+            "ADR-0003: Agent Shell commands MUST NOT be nested inside `braces sandbox run`: `{dynamic_cmd}`"
         );
     }
     Ok(())

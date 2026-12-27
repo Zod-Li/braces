@@ -4,14 +4,14 @@ use std::process::Command;
 
 use braces_ir::{
     BracesManifest, NetworkPolicy, PackageSurfaceSpec, ProfileKind, RoleSandboxPolicy, SandboxMode,
-    SandboxRole,
+    Principal,
 };
 use braces_sandbox::{
     HookDecision, HookEvalContext, HookOutcome, HookPhase, LatchDelta, SandboxError,
     capture_worktree_oid, compile_seatbelt_profile_for_manifest, create_sealed_worktree,
     diff_worktree_files, evaluate_hook_event, load_or_init_session_seal,
     redact_private_impl_frames, render_hook_wire_response, run_in_sandbox, run_test_broker,
-    shell_single_quote, update_session_latch,
+    update_session_latch,
 };
 use globset::{Glob, GlobSetBuilder};
 use tempfile::TempDir;
@@ -70,21 +70,21 @@ fn kernel_v2_4stage_sbpl_compiler_emits_network_public_surface_toolcache_and_sta
     // Stage 1: NetworkPolicy::None vs LoopbackOnly vs Full via `compile_seatbelt_profile_for_manifest`.
     let mut m_none = manifest.clone();
     m_none.sandbox.roles.insert(
-        SandboxRole::Worker,
+        Principal::Implementer,
         RoleSandboxPolicy {
             deny_read: vec!["tests/**".to_owned()],
             network: Some(NetworkPolicy::None),
             ..RoleSandboxPolicy::default()
         },
     );
-    let sbpl_none = compile_seatbelt_profile_for_manifest(dir.path(), SandboxRole::Worker, &m_none)?;
+    let sbpl_none = compile_seatbelt_profile_for_manifest(dir.path(), Principal::Implementer, &m_none)?;
     assert!(sbpl_none.contains("(deny network*)"));
     assert!(sbpl_none.contains("(allow network* (local unix))"));
     assert!(!sbpl_none.contains("localhost:*"));
 
     let mut m_loopback = manifest.clone();
     m_loopback.sandbox.roles.insert(
-        SandboxRole::Worker,
+        Principal::Implementer,
         RoleSandboxPolicy {
             deny_read: vec!["tests/**".to_owned()],
             network: Some(NetworkPolicy::LoopbackOnly),
@@ -92,34 +92,46 @@ fn kernel_v2_4stage_sbpl_compiler_emits_network_public_surface_toolcache_and_sta
         },
     );
     let sbpl_loopback =
-        compile_seatbelt_profile_for_manifest(dir.path(), SandboxRole::Worker, &m_loopback)?;
+        compile_seatbelt_profile_for_manifest(dir.path(), Principal::Implementer, &m_loopback)?;
     assert!(sbpl_loopback.contains("(deny network*)"));
     assert!(sbpl_loopback.contains("(allow network* (local ip \"localhost:*\"))"));
 
     let mut m_full = manifest.clone();
     m_full.sandbox.roles.insert(
-        SandboxRole::Worker,
+        Principal::Implementer,
         RoleSandboxPolicy {
             network: Some(NetworkPolicy::Full),
             ..RoleSandboxPolicy::default()
         },
     );
-    let sbpl_full = compile_seatbelt_profile_for_manifest(dir.path(), SandboxRole::Worker, &m_full)?;
+    let sbpl_full = compile_seatbelt_profile_for_manifest(dir.path(), Principal::Implementer, &m_full)?;
     assert!(!sbpl_full.contains("(deny network*)"));
 
     // Full manifest 4-stage SBPL for Worker.
     let worker_sbpl = compile_seatbelt_profile_for_manifest(
         dir.path(),
-        SandboxRole::Worker,
+        Principal::Implementer,
         &manifest,
     )?;
-    // Stage 2: DIRECTORY traversal + PublicSurface (`effective_public_roots()`) allow_read.
-    assert!(worker_sbpl.contains("(allow file-read-data (vnode-type DIRECTORY))"));
-    assert!(worker_sbpl.contains("src/contracts.rs"));
-    // Stage 3: ToolCache write exemptions.
-    assert!(worker_sbpl.contains(".mypy_cache"));
-    assert!(worker_sbpl.contains(".pytest_cache"));
-    assert!(worker_sbpl.contains("target"));
+    // Stage 2: Directory enumeration leak removed (no blanket DIRECTORY read-data) + APFS case-insensitive PublicSurface allow_read.
+    assert!(!worker_sbpl.contains("(allow file-read-data (vnode-type DIRECTORY))"));
+    assert!(
+        worker_sbpl.contains("src/contracts.rs")
+            || worker_sbpl.contains("[sS][rR][cC]/[cC][oO][nN][tT][rR][aA][cC][tT][sS]"),
+        "PublicSurface allow_read rule must cover src/contracts.rs"
+    );
+    // Stage 3: ToolCache write exemptions (APFS case-insensitive expanded).
+    assert!(
+        worker_sbpl.contains(".mypy_cache")
+            || worker_sbpl.contains("\\.[mM][yY][pP][yY]_[cC][aA][cC][hH][eE]")
+    );
+    assert!(
+        worker_sbpl.contains(".pytest_cache")
+            || worker_sbpl.contains("\\.[pP][yY][tT][eE][sS][tT]_[cC][aA][cC][hH][eE]")
+    );
+    assert!(
+        worker_sbpl.contains("target") || worker_sbpl.contains("[tT][aA][rR][gG][eE][tT]")
+    );
     // Stage 4 Final Override: secrets, .git/config, .git/objects/index/logs deny + HEAD/refs allow + ControlPlane write deny.
     assert!(worker_sbpl.contains(".git/config"));
     assert!(worker_sbpl.contains(".git/objects"));
@@ -128,7 +140,11 @@ fn kernel_v2_4stage_sbpl_compiler_emits_network_public_surface_toolcache_and_sta
     assert!(worker_sbpl.contains(".git/HEAD"));
     assert!(worker_sbpl.contains(".git/refs"));
     assert!(worker_sbpl.contains(".git/packed-refs"));
-    assert!(worker_sbpl.contains("braces.toml"));
+    assert!(
+        worker_sbpl.contains("braces.toml")
+            || worker_sbpl.contains("[bB][rR][aA][cC][eE][sS]\\.[tT][oO][mM][lL]"),
+        "ControlPlane deny_write rule must cover braces.toml"
+    );
 
     Ok(())
 }
@@ -145,7 +161,7 @@ fn kernel_v2_watchdog_timeout_and_live_seatbelt_git_proxy_enforcement() -> TestR
     timeout_manifest.sandbox.wall_timeout_secs = 2;
     let timeout_err = run_in_sandbox(
         dir.path(),
-        SandboxRole::Verifier,
+        Principal::Orchestrator,
         &timeout_manifest,
         &["/bin/sh".to_owned(), "-c".to_owned(), "sleep 10".to_owned()],
     )
@@ -163,7 +179,7 @@ fn kernel_v2_watchdog_timeout_and_live_seatbelt_git_proxy_enforcement() -> TestR
         for denied in [".env", ".git/config", "tests/secret_test.rs"] {
             let res = run_in_sandbox(
                 dir.path(),
-                SandboxRole::Worker,
+                Principal::Implementer,
                 &manifest,
                 &["cat".to_owned(), denied.to_owned()],
             )?;
@@ -175,7 +191,7 @@ fn kernel_v2_watchdog_timeout_and_live_seatbelt_git_proxy_enforcement() -> TestR
         // Worker CAN read `.git/HEAD` and run `git status` via ephemeral UDS git proxy!
         let head_res = run_in_sandbox(
             dir.path(),
-            SandboxRole::Worker,
+            Principal::Implementer,
             &manifest,
             &["cat".to_owned(), ".git/HEAD".to_owned()],
         )?;
@@ -183,7 +199,7 @@ fn kernel_v2_watchdog_timeout_and_live_seatbelt_git_proxy_enforcement() -> TestR
 
         let git_status = run_in_sandbox(
             dir.path(),
-            SandboxRole::Worker,
+            Principal::Implementer,
             &manifest,
             &[
                 "/bin/sh".to_owned(),
@@ -240,18 +256,33 @@ fn kernel_v2_test_broker_redacts_private_impl_frames_and_rejects_unsafe_flags() 
         );
     }
 
-    // Valid execution redacts `src/private_impl.py` source line while keeping test & public surface frames.
+    // Valid execution strips free-text stdout/stderr (M5 structured-only TestBroker contract)
+    // and guarantees zero leakage of private ProdImpl source lines.
     let report = run_test_broker(root, &manifest, "fake-runner", &[])?;
     assert_eq!(report.exit_code, 0);
-    assert_eq!(report.redacted_frames, 1);
-    assert!(report.stdout.contains("tests/test_order.py"));
-    assert!(report.stdout.contains("assert buy(1) == 2"));
-    assert!(report.stdout.contains("src/contracts.py"));
-    assert!(report.stdout.contains("[REDACTED ProdImpl frame: src/private_impl.py]"));
+    assert_eq!(report.redacted_frames, 0);
     assert!(
-        !report.stdout.contains("secret_formula"),
-        "private ProdImpl source excerpt must be redacted: {}",
+        report.stdout.is_empty(),
+        "M5 TestBroker must clear free-text stdout: {}",
         report.stdout
+    );
+    assert!(
+        report.stderr.is_empty(),
+        "M5 TestBroker must clear free-text stderr: {}",
+        report.stderr
+    );
+    assert!(
+        !report.structured_results.is_empty(),
+        "M5 TestBroker must emit structured_results: {report:?}"
+    );
+    let report_json = serde_json::to_string(&report)?;
+    assert!(
+        !report_json.contains("secret_formula"),
+        "private ProdImpl source excerpt must never appear in TestBrokerReport: {report_json}"
+    );
+    assert!(
+        !report_json.contains("1337"),
+        "private ProdImpl literal must never appear in TestBrokerReport: {report_json}"
     );
 
     // Direct unit check on `redact_private_impl_frames`.
@@ -279,12 +310,12 @@ fn kernel_v2_session_seal_worktree_oid_diff_and_latch_delta() -> TestResult {
 
     // 1. SessionSeal is write-once, captures base_tree_oid, and diffs modified files.
     let oid1 = capture_worktree_oid(root).ok_or("expected initial worktree oid")?;
-    let seal1 = load_or_init_session_seal(root, "sess-alpha", Some(SandboxRole::Worker));
+    let seal1 = load_or_init_session_seal(root, "sess-alpha", Some(Principal::Implementer));
     assert_eq!(seal1.base_tree_oid, oid1);
-    assert_eq!(seal1.role, Some(SandboxRole::Worker));
+    assert_eq!(seal1.role, Some(Principal::Implementer));
     // Re-loading with a different role must preserve write-once sealed role.
-    let seal2 = load_or_init_session_seal(root, "sess-alpha", Some(SandboxRole::Verifier));
-    assert_eq!(seal2.role, Some(SandboxRole::Worker));
+    let seal2 = load_or_init_session_seal(root, "sess-alpha", Some(Principal::Orchestrator));
+    assert_eq!(seal2.role, Some(Principal::Implementer));
 
     std::fs::write(root.join("src/lib.rs"), "pub fn v() -> i32 { 2 }\n")?;
     let oid2 = capture_worktree_oid(root).ok_or("expected updated worktree oid")?;
@@ -293,11 +324,10 @@ fn kernel_v2_session_seal_worktree_oid_diff_and_latch_delta() -> TestResult {
     assert_eq!(diff, vec!["src/lib.rs".to_owned()]);
     assert_eq!(diff_worktree_files(root, &oid2, &oid2), Vec::<String>::new());
 
-    // 2. Sealed git worktree creation & shell_single_quote.
+    // 2. Sealed git worktree creation.
     let wt_dest = root.join(".tmp_wt_worker");
-    let wt_seal = create_sealed_worktree(root, SandboxRole::Worker, &wt_dest, Some("wt-test"))?;
-    assert_eq!(wt_seal.role, Some(SandboxRole::Worker));
-    assert_eq!(shell_single_quote("echo 'hi'"), "'echo '\"'\"'hi'\"'\"''");
+    let wt_seal = create_sealed_worktree(root, Principal::Implementer, &wt_dest, Some("wt-test"))?;
+    assert_eq!(wt_seal.role, Some(Principal::Implementer));
 
     // Direct `update_session_latch` with `LatchDelta` preserves write-once `role` and `base_tree_oid`.
     update_session_latch(
@@ -312,7 +342,7 @@ fn kernel_v2_session_seal_worktree_oid_diff_and_latch_delta() -> TestResult {
     let seal_latched = load_or_init_session_seal(root, "sess-alpha", None);
     assert!(seal_latched.read_tests);
     assert!(!seal_latched.wrote_prod);
-    assert_eq!(seal_latched.role, Some(SandboxRole::Worker));
+    assert_eq!(seal_latched.role, Some(Principal::Implementer));
     assert_eq!(seal_latched.base_tree_oid, oid1);
 
     Ok(())

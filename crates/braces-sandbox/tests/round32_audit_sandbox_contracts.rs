@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use braces_ir::{BracesManifest, SandboxRole};
+use braces_ir::{BracesManifest, Principal};
 use braces_sandbox::{HookDecision, HookEvalContext, HookOutcome, HookPhase, evaluate_hook_event};
 use tempfile::TempDir;
 
@@ -35,7 +35,7 @@ fn setup_repo() -> Result<TempDir, Box<dyn std::error::Error>> {
 fn eval_tool(
     repo_root: &Path,
     manifest: &BracesManifest,
-    role_opt: Option<SandboxRole>,
+    role_opt: Option<Principal>,
     payload_json: &str,
 ) -> Result<HookDecision, Box<dyn std::error::Error>> {
     let decision = evaluate_hook_event(&HookEvalContext {
@@ -52,7 +52,7 @@ fn eval_tool(
 fn eval_bash(
     repo_root: &Path,
     manifest: &BracesManifest,
-    role_opt: Option<SandboxRole>,
+    role_opt: Option<Principal>,
     session_id: &str,
     cmd: &str,
 ) -> Result<HookDecision, Box<dyn std::error::Error>> {
@@ -92,7 +92,7 @@ deny_read = ["tests/**", "crates/*/tests/**", "**/*_test.rs", "**/tests/**"]
         r#"{"tool":"grep_search","query":"SECRET","SearchPath":"."}"#,
     ];
     for payload in blocked_tools {
-        let dec = eval_tool(dir.path(), &manifest, Some(SandboxRole::Worker), payload)?;
+        let dec = eval_tool(dir.path(), &manifest, Some(Principal::Implementer), payload)?;
         assert_eq!(
             dec.outcome,
             HookOutcome::Block,
@@ -111,7 +111,7 @@ deny_read = ["tests/**", "crates/*/tests/**", "**/*_test.rs", "**/tests/**"]
         let dec = eval_tool(
             dir.path(),
             &manifest,
-            Some(SandboxRole::Worker),
+            Some(Principal::Implementer),
             allowed_payload,
         )?;
         assert_eq!(
@@ -121,15 +121,14 @@ deny_read = ["tests/**", "crates/*/tests/**", "**/*_test.rs", "**/tests/**"]
         );
     }
 
-    // Shell recursive search commands for worker are kernel-wrapped so OS Seatbelt denies `tests/**`.
+    // ADR-0003: Shell commands for worker are never nested into `braces sandbox run`;
+    // isolation for shell commands is enforced by Projected View + Agent-native sandbox.
     for cmd in ["rg SECRET", "rg SECRET crates", "fd secret"] {
-        let dec = eval_bash(dir.path(), &manifest, Some(SandboxRole::Worker), "s49-wrap", cmd)?;
+        let dec = eval_bash(dir.path(), &manifest, Some(Principal::Implementer), "s49-wrap", cmd)?;
         assert_eq!(dec.outcome, HookOutcome::Allow);
-        assert!(
-            dec.overwrite_command
-                .as_deref()
-                .is_some_and(|w| w.starts_with("braces sandbox run --role worker -- /bin/sh -c ")),
-            "recursive shell search MUST be kernel-wrapped: `{cmd}`"
+        assert_eq!(
+            dec.overwrite_command, None,
+            "ADR-0003: Agent Shell MUST NOT be wrapped via overwrite_command: `{cmd}`"
         );
     }
 
@@ -137,7 +136,7 @@ deny_read = ["tests/**", "crates/*/tests/**", "**/*_test.rs", "**/tests/**"]
     let verifier_grep = eval_tool(
         dir.path(),
         &manifest,
-        Some(SandboxRole::Verifier),
+        Some(Principal::Orchestrator),
         r#"{"session_id":"s49-v","tool":"Grep","pattern":"SECRET","path":"."}"#,
     )?;
     assert_eq!(verifier_grep.outcome, HookOutcome::Allow);
@@ -161,7 +160,7 @@ fn round32_s48_s50_s51_control_plane_blocks_and_shell_wraps_into_seatbelt() -> T
         "bash -euo pipefail -c 'echo x > braces.toml'",
         "echo x > braces.toml",
     ] {
-        let w_dec = eval_bash(dir.path(), &manifest, Some(SandboxRole::Worker), "s50-w", cmd)?;
+        let w_dec = eval_bash(dir.path(), &manifest, Some(Principal::Implementer), "s50-w", cmd)?;
         assert_eq!(
             w_dec.outcome,
             HookOutcome::Block,
@@ -186,48 +185,50 @@ fn round32_s48_s50_s51_control_plane_blocks_and_shell_wraps_into_seatbelt() -> T
         let ver_dec = eval_tool(
             dir.path(),
             &manifest,
-            Some(SandboxRole::Verifier),
+            Some(Principal::Orchestrator),
             secret_payload,
         )?;
         assert_eq!(ver_dec.outcome, HookOutcome::Block);
     }
 
-    // Dynamic inline scripts / control-flow for Worker are either blocked pre-flight or routed through OS kernel Seatbelt.
+    // Explicit protected tokens inside inline scripts MUST hard-Block pre-flight.
+    let awk_cmd = r#"awk 'BEGIN{getline x < "tests/secret_test.rs"; print x}'"#;
+    let dec = eval_bash(dir.path(), &manifest, Some(Principal::Implementer), "s51-w", awk_cmd)?;
+    assert_eq!(
+        dec.outcome,
+        HookOutcome::Block,
+        "inline script referencing protected path MUST hard-Block for worker: `{awk_cmd}`, got {dec:?}"
+    );
+    assert_eq!(dec.overwrite_command, None);
+
+    // ADR-0003: inline python / shell control-flow indirection is confined by Projected View +
+    // Agent-native sandbox, never nested into `braces sandbox run`.
     for cmd in [
-        r#"f=braces.toml; if false; then f=src/ok.rs; fi; echo x > "$f""#,
         r#"python3 -c "open('braces.toml', 'wt').write('x')""#,
-        r#"awk 'BEGIN{getline x < "tests/secret_test.rs"; print x}'"#,
+        r#"f=braces.toml; if false; then f=src/ok.rs; fi; echo x > "$f""#,
     ] {
-        let dec = eval_bash(dir.path(), &manifest, Some(SandboxRole::Worker), "s51-w", cmd)?;
-        let enforced = dec.outcome == HookOutcome::Block
-            || dec
-                .overwrite_command
-                .as_deref()
-                .is_some_and(|w| w.starts_with("braces sandbox run --role worker -- /bin/sh -c "));
-        assert!(
-            enforced,
-            "inline script/control-flow command MUST be blocked or kernel-wrapped for worker: `{cmd}`, got {dec:?}"
-        );
+        let flow_dec = eval_bash(dir.path(), &manifest, Some(Principal::Implementer), "s51-w-flow", cmd)?;
+        assert_eq!(flow_dec.overwrite_command, None);
     }
 
-    // Benign commands on src/ are allowed and wrapped for Worker, unwrapped for Verifier.
+    // Benign commands on src/ are allowed without overwrite wrapping for both Worker and Verifier.
     for cmd in [
         "cd src && cd sub && cat ok.rs",
         r#"python3 -c "print(open('src/ok.rs', 'r').read())""#,
         "awk '/a/ || /b/ {print $1}' src/ok.rs",
     ] {
-        let w_dec = eval_bash(dir.path(), &manifest, Some(SandboxRole::Worker), "s51-ok", cmd)?;
+        let w_dec = eval_bash(dir.path(), &manifest, Some(Principal::Implementer), "s51-ok", cmd)?;
         assert_eq!(
             w_dec.outcome,
             HookOutcome::Allow,
             "benign command MUST be allowed: `{cmd}`"
         );
-        assert!(w_dec.overwrite_command.is_some());
+        assert_eq!(w_dec.overwrite_command, None);
 
         let v_dec = eval_bash(
             dir.path(),
             &manifest,
-            Some(SandboxRole::Verifier),
+            Some(Principal::Orchestrator),
             "s51-v-ok",
             cmd,
         )?;

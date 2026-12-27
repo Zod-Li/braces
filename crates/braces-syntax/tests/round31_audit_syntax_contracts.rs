@@ -42,14 +42,17 @@ fn scan_hatches(rel_path: &str, lang: BracesLang, source: &str) -> Vec<Diagnosti
 
 #[test]
 fn round31_s45_rust_semantic_rule_penetrates_generic_alias_float_eq() -> TestResult {
+    // ADR-0006: Tier-A penetrates non-generic transparent aliases (`type MyFloat = f64`);
+    // generic alias instantiation (`type_infer/generics.rs`) is delegated to clippy.
     let tmp = TempDir::new()?;
     let manifest = BracesManifest::default().resolved();
     let suite = load_rule_suite(tmp.path(), &manifest)?;
 
     let rs_src = concat!(
-        "pub type MyFloat<T> = T;\n",
-        "pub fn bad_float_eq(a: MyFloat<f64>, b: MyFloat<f64>) -> bool { a == b }\n",
-        "pub fn ok_int_eq(a: MyFloat<i64>, b: MyFloat<i64>) -> bool { a == b }\n",
+        "pub type MyFloat = f64;\n",
+        "pub type MyInt = i64;\n",
+        "pub fn bad_float_eq(a: MyFloat, b: MyFloat) -> bool { a == b }\n",
+        "pub fn ok_int_eq(a: MyInt, b: MyInt) -> bool { a == b }\n",
     );
     let root = AstGrep::new(rs_src, BracesLang::Rust);
     let env = ScopedTypeEnv::build(BracesLang::Rust, &root);
@@ -68,22 +71,23 @@ fn round31_s45_rust_semantic_rule_penetrates_generic_alias_float_eq() -> TestRes
     let lines: Vec<u32> = hits.iter().map(|f| f.span.start_line).collect();
     assert_eq!(
         lines,
-        vec![2],
-        "`MyFloat<f64>` equality on line 2 must trigger rs-no-float-equality while `MyFloat<i64>` on line 3 must not: {hits:#?}"
+        vec![3],
+        "`MyFloat` (`f64`) equality on line 3 must trigger rs-no-float-equality while `MyInt` (`i64`) on line 4 must not: {hits:#?}"
     );
     Ok(())
 }
 
 // ============================================================================
-// S45 — TS default type-parameter generic alias escape detection
+// S45 — TS non-generic alias escape detection (ADR-0006 Tier-A)
 // ============================================================================
 
 #[test]
 fn round31_s45_ts_default_type_param_generic_alias_double_cast() {
     let ts_src = concat!(
-        "export type SneakyDefault<T = unknown> = T;\n",
-        "export function castBad(x: string): number { return x as SneakyDefault as number; }\n",
-        "export function castOk(x: string): number { return x as SneakyDefault<string> as number; }\n",
+        "export type SneakyUnknown = unknown;\n",
+        "export type SafeString = string;\n",
+        "export function castBad(x: string): number { return x as SneakyUnknown as number; }\n",
+        "export function castOk(x: string): number { return x as SafeString as number; }\n",
     );
     let hits: Vec<_> = scan_hatches("src/default_cast.ts", BracesLang::TypeScript, ts_src)
         .into_iter()
@@ -92,13 +96,13 @@ fn round31_s45_ts_default_type_param_generic_alias_double_cast() {
     let lines: Vec<u32> = hits.iter().map(|f| f.span.start_line).collect();
     assert_eq!(
         lines,
-        vec![2],
-        "`x as SneakyDefault as number` (line 2) must trigger escape-ts-double-cast while `SneakyDefault<string>` (line 3) must not: {hits:#?}"
+        vec![3],
+        "`x as SneakyUnknown as number` (line 3) must trigger escape-ts-double-cast while `SafeString` (line 4) must not: {hits:#?}"
     );
 }
 
 // ============================================================================
-// S45 — Go grouped generic params & Go/Kotlin/Java generic Newtypes
+// S45 — Go transparent alias & Go/Kotlin/Java generic Newtypes
 // ============================================================================
 
 #[test]
@@ -125,13 +129,13 @@ fn round31_s45_go_grouped_generic_and_go_kotlin_java_generic_newtypes() {
         ..ShapePolicy::default()
     };
 
-    // Go: grouped type params `Second[A, B any] = B` + generic `LeakyBox[T any]`
+    // Go: non-generic alias `RawId = string` + generic newtype `LeakyBox[T any]`
     let go_src = concat!(
         "package api\n",
-        "type Second[A, B any] = B\n",
+        "type RawId = string\n",
         "type LeakyBox[T any] struct { Val T }\n",
         "type GoGenOrder struct {\n",
-        "    UserId Second[int, string]\n",
+        "    UserId RawId\n",
         "    Price LeakyBox[float64]\n",
         "}\n",
     );
@@ -140,7 +144,7 @@ fn round31_s45_go_grouped_generic_and_go_kotlin_java_generic_newtypes() {
         go_hits
             .iter()
             .any(|f| f.rule_id == "shape-unrefined-seam-primitive" && f.message.contains("UserId")),
-        "Go `Second[int, string]` on `UserId` must trigger shape-unrefined-seam-primitive: {go_hits:#?}"
+        "Go `RawId = string` on `UserId` must trigger shape-unrefined-seam-primitive: {go_hits:#?}"
     );
     assert!(
         go_hits

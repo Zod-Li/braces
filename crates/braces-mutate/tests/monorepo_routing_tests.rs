@@ -2,14 +2,8 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use braces_ir::{
-    CallerOwnerKind, DaemonConfig, FileSemanticFacts, MutationConfig, MutationReportFormat,
-    ScopedCallerRefs, SymbolDef, SymbolKind,
-};
-use braces_mutate::{
-    MutantOutcome, MutantStatus, MutateError, MutationExecCtx, MutationReport,
-    project_blind_tdd_summary, run_external_mutation_gate,
-};
+use braces_ir::{DaemonConfig, MutationConfig, MutationReportFormat};
+use braces_mutate::{MutateError, MutationExecCtx, MutationReport, run_external_mutation_gate};
 use tempfile::TempDir;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -167,7 +161,6 @@ fn external_mutation_gate_injects_protocol_env_and_caches_passing_runs_only() ->
     let cache_dir = obs.path().join("redb_cache");
     let daemon = DaemonConfig {
         enabled: true,
-        idle_timeout_secs: 60,
         cache_dir: Some(cache_dir.to_string_lossy().into_owned()),
     };
     let cfg = MutationConfig {
@@ -220,124 +213,4 @@ fn external_mutation_gate_injects_protocol_env_and_caches_passing_runs_only() ->
     Ok(())
 }
 
-fn make_sym(name: &str, line: u32, is_public: bool) -> SymbolDef {
-    SymbolDef {
-        name: name.to_owned(),
-        qualname: format!("risk::{name}"),
-        file_path: "src/private_impl.rs".to_owned(),
-        package: "risk".to_owned(),
-        line,
-        kind: SymbolKind::Function,
-        is_public,
-        is_entrypoint: false,
-        is_in_seam: is_public,
-        owner_type: None,
-        deprecated_note: None,
-        reexport_target: None,
-    }
-}
 
-#[test]
-fn project_blind_tdd_summary_folds_private_helpers_to_public_symbols_with_zero_leakage()
--> TestResult {
-    let facts = vec![FileSemanticFacts {
-        file_path: "src/private_impl.rs".to_owned(),
-        language: "rust".to_owned(),
-        package: "risk".to_owned(),
-        symbols: vec![
-            make_sym("evaluate_order", 10, true),
-            make_sym("mid_helper", 30, false),
-            make_sym("leaf_secret_check", 50, false),
-            make_sym("direct_public", 70, true),
-        ],
-        scoped_refs: vec![
-            ScopedCallerRefs {
-                caller: CallerOwnerKind::Symbol("risk::evaluate_order".to_owned()),
-                identifiers: vec!["mid_helper".to_owned()],
-                qualified: Vec::new(),
-                unresolved_methods: Vec::new(),
-            },
-            ScopedCallerRefs {
-                caller: CallerOwnerKind::Symbol("risk::mid_helper".to_owned()),
-                identifiers: vec!["leaf_secret_check".to_owned()],
-                qualified: Vec::new(),
-                unresolved_methods: Vec::new(),
-            },
-        ],
-        ..FileSemanticFacts::default()
-    }];
-
-    let report = MutationReport {
-        skipped_no_mutable_ast: false,
-        cache_hit: false,
-        total_viable: 3,
-        killed: 0,
-        survived: 2,
-        no_coverage: 1,
-        timed_out: 0,
-        unviable: 0,
-        kill_ratio: 0.0,
-        passed: false,
-        outcomes: vec![
-            MutantOutcome {
-                mutant_id: "m1".to_owned(),
-                file_path: "src/private_impl.rs".to_owned(),
-                line: 55,
-                description: "replace secret_threshold > 42 with >=".to_owned(),
-                status: MutantStatus::Survived,
-            },
-            MutantOutcome {
-                mutant_id: "m2".to_owned(),
-                file_path: "src/private_impl.rs".to_owned(),
-                line: 58,
-                description: "delete guard_secret_branch".to_owned(),
-                status: MutantStatus::NoCoverage,
-            },
-            MutantOutcome {
-                mutant_id: "m3".to_owned(),
-                file_path: "src/private_impl.rs".to_owned(),
-                line: 74,
-                description: "flip direct_flag".to_owned(),
-                status: MutantStatus::Survived,
-            },
-        ],
-    };
-
-    let summary = project_blind_tdd_summary(&report, &facts);
-    assert!(!summary.passed);
-    assert_eq!(summary.under_tested_public_symbols.len(), 2);
-
-    let eval_gap = summary
-        .under_tested_public_symbols
-        .iter()
-        .find(|g| g.pub_qualname == "risk::evaluate_order")
-        .ok_or("expected private leaf gaps folded up to risk::evaluate_order")?;
-    assert_eq!(eval_gap.survived_mutants, 1);
-    assert_eq!(eval_gap.uncovered_branches, 1);
-
-    let direct_gap = summary
-        .under_tested_public_symbols
-        .iter()
-        .find(|g| g.pub_qualname == "risk::direct_public")
-        .ok_or("expected risk::direct_public gap")?;
-    assert_eq!(direct_gap.survived_mutants, 1);
-    assert_eq!(direct_gap.uncovered_branches, 0);
-
-    let json = serde_json::to_string(&summary)?;
-    for forbidden in [
-        "private_impl.rs",
-        "leaf_secret_check",
-        "mid_helper",
-        "secret_threshold",
-        "guard_secret_branch",
-        "flip direct_flag",
-        "55",
-        "58",
-    ] {
-        assert!(
-            !json.contains(forbidden),
-            "BlindMutationSummary leaked forbidden detail `{forbidden}`: {json}"
-        );
-    }
-    Ok(())
-}

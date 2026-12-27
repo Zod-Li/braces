@@ -5,6 +5,8 @@ use serde_json::Value;
 
 use crate::{BracesManifest, IgnoreMatcher, IrError};
 
+const DEPRECATED_MANIFEST_KEYS: &[&str] = &["daemon.idle_timeout_secs"];
+
 /// Rejects any unknown table or field key present in raw `braces.toml` (fail-closed against typos).
 pub(crate) fn validate_no_unknown_manifest_keys(
     raw_toml: &toml::Value,
@@ -18,17 +20,22 @@ pub(crate) fn validate_no_unknown_manifest_keys(
 fn check_json_keys_subset(path: &str, raw: &Value, canon: &Value) -> Result<(), IrError> {
     match (raw, canon) {
         (Value::Object(r_map), Value::Object(c_map)) => {
+            let mut seen_roles: BTreeMap<String, String> = BTreeMap::new();
             for (key, r_val) in r_map {
                 let sub = if path.is_empty() {
                     key.clone()
                 } else {
                     format!("{path}.{key}")
                 };
-                let Some(c_val) = c_map.get(key) else {
+                let Some(c_val) = lookup_canonical_manifest_value(path, key, c_map) else {
+                    if DEPRECATED_MANIFEST_KEYS.contains(&sub.as_str()) {
+                        continue;
+                    }
                     return Err(IrError::InvalidManifest(format!(
                         "unknown manifest configuration key `{sub}`"
                     )));
                 };
+                check_unique_role_alias(path, key, &mut seen_roles)?;
                 check_json_keys_subset(&sub, r_val, c_val)?;
             }
             Ok(())
@@ -43,6 +50,39 @@ fn check_json_keys_subset(path: &str, raw: &Value, canon: &Value) -> Result<(), 
     }
 }
 
+fn lookup_canonical_manifest_value<'a>(
+    path: &str,
+    key: &str,
+    c_map: &'a serde_json::Map<String, Value>,
+) -> Option<&'a Value> {
+    c_map.get(key).or_else(|| {
+        (path == "sandbox.roles")
+            .then(|| key.parse::<crate::Principal>().ok())
+            .flatten()
+            .and_then(|role| c_map.get(role.as_str()))
+    })
+}
+
+fn check_unique_role_alias(
+    path: &str,
+    key: &str,
+    seen: &mut BTreeMap<String, String>,
+) -> Result<(), IrError> {
+    if path != "sandbox.roles" {
+        return Ok(());
+    }
+    let Ok(role) = key.parse::<crate::Principal>() else {
+        return Ok(());
+    };
+    let canon_role = role.as_str().to_string();
+    if let Some(prev) = seen.insert(canon_role.clone(), key.to_string()) {
+        return Err(IrError::InvalidManifest(format!(
+            "duplicate sandbox.roles entries `{prev}` and `{key}` resolve to the same principal `{canon_role}`"
+        )));
+    }
+    Ok(())
+}
+
 /// Validates semantic invariants on a resolved [`BracesManifest`], failing closed on illegal config states.
 pub fn validate_manifest(manifest: &BracesManifest) -> Result<(), IrError> {
     validate_entropy_and_shape(manifest)?;
@@ -50,7 +90,62 @@ pub fn validate_manifest(manifest: &BracesManifest) -> Result<(), IrError> {
     validate_formal_config(&manifest.formal)?;
     validate_dag_layers(manifest)?;
     validate_deny_imports(manifest)?;
+    validate_codegen_and_external_tools(manifest)?;
     validate_all_globs(manifest)?;
+    Ok(())
+}
+
+fn validate_codegen_and_external_tools(manifest: &BracesManifest) -> Result<(), IrError> {
+    for (idx, cg) in manifest.contracts.codegen.iter().enumerate() {
+        validate_single_codegen_spec(idx, cg)?;
+    }
+    for sarif in &manifest.external_tools.sarif_paths {
+        check_no_parent_dir("external_tools.sarif_paths", sarif)?;
+    }
+    Ok(())
+}
+
+fn validate_single_codegen_spec(
+    idx: usize,
+    cg: &crate::CodegenContractSpec,
+) -> Result<(), IrError> {
+    if cg.command.is_empty() || cg.command[0].trim().is_empty() {
+        return Err(IrError::InvalidManifest(format!(
+            "contracts.codegen[{idx}].command must contain a non-empty executable"
+        )));
+    }
+    if cg.output_paths.is_empty() {
+        return Err(IrError::InvalidManifest(format!(
+            "contracts.codegen[{idx}].output_paths must not be empty"
+        )));
+    }
+    if cg.schema_path.trim().is_empty() {
+        return Err(IrError::InvalidManifest(format!(
+            "contracts.codegen[{idx}].schema_path must not be empty"
+        )));
+    }
+    check_no_parent_dir(&format!("contracts.codegen[{idx}].schema_path"), &cg.schema_path)?;
+    for out in &cg.output_paths {
+        if out.trim().is_empty() {
+            return Err(IrError::InvalidManifest(format!(
+                "contracts.codegen[{idx}].output_paths must not contain empty paths"
+            )));
+        }
+        check_no_parent_dir(&format!("contracts.codegen[{idx}].output_paths"), out)?;
+    }
+    Ok(())
+}
+
+fn check_no_parent_dir(field: &str, raw_path: &str) -> Result<(), IrError> {
+    let p = std::path::Path::new(raw_path);
+    if p.is_absolute()
+        || p.components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(IrError::InvalidManifest(format!(
+            "{field} entry `{raw_path}` must be a relative path without `..`"
+        )));
+    }
     Ok(())
 }
 
@@ -117,12 +212,67 @@ fn validate_formal_config(cfg: &crate::FormalConfig) -> Result<(), IrError> {
             }
         }
     }
+    validate_formal_toolchains_and_policies(cfg)
+}
+
+fn validate_formal_toolchains_and_policies(cfg: &crate::FormalConfig) -> Result<(), IrError> {
+    for (tool, sha) in &cfg.toolchains {
+        if tool.trim().is_empty() {
+            return Err(IrError::InvalidManifest(
+                "formal.toolchains keys must not be empty".to_string(),
+            ));
+        }
+        let hex_ok = sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit());
+        if !hex_ok {
+            return Err(IrError::InvalidManifest(format!(
+                "formal.toolchains.{tool} must be a 64-char hex SHA-256 digest, got `{sha}`"
+            )));
+        }
+    }
+    for (idx, body) in cfg.approved_external_bodies.iter().enumerate() {
+        if body.symbol.trim().is_empty() || body.waiver_id.trim().is_empty() {
+            return Err(IrError::InvalidManifest(format!(
+                "formal.approved_external_bodies[{idx}] must specify non-empty symbol and waiver_id"
+            )));
+        }
+    }
+    validate_formal_policies(&cfg.policies)
+}
+
+fn validate_formal_policies(policies: &[crate::FormalAssurancePolicy]) -> Result<(), IrError> {
+    for (idx, pol) in policies.iter().enumerate() {
+        if pol.path_glob.trim().is_empty() {
+            return Err(IrError::InvalidManifest(format!(
+                "formal.policies[{idx}].path_glob must not be empty"
+            )));
+        }
+        check_no_parent_dir(&format!("formal.policies[{idx}].path_glob"), &pol.path_glob)?;
+        Glob::new(&pol.path_glob).map_err(|err| {
+            IrError::InvalidManifest(format!(
+                "invalid glob in formal.policies[{idx}].path_glob `{}`: {err}",
+                pol.path_glob
+            ))
+        })?;
+    }
     Ok(())
 }
 
 fn validate_entropy_and_shape(manifest: &BracesManifest) -> Result<(), IrError> {
     validate_entropy_limits(&manifest.ratchet.entropy)?;
     validate_shape_policy(&manifest.ratchet.shape)?;
+    for (field, raw_path) in [
+        ("ratchet.sharded_baseline_dir", &manifest.ratchet.sharded_baseline_dir),
+        ("ratchet.waivers_file", &manifest.ratchet.waivers_file),
+    ] {
+        if std::path::Path::new(raw_path)
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err(IrError::InvalidManifest(format!(
+                "{field} must not contain `..` path traversal"
+            )));
+        }
+    }
     if manifest.sandbox.max_stop_retries > 20 {
         return Err(IrError::InvalidManifest(format!(
             "sandbox.max_stop_retries must be in 0..=20, got {}",
@@ -257,10 +407,6 @@ fn validate_all_globs(manifest: &BracesManifest) -> Result<(), IrError> {
     validate_glob_list(
         "ratchet.escape_hatches.zero_tolerance_in",
         &manifest.ratchet.escape_hatches.zero_tolerance_in,
-    )?;
-    validate_glob_list(
-        "architecture.dag.entrypoints",
-        &manifest.architecture.dag.entrypoints,
     )?;
     for (lang, cfg) in &manifest.languages {
         validate_glob_list(&format!("languages.{lang}.roots"), &cfg.roots)?;

@@ -5,13 +5,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::IrError;
 use crate::manifest_ext::{
-    AttestationConfig, FormalConfig, MutationConfig, PluginsConfig, SandboxConfig,
+    AttestationConfig, FormalConfig, IsolationLevel, MutationConfig, PluginsConfig, SandboxConfig,
 };
 pub use crate::manifest_types::{
-    AgentKind, ArchitectureConfig, AttestationFormat, CallableShapeGuards, ContractBindingSpec,
-    ContractInvariantKind, ContractLang, ContractSourceSpec, ContractsConfig, DagConfig,
-    ForbiddenImportRule, LayerSpec, RefinementDomainKind, RefinementFieldRule, SeamShapeGuards,
-    ToolchainConfig,
+    AgentKind, ArchitectureConfig, AttestationFormat, CallableShapeGuards, CodegenContractSpec,
+    ContractsConfig, DagConfig, ExternalToolsConfig, ForbiddenImportRule, LayerSpec,
+    RefinementDomainKind, RefinementFieldRule, SeamShapeGuards, SkillKind, ToolchainConfig,
 };
 pub use crate::workspace_model::PackageSurfaceSpec;
 use crate::manifest_validate::{validate_manifest, validate_no_unknown_manifest_keys};
@@ -44,6 +43,7 @@ pub struct BracesManifest {
     pub formal: FormalConfig,
     pub plugins: PluginsConfig,
     pub toolchain: ToolchainConfig,
+    pub external_tools: ExternalToolsConfig,
 }
 
 impl Default for BracesManifest {
@@ -63,11 +63,21 @@ impl Default for BracesManifest {
             formal: FormalConfig::default(),
             plugins: PluginsConfig::default(),
             toolchain: ToolchainConfig::default(),
+            external_tools: ExternalToolsConfig::default(),
         }
     }
 }
 
+/// Maximum permitted byte size for a `braces.toml` manifest (`1 MiB`).
+pub const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+
 impl BracesManifest {
+    /// Loads and validates `braces.toml` from `path`, failing closed on symlinks or files `> 1 MiB`.
+    pub fn load_file(path: &std::path::Path) -> Result<Self, IrError> {
+        let raw = crate::read_bounded_regular_file(path, MAX_MANIFEST_BYTES, "manifest")?;
+        Self::parse_toml(&raw)
+    }
+
     /// Parses a `braces.toml` document, applies active profile defaults, and validates all invariants.
     pub fn parse_toml(raw: &str) -> Result<Self, IrError> {
         let raw_val: toml::Value = toml::from_str(raw)?;
@@ -134,6 +144,7 @@ fn apply_profile_defaults(out: &mut BracesManifest, profile: ProfileKind) {
         ProfileKind::StrictArchitecture => apply_arch_defaults(out),
         ProfileKind::BlindTdd => {
             out.ratchet.escape_hatches.max_assertion_net_drop.get_or_insert(0);
+            out.sandbox.min_isolation_level.get_or_insert(IsolationLevel::I2);
         }
         ProfileKind::MissionCritical => {
             apply_arch_defaults(out);
@@ -166,6 +177,7 @@ pub struct ProjectConfig {
     pub name: String,
     pub profiles: Vec<ProfileKind>,
     pub agents: Vec<AgentKind>,
+    pub skills: Option<Vec<SkillKind>>,
     pub prompt_max_lines: BTreeMap<String, usize>,
     pub ignores: Vec<String>,
 }
@@ -178,6 +190,7 @@ impl Default for ProjectConfig {
             name: "braces-project".to_string(),
             profiles: vec![ProfileKind::Starter],
             agents: Vec::new(),
+            skills: None,
             prompt_max_lines,
             ignores: vec![
                 ".git/**".to_string(),
@@ -205,6 +218,9 @@ impl Default for ProjectConfig {
 #[serde(default)]
 pub struct RatchetConfig {
     pub baseline_file: String,
+    pub sharded_baseline_dir: String,
+    pub waivers_file: String,
+    pub require_waiver_ids: bool,
     pub entropy: EntropyLimits,
     pub shape: ShapePolicy,
     pub escape_hatches: EscapeHatchPolicy,
@@ -214,6 +230,9 @@ impl Default for RatchetConfig {
     fn default() -> Self {
         Self {
             baseline_file: "config/braces_fingerprints.json".to_string(),
+            sharded_baseline_dir: ".braces/baseline".to_string(),
+            waivers_file: "config/braces_waivers.toml".to_string(),
+            require_waiver_ids: false,
             entropy: EntropyLimits::default(),
             shape: ShapePolicy::default(),
             escape_hatches: EscapeHatchPolicy::default(),
@@ -403,12 +422,11 @@ impl Default for LanguagePackConfig {
     }
 }
 
-/// Incremental `redb` cache and `bracesd` daemon settings.
+/// Incremental `redb` cache settings (zero background daemon).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct DaemonConfig {
     pub enabled: bool,
-    pub idle_timeout_secs: u64,
     pub cache_dir: Option<String>,
 }
 
@@ -416,7 +434,6 @@ impl Default for DaemonConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            idle_timeout_secs: 300,
             cache_dir: None,
         }
     }

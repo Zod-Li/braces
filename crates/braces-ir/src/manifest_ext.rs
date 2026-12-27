@@ -18,49 +18,123 @@ pub enum SandboxMode {
     Disabled,
 }
 
-/// Epistemic role executed inside an isolated sandbox boundary.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
+/// Canonical v2.0 runtime principal (`ADR-0002`).
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(rename_all = "kebab-case")]
-pub enum SandboxRole {
-    Architect,
-    Contract,
-    Worker,
-    BlindTdd,
-    Verifier,
+pub enum Principal {
+    #[serde(alias = "architect", alias = "contract", alias = "verifier")]
+    Orchestrator,
+    #[serde(alias = "worker")]
+    Implementer,
+    #[serde(
+        alias = "blind-tdd",
+        alias = "blind_tdd",
+        alias = "blindtdd",
+        alias = "blind_tester",
+        alias = "blindtester"
+    )]
+    BlindTester,
 }
 
-impl SandboxRole {
-    /// Canonical kebab-case identifier for this sandbox role.
+impl Principal {
+    /// Canonical kebab-case identifier for this principal.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Architect => "architect",
-            Self::Contract => "contract",
-            Self::Worker => "worker",
-            Self::BlindTdd => "blind-tdd",
-            Self::Verifier => "verifier",
+            Self::Orchestrator => "orchestrator",
+            Self::Implementer => "implementer",
+            Self::BlindTester => "blind-tester",
         }
+    }
+
+    /// Returns this principal directly (kept cohesive for callers normalizing role boundaries).
+    #[must_use]
+    pub const fn principal(self) -> Self {
+        self
     }
 }
 
-impl fmt::Display for SandboxRole {
+impl fmt::Display for Principal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }
 }
 
-impl FromStr for SandboxRole {
+impl FromStr for Principal {
     type Err = String;
 
     fn from_str(raw: &str) -> Result<Self, Self::Err> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "architect" => Ok(Self::Architect),
-            "contract" => Ok(Self::Contract),
-            "worker" => Ok(Self::Worker),
-            "blind-tdd" | "blind_tdd" | "blindtdd" => Ok(Self::BlindTdd),
-            "verifier" => Ok(Self::Verifier),
+            "orchestrator" | "architect" | "contract" | "verifier" => Ok(Self::Orchestrator),
+            "implementer" | "worker" => Ok(Self::Implementer),
+            "blind-tester" | "blind_tester" | "blindtester" | "blind-tdd" | "blind_tdd"
+            | "blindtdd" => Ok(Self::BlindTester),
             other => Err(format!(
-                "unsupported sandbox role `{other}` (expected: architect, contract, worker, blind-tdd, verifier)"
+                "unsupported principal `{other}` (expected: orchestrator, implementer, blind-tester)"
+            )),
+        }
+    }
+}
+
+/// Measured runtime isolation tier achieved for an agent execution (`ADR-0003`).
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+    JsonSchema,
+)]
+pub enum IsolationLevel {
+    /// Projected view only; agent can still read paths outside the view.
+    #[default]
+    #[serde(alias = "i0")]
+    I0,
+    /// Agent tool-layer restriction blocks external paths, but shell is unrestricted.
+    #[serde(alias = "i1")]
+    I1,
+    /// Agent-native OS sandbox (Seatbelt/Landlock) blocks real repo and session history.
+    #[serde(alias = "i2")]
+    I2,
+    /// Composable OS user or container/VM boundary with agent-native sandbox inside.
+    #[serde(alias = "i3")]
+    I3,
+}
+
+impl IsolationLevel {
+    /// Canonical identifier (`I0`..`I3`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::I0 => "I0",
+            Self::I1 => "I1",
+            Self::I2 => "I2",
+            Self::I3 => "I3",
+        }
+    }
+
+    /// Returns `true` when this achieved level meets or exceeds `minimum`.
+    #[must_use]
+    pub const fn satisfies(self, minimum: Self) -> bool {
+        (self as u8) >= (minimum as u8)
+    }
+}
+
+impl fmt::Display for IsolationLevel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for IsolationLevel {
+    type Err = String;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        match raw.trim().to_ascii_uppercase().as_str() {
+            "I0" => Ok(Self::I0),
+            "I1" => Ok(Self::I1),
+            "I2" => Ok(Self::I2),
+            "I3" => Ok(Self::I3),
+            other => Err(format!(
+                "unsupported isolation level `{other}` (expected: I0, I1, I2, I3)"
             )),
         }
     }
@@ -78,7 +152,7 @@ pub enum NetworkPolicy {
     None,
 }
 
-/// Filesystem and network boundary policy for a single [`SandboxRole`].
+/// Filesystem and network boundary policy for a single [`Principal`].
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct RoleSandboxPolicy {
@@ -110,7 +184,7 @@ impl RoleSandboxPolicy {
 #[serde(default)]
 pub struct SandboxConfig {
     pub mode: SandboxMode,
-    pub default_hook_role: Option<SandboxRole>,
+    pub default_hook_role: Option<Principal>,
     pub max_stop_retries: u32,
     pub control_plane_paths: Vec<String>,
     #[serde(default = "default_secret_paths")]
@@ -123,7 +197,9 @@ pub struct SandboxConfig {
     pub wall_timeout_secs: u64,
     #[serde(default)]
     pub autonomous: bool,
-    pub roles: BTreeMap<SandboxRole, RoleSandboxPolicy>,
+    #[serde(default)]
+    pub min_isolation_level: Option<IsolationLevel>,
+    pub roles: BTreeMap<Principal, RoleSandboxPolicy>,
 }
 
 const fn default_idle_timeout_secs() -> u64 {
@@ -167,11 +243,9 @@ fn default_test_runners() -> BTreeMap<String, Vec<String>> {
 impl Default for SandboxConfig {
     fn default() -> Self {
         let mut roles = BTreeMap::new();
-        roles.insert(SandboxRole::Worker, default_worker_policy());
-        roles.insert(SandboxRole::BlindTdd, default_blind_tdd_policy());
-        roles.insert(SandboxRole::Architect, default_architect_policy());
-        roles.insert(SandboxRole::Contract, default_contract_policy());
-        roles.insert(SandboxRole::Verifier, default_verifier_policy());
+        roles.insert(Principal::Implementer, default_implementer_policy());
+        roles.insert(Principal::BlindTester, default_blind_tester_policy());
+        roles.insert(Principal::Orchestrator, default_orchestrator_policy());
         Self {
             mode: SandboxMode::KernelEnforced,
             default_hook_role: None,
@@ -182,30 +256,48 @@ impl Default for SandboxConfig {
             idle_timeout_secs: default_idle_timeout_secs(),
             wall_timeout_secs: default_wall_timeout_secs(),
             autonomous: false,
+            min_isolation_level: None,
             roles,
         }
     }
 }
 
 impl SandboxConfig {
-    /// Returns the effective boundary policy for `role`, falling back to built-in role defaults.
+    /// Returns the effective boundary policy for `principal`, falling back to built-in defaults.
     #[must_use]
-    pub fn policy_for_role(&self, role: SandboxRole) -> RoleSandboxPolicy {
-        if let Some(custom) = self.roles.get(&role) {
+    pub fn policy_for_role(&self, principal: Principal) -> RoleSandboxPolicy {
+        self.policy_for_principal(principal)
+    }
+
+    /// Returns the effective boundary policy for a canonical three-principal [`Principal`].
+    #[must_use]
+    pub fn policy_for_principal(&self, principal: Principal) -> RoleSandboxPolicy {
+        if let Some(custom) = self.roles.get(&principal) {
             return custom.clone();
         }
-        match role {
-            SandboxRole::Worker => default_worker_policy(),
-            SandboxRole::BlindTdd => default_blind_tdd_policy(),
-            SandboxRole::Architect => default_architect_policy(),
-            SandboxRole::Contract => default_contract_policy(),
-            SandboxRole::Verifier => default_verifier_policy(),
+        match principal {
+            Principal::Implementer => default_implementer_policy(),
+            Principal::BlindTester => default_blind_tester_policy(),
+            Principal::Orchestrator => default_orchestrator_policy(),
         }
     }
 
-    /// Resolves the effective hook role when neither CLI `--role` nor `BRACES_SANDBOX_ROLE` is set.
+    /// Resolves the minimum required [`IsolationLevel`] for `profiles` (`I2` under `blind-tdd`, `I0` otherwise).
     #[must_use]
-    pub fn effective_default_hook_role(&self, profiles: &[ProfileKind]) -> Option<SandboxRole> {
+    pub fn effective_min_isolation_level(&self, profiles: &[ProfileKind]) -> IsolationLevel {
+        if let Some(explicit) = self.min_isolation_level {
+            return explicit;
+        }
+        if profiles.contains(&ProfileKind::BlindTdd) {
+            IsolationLevel::I2
+        } else {
+            IsolationLevel::I0
+        }
+    }
+
+    /// Resolves the effective hook principal when neither CLI `--role` nor `BRACES_SANDBOX_ROLE` is set.
+    #[must_use]
+    pub fn effective_default_hook_role(&self, profiles: &[ProfileKind]) -> Option<Principal> {
         if self.mode == SandboxMode::Disabled {
             return None;
         }
@@ -213,9 +305,9 @@ impl SandboxConfig {
             return Some(explicit);
         }
         if profiles.contains(&ProfileKind::BlindTdd) {
-            Some(SandboxRole::Worker)
+            Some(Principal::Implementer)
         } else {
-            Some(SandboxRole::Verifier)
+            Some(Principal::Orchestrator)
         }
     }
 }
@@ -226,6 +318,8 @@ fn default_control_plane_paths() -> Vec<String> {
         "config/braces_fingerprints.json".to_string(),
         "config/allowed_signers".to_string(),
         "config/braces_waivers.toml".to_string(),
+        "**/braces_waivers.toml".to_string(),
+        ".braces/baseline/**".to_string(),
         ".git/hooks/**".to_string(),
         ".githooks/**".to_string(),
         ".claude/settings.json".to_string(),
@@ -259,7 +353,7 @@ const WORKER_DENY_WRITE_EXTRA_GLOBS: &[&str] = &[
     "braces.toml", "config/braces_fingerprints.json", "**/contracts.*", "**/contracts/**",
     "**/ports.*", "**/ports/**", "**/*.tla", "**/*.cfg", "**/mutants.toml",
     "**/.cargo/mutants.toml", "**/stryker.config.*", "**/stryker.conf.*", "**/mutmut_config.py",
-    ".braces/tools/**", "tools/**/*.jar",
+    ".braces/tools/**", ".braces/baseline/**", "**/braces_waivers.toml", "tools/**/*.jar",
 ];
 
 const BLIND_TDD_DENY_READ_GLOBS: &[&str] = &[
@@ -280,10 +374,10 @@ const BLIND_TDD_DENY_WRITE_GLOBS: &[&str] = &[
     "**/contracts/**", "**/contracts.*", "**/ports/**", "**/ports.*", "braces.toml",
     "config/braces_fingerprints.json", "**/*.tla", "**/*.cfg", "**/mutants.toml",
     "**/.cargo/mutants.toml", "**/stryker.config.*", "**/stryker.conf.*", "**/mutmut_config.py",
-    ".braces/tools/**", "tools/**/*.jar",
+    ".braces/tools/**", ".braces/baseline/**", "**/braces_waivers.toml", "tools/**/*.jar",
 ];
 
-fn default_worker_policy() -> RoleSandboxPolicy {
+fn default_implementer_policy() -> RoleSandboxPolicy {
     let mut deny_write = to_strings(WORKER_DENY_WRITE_EXTRA_GLOBS);
     deny_write.extend(to_strings(WORKER_DENY_READ_GLOBS));
     RoleSandboxPolicy {
@@ -295,7 +389,7 @@ fn default_worker_policy() -> RoleSandboxPolicy {
     }
 }
 
-fn default_blind_tdd_policy() -> RoleSandboxPolicy {
+fn default_blind_tester_policy() -> RoleSandboxPolicy {
     RoleSandboxPolicy {
         deny_read: to_strings(BLIND_TDD_DENY_READ_GLOBS),
         allow_read: to_strings(BLIND_TDD_ALLOW_READ_GLOBS),
@@ -305,50 +399,11 @@ fn default_blind_tdd_policy() -> RoleSandboxPolicy {
     }
 }
 
-fn default_architect_policy() -> RoleSandboxPolicy {
-    RoleSandboxPolicy {
-        deny_read: vec![
-            "tests/**".to_string(),
-            "**/tests/**".to_string(),
-            "**/*_test.go".to_string(),
-            "**/test_*.py".to_string(),
-        ],
-        allow_read: Vec::new(),
-        deny_write: vec![
-            "braces.toml".to_string(),
-            "config/braces_fingerprints.json".to_string(),
-        ],
-        allow_network: true,
-        network: Some(NetworkPolicy::Full),
-    }
-}
-
-fn default_contract_policy() -> RoleSandboxPolicy {
-    RoleSandboxPolicy {
-        deny_read: vec![
-            "tests/**".to_string(),
-            "**/tests/**".to_string(),
-            "**/*_test.go".to_string(),
-            "**/test_*.py".to_string(),
-        ],
-        allow_read: Vec::new(),
-        deny_write: vec![
-            "braces.toml".to_string(),
-            "config/braces_fingerprints.json".to_string(),
-        ],
-        allow_network: false,
-        network: Some(NetworkPolicy::LoopbackOnly),
-    }
-}
-
-fn default_verifier_policy() -> RoleSandboxPolicy {
+fn default_orchestrator_policy() -> RoleSandboxPolicy {
     RoleSandboxPolicy {
         deny_read: Vec::new(),
         allow_read: Vec::new(),
-        deny_write: vec![
-            "braces.toml".to_string(),
-            "config/braces_fingerprints.json".to_string(),
-        ],
+        deny_write: vec!["braces.toml".to_string()],
         allow_network: true,
         network: Some(NetworkPolicy::Full),
     }
@@ -431,6 +486,73 @@ impl Default for MutationConfig {
     }
 }
 
+/// Strict total-order formal assurance level granted to a verified specification or code unit (`ADR-0010`).
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+    JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum AssuranceLevel {
+    #[default]
+    Unverified,
+    SpecModelChecked,
+    SpecProvedUnbounded,
+    CodeBoundedChecked,
+    CodeProved,
+}
+
+impl AssuranceLevel {
+    /// Returns the canonical `snake_case` identifier for this assurance level.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Unverified => "unverified",
+            Self::SpecModelChecked => "spec_model_checked",
+            Self::SpecProvedUnbounded => "spec_proved_unbounded",
+            Self::CodeBoundedChecked => "code_bounded_checked",
+            Self::CodeProved => "code_proved",
+        }
+    }
+}
+
+impl std::fmt::Display for AssuranceLevel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for AssuranceLevel {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim() {
+            "unverified" => Ok(Self::Unverified),
+            "spec_model_checked" | "spec-model-checked" => Ok(Self::SpecModelChecked),
+            "spec_proved_unbounded" | "spec-proved-unbounded" => Ok(Self::SpecProvedUnbounded),
+            "code_bounded_checked" | "code-bounded-checked" => Ok(Self::CodeBoundedChecked),
+            "code_proved" | "code-proved" => Ok(Self::CodeProved),
+            other => Err(format!("unknown assurance level `{other}`")),
+        }
+    }
+}
+
+/// Explicitly waived Verus `external_body` symbol entry (`[formal.approved_external_bodies]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ApprovedExternalBody {
+    pub symbol: String,
+    pub waiver_id: String,
+}
+
+/// Path-scoped minimum formal assurance policy (`[[formal.policies]]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FormalAssurancePolicy {
+    pub path_glob: String,
+    #[serde(default)]
+    pub min_assurance: AssuranceLevel,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub driver: Option<String>,
+}
+
 /// Model checking depth profile for native `TLA+ / TLC` execution (`[formal].default_profile`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
@@ -440,7 +562,7 @@ pub enum FormalProfile {
     Deep,
 }
 
-/// Native `TLA+ / TLC` model checking and trace refinement settings (`[formal]`).
+/// Native `TLA+ / TLC`, Apalache, and code-level formal verification settings (`[formal]`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct FormalConfig {
@@ -450,6 +572,12 @@ pub struct FormalConfig {
     pub require_action_coverage: bool,
     pub timeout_secs: u64,
     pub idle_timeout_secs: u64,
+    #[serde(default)]
+    pub toolchains: BTreeMap<String, String>,
+    #[serde(default)]
+    pub approved_external_bodies: Vec<ApprovedExternalBody>,
+    #[serde(default)]
+    pub policies: Vec<FormalAssurancePolicy>,
 }
 
 impl Default for FormalConfig {
@@ -461,6 +589,9 @@ impl Default for FormalConfig {
             require_action_coverage: true,
             timeout_secs: 120,
             idle_timeout_secs: 60,
+            toolchains: BTreeMap::new(),
+            approved_external_bodies: Vec::new(),
+            policies: Vec::new(),
         }
     }
 }

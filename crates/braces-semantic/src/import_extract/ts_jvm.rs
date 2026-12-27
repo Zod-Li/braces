@@ -3,10 +3,10 @@ use std::path::Path;
 
 use ast_grep_core::Node;
 use ast_grep_core::tree_sitter::StrDoc;
-use braces_ir::{ImportEdge, ImportSymbolBinding};
+use braces_ir::{ImportEdge, ImportSymbolBinding, WildcardReexport};
 use braces_syntax::{BracesLang, extract_ts_commonjs_require, extract_ts_import_node};
 
-use crate::tsconfig_paths::join_lexical;
+use braces_syntax::join_lexical;
 
 use super::{ImportCtx, ImportSink, match_prefix_window, match_slash_package};
 
@@ -24,25 +24,15 @@ pub(super) fn collect_ts_import(
     if kind == "export_statement" {
         collect_ts_reexport_names(node, &mut sink.reexports);
     }
-    let maybe_specifier = if matches!(kind.as_ref(), "import_statement" | "export_statement") {
-        node.field("source")
-            .or_else(|| {
-                node.children()
-                    .find(|c| c.kind() == "import_require_clause")
-                    .and_then(|req| {
-                        req.field("source")
-                            .or_else(|| req.children().find(|c| c.kind() == "string"))
-                    })
-            })
-            .map(|s| s.text().trim().trim_matches(['"', '\'']).to_string())
-    } else if kind == "call_expression" {
-        extract_ts_require_or_dynamic_import(node)
-    } else {
-        None
-    };
-    let Some(clean) = maybe_specifier.filter(|s| !s.is_empty()) else {
+    let Some(clean) = extract_ts_specifier_for_node(node) else {
         return;
     };
+    if kind == "export_statement" && is_ts_flat_wildcard_export(node) {
+        sink.wildcard_reexports.push(WildcardReexport {
+            line,
+            target: clean.clone(),
+        });
+    }
     if clean.starts_with('.') {
         let (pkg, segs) = resolve_ts_relative_import(ctx, line, &clean, &mut sink.edges);
         if kind == "import_statement" {
@@ -64,6 +54,27 @@ pub(super) fn collect_ts_import(
         target_segments: trailing,
         line,
     });
+}
+
+fn extract_ts_specifier_for_node(node: &Node<'_, StrDoc<BracesLang>>) -> Option<String> {
+    let kind = node.kind();
+    let raw = if matches!(kind.as_ref(), "import_statement" | "export_statement") {
+        node.field("source")
+            .or_else(|| {
+                node.children()
+                    .find(|c| c.kind() == "import_require_clause")
+                    .and_then(|req| {
+                        req.field("source")
+                            .or_else(|| req.children().find(|c| c.kind() == "string"))
+                    })
+            })
+            .map(|s| s.text().trim().trim_matches(['"', '\'']).to_string())
+    } else if kind == "call_expression" {
+        extract_ts_require_or_dynamic_import(node)
+    } else {
+        None
+    };
+    raw.filter(|s| !s.is_empty())
 }
 
 fn try_resolve_ts_path_alias(
@@ -212,6 +223,12 @@ fn collect_ts_import_bindings(
             exported_name: entry.exported,
         });
     }
+}
+
+fn is_ts_flat_wildcard_export(node: &Node<'_, StrDoc<BracesLang>>) -> bool {
+    let has_star = node.children().any(|c| c.kind() == "*");
+    let has_ns = node.children().any(|c| c.kind() == "namespace_export");
+    has_star && !has_ns
 }
 
 fn collect_ts_reexport_names(node: &Node<'_, StrDoc<BracesLang>>, reexports: &mut BTreeSet<String>) {

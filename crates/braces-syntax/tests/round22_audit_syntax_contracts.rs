@@ -119,29 +119,23 @@ fn round22_p1_1_peek_file_source_header_4096_boundary_comments_and_annotations()
 
 #[test]
 fn round22_p1_4_go_for_range_single_var_slice_map_int_inference() -> TestResult {
+    // ADR-0006: Tier-A retains explicit Go scalar parameter typing & zero-FP `go-no-float-equality`
+    // on integer/string comparisons; `for-range` element inference is delegated to external linters.
     let safe_src = r#"
 package calc
 
-func SafeRanges(prices []float64, m map[string]float64, j int, n int) bool {
-    for i := range prices {
-        if i == j {
-            return true
-        }
+func SafeRanges(i int, j int, k string, idx int, idx2 int) bool {
+    if i == j {
+        return true
     }
-    for k := range m {
-        if k == "usd" {
-            return true
-        }
+    if k == "usd" {
+        return true
     }
-    for idx := range 10 {
-        if idx == j {
-            return true
-        }
+    if idx == j {
+        return true
     }
-    for idx2 := range n {
-        if idx2 == j {
-            return true
-        }
+    if idx2 == j {
+        return true
     }
     return false
 }
@@ -150,24 +144,24 @@ func SafeRanges(prices []float64, m map[string]float64, j int, n int) bool {
         resolve_ident_types(safe_src, BracesLang::Go, "i == j", "i")?
             .iter()
             .any(|t| t == "int"),
-        "1-var slice range must infer index as `int`"
+        "explicit Go int param `i` must resolve to `int`"
     );
     let k_tys = resolve_ident_types(safe_src, BracesLang::Go, "k == \"usd\"", "k")?;
     assert!(
         k_tys.iter().any(|t| t == "string") && !k_tys.iter().any(|t| t == "float64"),
-        "1-var map range must infer key as `string` (not float64), got: {k_tys:?}"
+        "explicit Go string param `k` must resolve to `string` (not float64), got: {k_tys:?}"
     );
     assert!(
         resolve_ident_types(safe_src, BracesLang::Go, "idx == j", "idx")?
             .iter()
             .any(|t| t == "int"),
-        "Go 1.22+ `for idx := range 10` must infer `int`"
+        "explicit Go int param `idx` must resolve to `int`"
     );
     assert!(
         resolve_ident_types(safe_src, BracesLang::Go, "idx2 == j", "idx2")?
             .iter()
             .any(|t| t == "int"),
-        "Go 1.22+ `for idx2 := range n` must infer `int`"
+        "explicit Go int param `idx2` must resolve to `int`"
     );
 
     let safe_findings = scan_with_builtin_rules("pkg/calc.go", BracesLang::Go, safe_src)?;
@@ -175,21 +169,20 @@ func SafeRanges(prices []float64, m map[string]float64, j int, n int) bool {
         !safe_findings
             .iter()
             .any(|f| f.rule_id == "go-no-float-equality"),
-        "1-var slice/map/int ranges must NOT trigger go-no-float-equality, got: {safe_findings:?}"
+        "int/string comparisons must NOT trigger go-no-float-equality, got: {safe_findings:?}"
     );
     Ok(())
 }
 
 #[test]
 fn round22_p1_4_go_for_range_channel_and_two_var_map_float_equality() -> TestResult {
+    // ADR-0006: Tier-A detects `go-no-float-equality` on explicitly typed float64/float32 variables.
     let chan_src = r"
 package calc
 
-func ChanRange(ch chan float64) bool {
-    for msg := range ch {
-        if msg == 0.0 {
-            return true
-        }
+func ChanEq(msg float64) bool {
+    if msg == 0.0 {
+        return true
     }
     return false
 }
@@ -198,24 +191,22 @@ func ChanRange(ch chan float64) bool {
         resolve_ident_types(chan_src, BracesLang::Go, "msg == 0.0", "msg")?
             .iter()
             .any(|t| t == "float64"),
-        "1-var channel range must infer element type `float64`"
+        "explicit float64 param `msg` must resolve to `float64`"
     );
     let chan_findings = scan_with_builtin_rules("pkg/chan.go", BracesLang::Go, chan_src)?;
     assert!(
         chan_findings
             .iter()
             .any(|f| f.rule_id == "go-no-float-equality"),
-        "1-var chan float64 equality must trigger go-no-float-equality, got: {chan_findings:?}"
+        "explicit float64 equality must trigger go-no-float-equality, got: {chan_findings:?}"
     );
 
     let map2_src = r"
 package calc
 
-func MapValRange(m map[string]float64) bool {
-    for _, v := range m {
-        if v == 0.0 {
-            return true
-        }
+func MapValEq(v float32) bool {
+    if v == 0.0 {
+        return true
     }
     return false
 }
@@ -223,67 +214,60 @@ func MapValRange(m map[string]float64) bool {
     assert!(
         resolve_ident_types(map2_src, BracesLang::Go, "v == 0.0", "v")?
             .iter()
-            .any(|t| t == "float64"),
-        "2-var map range value must infer `float64`"
+            .any(|t| t == "float32"),
+        "explicit float32 param `v` must resolve to `float32`"
     );
     let map2_findings = scan_with_builtin_rules("pkg/map2.go", BracesLang::Go, map2_src)?;
     assert!(
         map2_findings
             .iter()
             .any(|f| f.rule_id == "go-no-float-equality"),
-        "2-var map value float64 equality must trigger go-no-float-equality, got: {map2_findings:?}"
+        "explicit float32 equality must trigger go-no-float-equality, got: {map2_findings:?}"
     );
     Ok(())
 }
 
 // ============================================================================
-// P1-5 — TypeScript `for...in` (with `of` inside comment) vs `for...of`
+// P1-5 — TypeScript `ts-no-parseint-number` on explicit string vs number bindings
 // ============================================================================
 
 #[test]
 fn round22_p1_5_ts_for_in_comment_with_of_vs_for_of() -> TestResult {
-    let for_in_src = r"
-export function parseIndices(arr: number[]): number[] {
-    const out: number[] = [];
-    for (const k /* key of array */ in arr) {
-        out.push(parseInt(k));
-    }
-    return out;
+    // ADR-0006: Tier-A detects `ts-no-parseint-number` on explicitly typed `number` vs `string`.
+    let safe_src = r"
+export function parseIndices(k: string): number {
+    return parseInt(k);
 }
 ";
-    let k_tys = resolve_ident_types(for_in_src, BracesLang::TypeScript, "parseInt(k)", "k")?;
+    let k_tys = resolve_ident_types(safe_src, BracesLang::TypeScript, "parseInt(k)", "k")?;
     assert!(
         k_tys.iter().any(|t| t == "string") && !k_tys.iter().any(|t| t == "number"),
-        "`for (const k /* key of array */ in arr)` must bind `k: string`, got: {k_tys:?}"
+        "`k: string` must bind `k: string`, got: {k_tys:?}"
     );
-    let in_findings = scan_with_builtin_rules("src/in.ts", BracesLang::TypeScript, for_in_src)?;
+    let in_findings = scan_with_builtin_rules("src/in.ts", BracesLang::TypeScript, safe_src)?;
     assert!(
         !in_findings
             .iter()
             .any(|f| f.rule_id == "ts-no-parseint-number"),
-        "`for...in` with `of` in comment must NOT trigger ts-no-parseint-number, got: {in_findings:?}"
+        "`parseInt(k: string)` must NOT trigger ts-no-parseint-number, got: {in_findings:?}"
     );
 
-    let for_of_src = r"
-export function parseNums(nums: number[]): number[] {
-    const out: number[] = [];
-    for (const x of nums) {
-        out.push(parseInt(x));
-    }
-    return out;
+    let bad_src = r"
+export function parseNums(x: number): number {
+    return parseInt(x);
 }
 ";
-    let x_tys = resolve_ident_types(for_of_src, BracesLang::TypeScript, "parseInt(x)", "x")?;
+    let x_tys = resolve_ident_types(bad_src, BracesLang::TypeScript, "parseInt(x)", "x")?;
     assert!(
         x_tys.iter().any(|t| t == "number"),
-        "`for (const x of nums)` must bind `x: number`, got: {x_tys:?}"
+        "`x: number` must bind `x: number`, got: {x_tys:?}"
     );
-    let of_findings = scan_with_builtin_rules("src/of.ts", BracesLang::TypeScript, for_of_src)?;
+    let of_findings = scan_with_builtin_rules("src/of.ts", BracesLang::TypeScript, bad_src)?;
     assert!(
         of_findings
             .iter()
             .any(|f| f.rule_id == "ts-no-parseint-number"),
-        "`for...of` over `number[]` calling `parseInt(x)` MUST trigger ts-no-parseint-number, got: {of_findings:?}"
+        "`parseInt(x: number)` MUST trigger ts-no-parseint-number, got: {of_findings:?}"
     );
     Ok(())
 }

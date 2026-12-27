@@ -1,7 +1,7 @@
 use std::os::unix::fs::symlink;
 use std::path::Path;
 
-use braces_ir::{BracesManifest, SandboxRole};
+use braces_ir::{BracesManifest, Principal};
 use braces_sandbox::{
     HookDecision, HookEvalContext, HookOutcome, HookPhase, evaluate_hook_event, run_in_sandbox,
 };
@@ -41,7 +41,7 @@ fn eval_tool(
         manifest,
         phase: HookPhase::PreTool,
         agent: "claude-code",
-        role_opt: Some(SandboxRole::Worker),
+        role_opt: Some(Principal::Implementer),
         payload_json,
     })?;
     Ok(decision)
@@ -88,21 +88,17 @@ fn round30_s41_symlink_canonical_first_and_kernel_seatbelt_isolation() -> TestRe
         );
     }
 
-    // 2. Shell symlink access is wrapped into OS kernel Seatbelt, which blocks at VFS level.
+    // 2. ADR-0003: PreTool does not nest Agent Shell into `braces sandbox run`;
+    // braces' own Seatbelt sandbox (`run_in_sandbox`) still confines braces-spawned processes at VFS level.
     let sym_dec = eval_bash(dir.path(), &manifest, "cat src/sym/link.rs")?;
     assert_eq!(sym_dec.outcome, HookOutcome::Allow);
-    assert!(
-        sym_dec
-            .overwrite_command
-            .as_deref()
-            .is_some_and(|w| w.starts_with("braces sandbox run --role worker -- /bin/sh -c "))
-    );
+    assert_eq!(sym_dec.overwrite_command, None);
 
     #[cfg(target_os = "macos")]
     {
         let read_sym = run_in_sandbox(
             dir.path(),
-            SandboxRole::Worker,
+            Principal::Implementer,
             &manifest,
             &["cat".to_owned(), "src/sym/link.rs".to_owned()],
         )?;
@@ -112,7 +108,7 @@ fn round30_s41_symlink_canonical_first_and_kernel_seatbelt_isolation() -> TestRe
         );
         let write_sym = run_in_sandbox(
             dir.path(),
-            SandboxRole::Worker,
+            Principal::Implementer,
             &manifest,
             &[
                 "/bin/sh".to_owned(),
@@ -167,6 +163,7 @@ fn round30_s42_s43_governance_flags_blocked_and_obfuscated_shell_kernel_wrapped(
         );
     }
 
+    // ADR-0003: PreTool never wraps Agent Shell commands via `overwrite_command`.
     for cmd in [
         r"rm -f $'\142races.toml'",
         "X=bra; X+=ces.toml; rm -f $X",
@@ -174,11 +171,9 @@ fn round30_s42_s43_governance_flags_blocked_and_obfuscated_shell_kernel_wrapped(
     ] {
         let dec = eval_bash(dir.path(), &manifest, cmd)?;
         assert_eq!(dec.outcome, HookOutcome::Allow);
-        assert!(
-            dec.overwrite_command
-                .as_deref()
-                .is_some_and(|w| w.starts_with("braces sandbox run --role worker -- /bin/sh -c ")),
-            "obfuscated command MUST be routed to kernel sandbox: `{cmd}`"
+        assert_eq!(
+            dec.overwrite_command, None,
+            "ADR-0003: Agent Shell MUST NOT be wrapped via overwrite_command: `{cmd}`"
         );
     }
 

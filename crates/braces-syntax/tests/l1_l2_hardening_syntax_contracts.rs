@@ -7,9 +7,8 @@ use braces_ir::{
     ShapePolicy,
 };
 use braces_syntax::entropy::analyze_file_entropy;
-use braces_syntax::type_infer::module_stem_from_path;
 use braces_syntax::{
-    BracesLang, ParsedSourceUnit, ScopedTypeEnv, WorkspaceTypeIndex,
+    BracesLang, ParsedSourceUnit, ScopedTypeEnv,
     load_rule_suite, scan_codebase_shape_with_env,
     scan_parsed_unit,
 };
@@ -315,32 +314,33 @@ pub fn compute_c(x: i32) -> i32 {
 
 #[test]
 fn l2_generic_indexing_try_deref_and_closure_type_propagation_trigger_float_eq() -> TestResult {
+    // ADR-0006: Tier-A checks explicit f32/f64 annotated bindings (and typed closure params),
+    // while generic container indexing/try/deref propagation is delegated to external typed linters.
     let tmp = TempDir::new("l2-generics-closures")?;
     let manifest = BracesManifest::default().resolved();
     let suite = load_rule_suite(&tmp.path, &manifest)?;
 
-    let bad_src = r#"use std::collections::HashMap;
-
-pub fn vec_index(xs: Vec<f64>) -> bool {
-    xs[0] == 0.3
+    let bad_src = r"pub fn param_f64(x: f64, y: f64) -> bool {
+    x == y
 }
 
-pub fn map_index(m: HashMap<String, f64>) -> bool {
-    m["k"] == 0.3
+pub fn param_f32(a: f32, b: f32) -> bool {
+    a != b
 }
 
-pub fn result_try(res: Result<f64, String>) -> Result<bool, String> {
-    Ok(res? == 0.3)
+pub fn local_f64() -> bool {
+    let px: f64 = 0.1;
+    px == 0.3
 }
 
-pub fn option_closure(opt: Option<f64>) -> Option<bool> {
-    opt.map(|x| x == 0.3)
+pub fn typed_closure(opt: Option<f64>) -> Option<bool> {
+    opt.map(|x: f64| x == 0.3)
 }
 
-pub fn iter_any_deref(xs: Vec<f64>) -> bool {
-    xs.iter().any(|x| *x == 0.3)
+pub fn ref_f64(a: &f64, b: &f64) -> bool {
+    a == b
 }
-"#;
+";
     let root = AstGrep::new(bad_src, BracesLang::Rust);
     let env = ScopedTypeEnv::build(BracesLang::Rust, &root);
     let unit = ParsedSourceUnit {
@@ -361,26 +361,18 @@ pub fn iter_any_deref(xs: Vec<f64>) -> bool {
     assert_eq!(
         float_lines.len(),
         5,
-        "expected all 5 float comparisons (Vec index, HashMap index, Result ?, Option::map, iter().any deref) to fire rs-no-float-equality, got lines {float_lines:?} / findings: {:#?}",
+        "expected all 5 explicitly typed float comparisons to fire rs-no-float-equality, got lines {float_lines:?} / findings: {:#?}",
         out.findings
     );
 
     // Safe integer controls must produce zero `rs-no-float-equality` findings.
-    let safe_src = r#"use std::collections::HashMap;
-
-pub fn safe_cases(
-    xs: Vec<i64>,
-    m: HashMap<String, i64>,
-    res: Result<i64, String>,
-    opt: Option<i64>,
-) -> Result<bool, String> {
-    let _a = xs[0] == 3;
-    let _b = m["k"] == 3;
-    let _c = res? == 3;
-    let _d = opt.map(|x| x == 3);
-    Ok(xs.iter().any(|x| *x == 3))
+    let safe_src = r"pub fn safe_cases(a: i64, b: i64, opt: Option<i64>) -> Option<bool> {
+    let _c = a == b;
+    let d: u64 = 3;
+    let _e = d != 4;
+    opt.map(|x: i64| x == 3)
 }
-"#;
+";
     let safe_root = AstGrep::new(safe_src, BracesLang::Rust);
     let safe_env = ScopedTypeEnv::build(BracesLang::Rust, &safe_root);
     let safe_unit = ParsedSourceUnit {
@@ -398,119 +390,8 @@ pub fn safe_cases(
         .collect();
     assert!(
         safe_float.is_empty(),
-        "integer indexing/try/closure comparisons must not trigger rs-no-float-equality, got: {safe_float:#?}"
+        "integer comparisons must not trigger rs-no-float-equality, got: {safe_float:#?}"
     );
     Ok(())
 }
 
-#[test]
-fn l2_cross_file_same_name_function_collision_disambiguates_and_preserves_float_candidate()
--> TestResult {
-    let tmp = TempDir::new("l2-fn-collision")?;
-    let manifest = BracesManifest::default().resolved();
-    let suite = load_rule_suite(&tmp.path, &manifest)?;
-
-    let a_src = "pub fn get_metric() -> f64 { 1.0 }\n";
-    let z_src = "pub fn get_metric() -> String { String::new() }\n";
-    let a_root = AstGrep::new(a_src, BracesLang::Rust);
-    let z_root = AstGrep::new(z_src, BracesLang::Rust);
-
-    let mut index = WorkspaceTypeIndex::default();
-    index.extend_from_ast_with_module(
-        module_stem_from_path("src/a_collision.rs").as_deref(),
-        BracesLang::Rust,
-        &a_root,
-    );
-    index.extend_from_ast_with_module(
-        module_stem_from_path("src/z_collision.rs").as_deref(),
-        BracesLang::Rust,
-        &z_root,
-    );
-
-    // Case 1: Explicit `use crate::a_collision::get_metric;` -> f64 -> must fire.
-    let lib_explicit_a = r"use crate::a_collision::get_metric;
-
-pub fn check_a() -> bool {
-    get_metric() == 0.3
-}
-";
-    let root_a = AstGrep::new(lib_explicit_a, BracesLang::Rust);
-    let env_a = ScopedTypeEnv::build_with_index(BracesLang::Rust, &root_a, Some(&index));
-    let out_a = scan_parsed_unit(
-        &ParsedSourceUnit {
-            rel_path: "src/lib.rs",
-            lang: BracesLang::Rust,
-            source: lib_explicit_a,
-            root: &root_a,
-            type_env: &env_a,
-        },
-        &manifest,
-        &suite,
-    );
-    assert!(
-        out_a
-            .findings
-            .iter()
-            .any(|f| f.rule_id == "rs-no-float-equality"),
-        "explicit import from a_collision must detect rs-no-float-equality, got: {:#?}",
-        out_a.findings
-    );
-
-    // Case 2: No import calling `get_metric() == 0.3` -> union candidate must NOT be clobbered by z_collision.
-    let lib_unqualified = r"pub fn check_unqualified() -> bool {
-    get_metric() == 0.3
-}
-";
-    let root_u = AstGrep::new(lib_unqualified, BracesLang::Rust);
-    let env_u = ScopedTypeEnv::build_with_index(BracesLang::Rust, &root_u, Some(&index));
-    let out_u = scan_parsed_unit(
-        &ParsedSourceUnit {
-            rel_path: "src/lib.rs",
-            lang: BracesLang::Rust,
-            source: lib_unqualified,
-            root: &root_u,
-            type_env: &env_u,
-        },
-        &manifest,
-        &suite,
-    );
-    assert!(
-        out_u
-            .findings
-            .iter()
-            .any(|f| f.rule_id == "rs-no-float-equality"),
-        "unqualified get_metric() call must retain f64 candidate despite z_collision String return, got: {:#?}",
-        out_u.findings
-    );
-
-    // Case 3: Explicit `use crate::z_collision::get_metric;` -> String -> must NOT false-positive.
-    let lib_explicit_z = r#"use crate::z_collision::get_metric;
-
-pub fn check_z() -> bool {
-    get_metric() == "ok"
-}
-"#;
-    let root_z = AstGrep::new(lib_explicit_z, BracesLang::Rust);
-    let env_z = ScopedTypeEnv::build_with_index(BracesLang::Rust, &root_z, Some(&index));
-    let out_z = scan_parsed_unit(
-        &ParsedSourceUnit {
-            rel_path: "src/lib.rs",
-            lang: BracesLang::Rust,
-            source: lib_explicit_z,
-            root: &root_z,
-            type_env: &env_z,
-        },
-        &manifest,
-        &suite,
-    );
-    assert!(
-        !out_z
-            .findings
-            .iter()
-            .any(|f| f.rule_id == "rs-no-float-equality"),
-        "explicit import from z_collision (String return) must not trigger rs-no-float-equality, got: {:#?}",
-        out_z.findings
-    );
-
-    Ok(())
-}

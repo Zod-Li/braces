@@ -5,6 +5,7 @@ use crate::BracesLang;
 use crate::ast_utils::is_non_comment_named;
 use crate::jvm_modifiers::{has_jvm_annotation_any, has_jvm_modifier_any};
 
+use super::shallow_bind::{extract_shallow_callee, extract_top_level_arg_nodes};
 use super::shallow_tail::{call_has_closure_or_trailing_lambda, eval_shallow_stmts};
 
 const LOG_MACRO_NAMES: &[&str] = &[
@@ -12,64 +13,25 @@ const LOG_MACRO_NAMES: &[&str] = &[
 ];
 
 const LOG_RECEIVER_PREFIXES: &[&str] = &[
-    "log::",
-    "tracing::",
-    "tracing::event",
-    "logger.",
-    "log.",
-    "logging.",
-    "console.",
-    "slog.",
-    "zap.",
-    "fmt.Print",
-    "LOG.",
-    "LOGGER.",
+    "log::", "tracing::", "tracing::event", "logger.", "log.", "logging.", "console.", "slog.",
+    "zap.", "fmt.Print", "LOG.", "LOGGER.",
 ];
 
 const LOCK_OR_TX_METHODS: &[&str] = &[
-    "lock",
-    "try_lock",
-    "read",
-    "try_read",
-    "write",
-    "try_write",
-    "begin",
-    "begin_tx",
-    "begin_transaction",
-    "transaction",
-    "with_transaction",
+    "lock", "try_lock", "read", "try_read", "write", "try_write", "begin", "begin_tx",
+    "begin_transaction", "transaction", "with_transaction",
 ];
 
 const PANIC_MACRO_NAMES: &[&str] = &[
-    "panic",
-    "unreachable",
-    "unimplemented",
-    "todo",
-    "assert",
-    "assert_eq",
-    "assert_ne",
-    "debug_assert",
-    "debug_assert_eq",
-    "debug_assert_ne",
+    "panic", "unreachable", "unimplemented", "todo", "assert", "assert_eq", "assert_ne",
+    "debug_assert", "debug_assert_eq", "debug_assert_ne",
 ];
 
 const EXCLUDED_EFFECT_KINDS: &[&str] = &[
-    "try_expression",
-    "throw_statement",
-    "throw_expression",
-    "raise_statement",
-    "synchronized_statement",
-    "with_statement",
-    "try_with_resources_statement",
-    "defer_statement",
-    "global_statement",
-    "nonlocal_statement",
-    "compound_assignment_expr",
-    "augmented_assignment",
-    "update_expression",
-    "inc_statement",
-    "dec_statement",
-    "delete_statement",
+    "try_expression", "throw_statement", "throw_expression", "raise_statement",
+    "synchronized_statement", "with_statement", "try_with_resources_statement", "defer_statement",
+    "global_statement", "nonlocal_statement", "compound_assignment_expr", "augmented_assignment",
+    "update_expression", "inc_statement", "dec_statement", "delete_statement",
 ];
 
 /// Precise control-flow shallow wrapper detector: `cyclomatic == 1`, `1..=4` effective statements,
@@ -373,76 +335,6 @@ fn peel_balanced_outer_parens(mut s: &str) -> &str {
         s = inner.trim();
     }
     s
-}
-
-pub(super) fn extract_top_level_arg_nodes<'a>(
-    call_node: &Node<'a, StrDoc<BracesLang>>,
-) -> Vec<Node<'a, StrDoc<BracesLang>>> {
-    let Some(args) = call_node
-        .field("arguments")
-        .or_else(|| {
-            call_node
-                .children()
-                .find(|c| c.kind() == "call_suffix")
-                .and_then(|s| s.children().find(|c| c.kind() == "value_arguments"))
-        })
-        .or_else(|| call_node.children().find(|c| c.kind().contains("argument")))
-    else {
-        return Vec::new();
-    };
-    args.children()
-        .filter(is_non_comment_named)
-        .map(unwrap_arg_wrapper)
-        .collect()
-}
-
-fn unwrap_arg_wrapper(arg: Node<'_, StrDoc<BracesLang>>) -> Node<'_, StrDoc<BracesLang>> {
-    match arg.kind().as_ref() {
-        "keyword_argument" => {
-            let val = arg.field("value");
-            val.unwrap_or(arg)
-        }
-        "value_argument" => {
-            let inner = arg
-                .children()
-                .filter(is_non_comment_named)
-                .last();
-            inner.unwrap_or(arg)
-        }
-        _ => arg,
-    }
-}
-
-pub(super) fn extract_shallow_callee<'a>(
-    call: &Node<'a, StrDoc<BracesLang>>,
-) -> Option<Node<'a, StrDoc<BracesLang>>> {
-    call.field("function").or_else(|| {
-        (call.kind() == "call_expression")
-            .then(|| {
-                call.children().find(|c| {
-                    is_non_comment_named(c) && c.kind() != "call_suffix"
-                })
-            })
-            .flatten()
-    })
-}
-
-pub(super) fn extract_call_receiver_node<'a>(
-    call: &Node<'a, StrDoc<BracesLang>>,
-) -> Option<Node<'a, StrDoc<BracesLang>>> {
-    if call.kind() == "method_invocation" {
-        return call.field("object");
-    }
-    let func = extract_shallow_callee(call)?;
-    match func.kind().as_ref() {
-        "field_expression" => func.field("value"),
-        "member_expression" | "attribute" => func.field("object"),
-        "selector_expression" => func.field("operand"),
-        "navigation_expression" => func
-            .children()
-            .find(|c| is_non_comment_named(c) && c.kind() != "navigation_suffix"),
-        _ => None,
-    }
 }
 
 fn extract_call_method_name(call: &Node<'_, StrDoc<BracesLang>>) -> Option<String> {

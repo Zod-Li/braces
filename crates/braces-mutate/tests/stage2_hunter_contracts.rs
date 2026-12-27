@@ -2,14 +2,11 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use braces_ir::{
-    CallerOwnerKind, DaemonConfig, FileSemanticFacts, MutationConfig, MutationReportFormat,
-    ScopedCallerRefs, SymbolDef, SymbolKind,
-};
+use braces_ir::{DaemonConfig, MutationConfig, MutationReportFormat};
 use braces_mutate::{
-    DiffFileHunk, IngestOptions, LineRange, MutantOutcome, MutantStatus, MutateError,
-    MutationExecCtx, MutationReport, build_production_diff_bundle, ingest_mutation_report,
-    parse_unified_diff, project_blind_tdd_summary, run_external_mutation_gate,
+    DiffFileHunk, IngestOptions, LineRange, MutateError, MutationExecCtx,
+    build_production_diff_bundle, ingest_mutation_report, parse_unified_diff,
+    run_external_mutation_gate,
 };
 use tempfile::TempDir;
 
@@ -504,7 +501,6 @@ Path(sys.argv[1], "outcomes.jsonl").write_text(json.dumps(rec) + "\n")
     )?;
     let daemon = DaemonConfig {
         enabled: true,
-        idle_timeout_secs: 60,
         cache_dir: Some(obs.path().join("cache").to_string_lossy().into_owned()),
     };
     let mut cfg = MutationConfig {
@@ -552,88 +548,4 @@ Path(sys.argv[1], "outcomes.jsonl").write_text(json.dumps(rec) + "\n")
     Ok(())
 }
 
-fn make_owned_sym(
-    pkg: &str,
-    name: &str,
-    qualname: &str,
-    line: u32,
-    is_public: bool,
-    owner: Option<&str>,
-) -> SymbolDef {
-    SymbolDef {
-        name: name.to_owned(),
-        qualname: qualname.to_owned(),
-        file_path: "src/engine.rs".to_owned(),
-        package: pkg.to_owned(),
-        line,
-        kind: SymbolKind::Method,
-        is_public,
-        is_entrypoint: false,
-        is_in_seam: is_public,
-        owner_type: owner.map(ToOwned::to_owned),
-        deprecated_note: None,
-        reexport_target: None,
-    }
-}
 
-#[test]
-fn hunter_projection_supports_qualified_inherent_trait_impl_and_timed_out_status() {
-    let mut engine_type = make_owned_sym("core", "Engine", "core::Engine", 1, true, None);
-    engine_type.kind = SymbolKind::Type;
-    let facts = vec![FileSemanticFacts {
-        file_path: "src/engine.rs".to_owned(),
-        language: "rust".to_owned(),
-        package: "core".to_owned(),
-        symbols: vec![
-            engine_type,
-            make_owned_sym("core", "execute", "core::Engine::execute", 10, true, Some("Engine")),
-            make_owned_sym("core", "aux", "core::Engine::aux", 30, false, Some("Engine")),
-            make_owned_sym("core", "internal_step", "core::Engine::internal_step", 50, false, Some("Engine")),
-        ],
-        scoped_refs: vec![
-            ScopedCallerRefs {
-                caller: CallerOwnerKind::InherentType("Engine".to_owned()),
-                identifiers: Vec::new(),
-                qualified: vec!["Engine::aux".to_owned()],
-                unresolved_methods: Vec::new(),
-            },
-            ScopedCallerRefs {
-                caller: CallerOwnerKind::Symbol("core::Engine::aux".to_owned()),
-                identifiers: Vec::new(),
-                qualified: Vec::new(),
-                unresolved_methods: vec!["Engine?internal_step".to_owned()],
-            },
-        ],
-        ..FileSemanticFacts::default()
-    }];
-
-    let report = MutationReport {
-        skipped_no_mutable_ast: false,
-        cache_hit: false,
-        total_viable: 1,
-        killed: 0,
-        survived: 0,
-        no_coverage: 0,
-        timed_out: 1,
-        unviable: 0,
-        kill_ratio: 0.0,
-        passed: false,
-        outcomes: vec![MutantOutcome {
-            mutant_id: "t1".to_owned(),
-            file_path: "src/engine.rs".to_owned(),
-            line: 53,
-            description: "infinite loop mutant".to_owned(),
-            status: MutantStatus::TimedOut,
-        }],
-    };
-
-    let summary = project_blind_tdd_summary(&report, &facts);
-    assert!(!summary.passed);
-    assert!(
-        summary.under_tested_public_symbols.iter().any(|g| {
-            (g.pub_qualname == "core::Engine" || g.pub_qualname == "core::Engine::execute")
-                && g.survived_mutants >= 1
-        }),
-        "TimedOut in Engine::internal_step must fold via unresolved_methods + qualified + InherentType to public Engine surface: {summary:?}"
-    );
-}

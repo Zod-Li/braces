@@ -657,12 +657,7 @@ fn check_js_ts_test_escape(
         return;
     }
     if is_js_ts_outer_focus_call(node) && !is_inside_js_focus_helper_def(node) {
-        let spec = EscapeSpec {
-            rule_id: "escape-test-focus-hijack",
-            kind: EscapeHatchKind::TestFocusHijack,
-            message: "Zero-tolerance focus hijack (`*.only` / `fit` / `fdescribe`) silently skips sibling tests",
-            reason: None,
-        };
+        let spec = EscapeSpec::new("escape-test-focus-hijack", EscapeHatchKind::TestFocusHijack, "Zero-tolerance focus hijack (`*.only` / `fit` / `fdescribe`) silently skips sibling tests");
         out.push(build_escape_finding(rel_path, lang, node, &spec));
         return;
     }

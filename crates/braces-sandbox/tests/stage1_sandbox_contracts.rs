@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use braces_ir::{BracesManifest, SandboxRole};
+use braces_ir::{BracesManifest, Principal};
 use braces_sandbox::{HookDecision, HookEvalContext, HookOutcome, HookPhase, evaluate_hook_event};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -8,7 +8,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 fn eval_pre_tool(
     repo_root: &Path,
     manifest: &BracesManifest,
-    role_opt: Option<SandboxRole>,
+    role_opt: Option<Principal>,
     payload_json: &str,
 ) -> Result<HookDecision, Box<dyn std::error::Error>> {
     let decision = evaluate_hook_event(&HookEvalContext {
@@ -42,10 +42,10 @@ fn pre_tool_shell_guard_blocks_flag_shifted_braces_bypass_commands() -> TestResu
     ];
 
     let roles = [
-        Some(SandboxRole::Worker),
-        Some(SandboxRole::BlindTdd),
-        Some(SandboxRole::Architect),
-        Some(SandboxRole::Verifier),
+        Some(Principal::Implementer),
+        Some(Principal::BlindTester),
+        Some(Principal::Orchestrator),
+        Some(Principal::Orchestrator),
         None,
     ];
 
@@ -85,7 +85,7 @@ fn pre_tool_hook_enforces_stage1_default_role_file_boundaries() -> TestResult {
             "file_path": path,
         })
         .to_string();
-        let dec = eval_pre_tool(root, &manifest, Some(SandboxRole::Worker), &payload)?;
+        let dec = eval_pre_tool(root, &manifest, Some(Principal::Implementer), &payload)?;
         assert_eq!(
             dec.outcome,
             HookOutcome::Block,
@@ -109,7 +109,7 @@ fn pre_tool_hook_enforces_stage1_default_role_file_boundaries() -> TestResult {
             "file_path": path,
         })
         .to_string();
-        let dec = eval_pre_tool(root, &manifest, Some(SandboxRole::Worker), &payload)?;
+        let dec = eval_pre_tool(root, &manifest, Some(Principal::Implementer), &payload)?;
         assert_eq!(
             dec.outcome,
             HookOutcome::Block,
@@ -118,7 +118,7 @@ fn pre_tool_hook_enforces_stage1_default_role_file_boundaries() -> TestResult {
     }
 
     // Architect and Contract cannot write braces.toml.
-    for role in [SandboxRole::Architect, SandboxRole::Contract] {
+    for role in [Principal::Orchestrator, Principal::Orchestrator] {
         let payload = serde_json::json!({
             "session_id": "stage1-boundary",
             "tool": "Edit",
@@ -141,7 +141,7 @@ fn pre_tool_hook_enforces_stage1_default_role_file_boundaries() -> TestResult {
             "file_path": path,
         })
         .to_string();
-        let dec = eval_pre_tool(root, &manifest, Some(SandboxRole::BlindTdd), &payload)?;
+        let dec = eval_pre_tool(root, &manifest, Some(Principal::BlindTester), &payload)?;
         assert_eq!(
             dec.outcome,
             HookOutcome::Block,
@@ -173,7 +173,7 @@ fn hunter_shell_guard_blocks_semicolon_backslash_quoted_unset_and_git_pager_bypa
             "command": cmd,
         })
         .to_string();
-        for role in [Some(SandboxRole::Worker), Some(SandboxRole::BlindTdd)] {
+        for role in [Some(Principal::Implementer), Some(Principal::BlindTester)] {
             let dec = eval_pre_tool(root, &manifest, role, &payload)?;
             assert_eq!(
                 dec.outcome,
@@ -192,7 +192,7 @@ fn hunter_shell_guard_blocks_semicolon_backslash_quoted_unset_and_git_pager_bypa
     let git_dec = eval_pre_tool(
         root,
         &manifest,
-        Some(SandboxRole::Worker),
+        Some(Principal::Implementer),
         &git_pager_payload,
     )?;
     assert_eq!(

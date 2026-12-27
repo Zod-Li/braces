@@ -7,8 +7,8 @@ use ignore::WalkBuilder;
 use crate::BracesLang;
 use crate::escape_hatches::is_test_path;
 use crate::header_lex::{GoBuildClass, peek_file_source_header};
-use crate::manifest_deps::is_digest_extra_file;
-use crate::pkg_registry::resolve_package_with_hint;
+pub(crate) use crate::manifest_deps::rel_unix;
+use crate::manifest_deps::{is_digest_extra_file, resolve_package_with_hint};
 
 const DEFAULT_SKIP_DIRS: &[&str] = &[
     ".git", "node_modules", "target", "dist", "build", ".venv", "__pycache__", ".braces",
@@ -58,12 +58,7 @@ pub(crate) fn discover_workspace_files(repo_root: &Path, ignores: &[String]) -> 
 }
 
 const ANCESTOR_MANIFESTS: &[&str] = &[
-    "Cargo.toml",
-    "pyproject.toml",
-    "go.mod",
-    "package.json",
-    "pom.xml",
-    "build.gradle",
+    "Cargo.toml", "pyproject.toml", "go.mod", "package.json", "pom.xml", "build.gradle",
     "build.gradle.kts",
 ];
 
@@ -259,10 +254,10 @@ fn reduce_go_dir_candidates(
 fn record_root_module_stem(fname: &str, found: &mut DiscoveredFiles) {
     let lower = fname.to_ascii_lowercase();
     for dts in [".d.ts", ".d.mts", ".d.cts"] {
-        if lower.ends_with(dts) && fname.len() > dts.len() {
-            found
-                .root_ts_stems
-                .insert(fname[..fname.len() - dts.len()].to_string());
+        if lower.ends_with(dts) && fname.len() > dts.len()
+            && let Some(stem) = fname.get(..fname.len() - dts.len())
+        {
+            found.root_ts_stems.insert(stem.to_string());
             return;
         }
     }
@@ -303,13 +298,6 @@ fn jvm_source_lang(fname: &str) -> Option<BracesLang> {
     } else {
         None
     }
-}
-
-pub(crate) fn rel_unix(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .replace('\\', "/")
 }
 
 pub(crate) struct ReconciledJvmPackages {

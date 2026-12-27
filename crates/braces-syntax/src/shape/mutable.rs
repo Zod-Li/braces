@@ -19,16 +19,7 @@ use super::mutable_ext::{
 
 const RUST_INTERIOR_MUTABILITY_TYPES: &[&str] = &["Mutex", "RwLock", "RefCell", "Cell"];
 const RUST_NON_BUSINESS_METHODS: &[&str] = &[
-    "new",
-    "default",
-    "from",
-    "try_from",
-    "fmt",
-    "clone",
-    "eq",
-    "ne",
-    "hash",
-    "drop",
+    "new", "default", "from", "try_from", "fmt", "clone", "eq", "ne", "hash", "drop",
 ];
 
 /// Counts non-constructor Rust methods per `impl` target type in a file AST.
